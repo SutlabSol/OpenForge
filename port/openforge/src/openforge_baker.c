@@ -32,6 +32,9 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_tools.h"
 #include "openforge_preflight.h"
 #include "openforge_engine.h"
+#include "openforge_ui_panels.h"
+#include "openforge_mcc_hud_fix.h"
+#include "openforge_stock_index.h"
 
 #include <math.h>
 
@@ -557,6 +560,10 @@ int openforge_baker_bake_file(
 		return 0;
 	}
 
+	/* Guarantee real user bakes never emit transient F6 test-jump startup script */
+	if (write_ofproj)
+		openforge_mission_get_mut()->test_start_channel = -1;
+
 	openforge_packs_register_placed_variants(edits);
 
 	ok = openforge_ce_bake_from_buffer(
@@ -647,6 +654,46 @@ int openforge_baker_cli_maybe_run(void)
 			}
 		}
 		argv = arg_ptrs;
+		for (i = 1; i < argc; i++)
+		{
+			if (strcmp(argv[i], "--openforge-ui-clearance-test") == 0)
+			{
+				int pass = openforge_ui_clearance_run_self_test();
+				free(copy);
+				if (!pass)
+				{
+					fprintf(stderr, "OPENFORGE UI CLEARANCE TEST FAIL\n");
+					exit(1);
+				}
+				printf("OPENFORGE UI CLEARANCE TEST PASS\n");
+				exit(0);
+			}
+			if (strcmp(argv[i], "--openforge-mcc-hud-test") == 0)
+			{
+				int pass = openforge_mcc_hud_run_self_test();
+				free(copy);
+				if (!pass)
+				{
+					fprintf(stderr, "OPENFORGE MCC HUD TEST FAIL\n");
+					exit(1);
+				}
+				printf("OPENFORGE MCC HUD TEST PASS\n");
+				exit(0);
+			}
+			if (strcmp(argv[i], "--openforge-stock-index-test") == 0)
+			{
+				char idx_err[256] = "";
+				int pass = openforge_stock_index_run_self_test(idx_err, sizeof(idx_err));
+				free(copy);
+				if (!pass)
+				{
+					fprintf(stderr, "OPENFORGE STOCK INDEX TEST FAIL: %s\n", idx_err);
+					exit(1);
+				}
+				printf("OPENFORGE STOCK INDEX TEST PASS: %s\n", idx_err);
+				exit(0);
+			}
+		}
 		for (i = 1; i + 2 < argc; i++)
 		{
 			if (strcmp(argv[i], "--openforge-bake-test") == 0)
@@ -995,10 +1042,34 @@ int openforge_baker_cli_maybe_run(void)
 		ms->encounters[0].squads[0].starts[0].pos[1] = -90.0f;
 		ms->encounters[0].squads[0].starts[0].pos[2] = 2.0f;
 		ms->encounters[0].squads[0].starts[0].command_list_idx = -1;
+		ms->encounters[0].squads[0].diff[OF_DIFF_EASY].enabled = 1;
+		ms->encounters[0].squads[0].diff[OF_DIFF_EASY].count = 1;
+		ms->encounters[0].squads[0].diff[OF_DIFF_LEGENDARY].enabled = 1;
+		ms->encounters[0].squads[0].diff[OF_DIFF_LEGENDARY].count = 4;
+		ms->encounters[0].squads[0].reinforce_threshold = 1;
+		ms->encounters[0].squads[0].reinforce_channel = 1;
+		ms->encounters[0].squads[0].ambient_target_enc = 1;
+		ms->encounters[0].squads[0].vehicle_crewed = 1;
+		snprintf(ms->encounters[0].squads[0].crew_vehicle_name, sizeof(ms->encounters[0].squads[0].crew_vehicle_name), "hog_crew");
 		ms->encounters[0].fire_pos[0].active = 1;
 		ms->encounters[0].fire_pos[0].pos[0] = 46.0f;
 		ms->encounters[0].fire_pos[0].pos[1] = -92.0f;
 		ms->encounters[0].fire_pos[0].pos[2] = 2.0f;
+
+		ms->encounters[1].active = 1;
+		snprintf(ms->encounters[1].name, sizeof(ms->encounters[1].name), "unsc_defenders");
+		ms->encounters[1].team_index = 1;
+		ms->encounters[1].squads[0].active = 1;
+		snprintf(ms->encounters[1].squads[0].name, sizeof(ms->encounters[1].squads[0].name), "sq_def");
+		ms->encounters[1].squads[0].min_count = 2;
+		ms->encounters[1].squads[0].max_count = 2;
+		ms->encounters[1].squads[0].reinforce_channel = -1;
+		ms->encounters[1].squads[0].ambient_target_enc = -1;
+		ms->encounters[1].squads[0].starts[0].active = 1;
+		ms->encounters[1].squads[0].starts[0].pos[0] = 54.0f;
+		ms->encounters[1].squads[0].starts[0].pos[1] = -90.0f;
+		ms->encounters[1].squads[0].starts[0].pos[2] = 2.0f;
+		ms->encounters[1].squads[0].starts[0].command_list_idx = -1;
 
 		ms->cam_points[0].active = 1;
 		snprintf(ms->cam_points[0].name, sizeof(ms->cam_points[0].name), "cam_intro_0");
@@ -1025,9 +1096,26 @@ int openforge_baker_cli_maybe_run(void)
 		ms->routes[0].waypoints[2].pos[0] = 90.0f; ms->routes[0].waypoints[2].pos[1] = -90.0f; ms->routes[0].waypoints[2].pos[2] = 35.0f;
 		ms->routes[0].waypoints[2].speed = 14.0f;
 
+		ms->routes[1].active = 1;
+		snprintf(ms->routes[1].name, sizeof(ms->routes[1].name), "ground_convoy");
+		snprintf(ms->routes[1].vehicle_object_name, sizeof(ms->routes[1].vehicle_object_name), "hog_crew");
+		snprintf(ms->routes[1].seat_name, sizeof(ms->routes[1].seat_name), "passenger");
+		ms->routes[1].is_flying = 0;
+		ms->routes[1].unload_mode = 1;
+		ms->routes[1].max_turn_rate = 1.6f;
+		ms->routes[1].delete_at_end = 0;
+		ms->routes[1].waypoint_count = 3;
+		ms->routes[1].waypoints[0].pos[0] = 30.0f; ms->routes[1].waypoints[0].pos[1] = -88.0f; ms->routes[1].waypoints[0].pos[2] = 2.0f;
+		ms->routes[1].waypoints[0].speed = 8.0f;
+		ms->routes[1].waypoints[1].pos[0] = 44.0f; ms->routes[1].waypoints[1].pos[1] = -88.0f; ms->routes[1].waypoints[1].pos[2] = 2.0f;
+		ms->routes[1].waypoints[1].speed = 8.0f; ms->routes[1].waypoints[1].hover_seconds = 2.0f; ms->routes[1].waypoints[1].unload_here = 1;
+		ms->routes[1].waypoints[2].pos[0] = 56.0f; ms->routes[1].waypoints[2].pos[1] = -84.0f; ms->routes[1].waypoints[2].pos[2] = 2.0f;
+		ms->routes[1].waypoints[2].speed = 10.0f;
+
 		ms->triggers[0].active = 1;
 		ms->triggers[0].enabled = 1;
 		ms->triggers[0].one_shot = 1;
+		ms->triggers[0].channel_id = 0;
 		snprintf(ms->triggers[0].name, sizeof(ms->triggers[0].name), "trig_ambush");
 		ms->triggers[0].cond_type = OF_COND_PLAYER_IN_VOLUME;
 		snprintf(ms->triggers[0].target_name, sizeof(ms->triggers[0].target_name), "tv_ambush");
@@ -1046,6 +1134,16 @@ int openforge_baker_cli_maybe_run(void)
 		ms->triggers[0].actions[3].active = 1;
 		ms->triggers[0].actions[3].action_type = OF_ACT_PLAY_CUTSCENE;
 		snprintf(ms->triggers[0].actions[3].arg1, sizeof(ms->triggers[0].actions[3].arg1), "0");
+
+		ms->triggers[1].active = 1;
+		ms->triggers[1].enabled = 1;
+		ms->triggers[1].one_shot = 1;
+		ms->triggers[1].channel_id = 1;
+		snprintf(ms->triggers[1].name, sizeof(ms->triggers[1].name), "trig_reinf");
+		ms->triggers[1].cond_type = OF_COND_TIMER_AFTER_START;
+		ms->triggers[1].actions[0].active = 1;
+		ms->triggers[1].actions[0].action_type = OF_ACT_LAUNCH_DROPSHIP;
+		snprintf(ms->triggers[1].actions[0].arg1, sizeof(ms->triggers[1].actions[0].arg1), "1");
 	}
 	else if (mode == 2)
 	{
@@ -1220,15 +1318,27 @@ int openforge_baker_cli_maybe_run(void)
 					}
 				}
 			}
-			printf("  mission: hs_syntax=%lu (sig=0x%08lX) scripts=%ld trig_vols=%ld cams=%ld rec_anims=%ld encs=%ld snd_ok=%d\n",
-				(unsigned long)syn_sz, (unsigned long)da_sig, (long)hs_scripts_cnt,
-				(long)tv_cnt, (long)cam_cnt, (long)rec_cnt, (long)enc_cnt, snd_ok);
-			if (syn_sz != 380076u || da_sig != 'd@t@' || hs_scripts_cnt <= 0 ||
-				tv_cnt <= 0 || cam_cnt < 2 || rec_cnt <= 0 || enc_cnt <= 0 || !found_snd || !snd_ok)
 			{
-				fprintf(stderr, "OPENFORGE MISSION TEST CONTRACT VIOLATION\n");
-				free(out_bytes);
-				exit(1);
+				uint32_t hb;
+				int header_nonzero = 0;
+				for (hb = 0x68u; hb < 0x7FCu; hb++)
+				{
+					if (out_bytes[hb] != 0)
+					{
+						header_nonzero = 1;
+						break;
+					}
+				}
+				printf("  mission: hs_syntax=%lu (sig=0x%08lX) scripts=%ld trig_vols=%ld cams=%ld rec_anims=%ld encs=%ld snd_ok=%d hdr_clean=%d\n",
+					(unsigned long)syn_sz, (unsigned long)da_sig, (long)hs_scripts_cnt,
+					(long)tv_cnt, (long)cam_cnt, (long)rec_cnt, (long)enc_cnt, snd_ok, header_nonzero ? 0 : 1);
+				if (syn_sz != 380076u || da_sig != 'd@t@' || hs_scripts_cnt < 4 ||
+					tv_cnt <= 0 || cam_cnt < 2 || rec_cnt < 2 || enc_cnt < 2 || !found_snd || !snd_ok || header_nonzero)
+				{
+					fprintf(stderr, "OPENFORGE MISSION TEST STRUCTURAL CHECK FAIL\n");
+					free(out_bytes);
+					exit(1);
+				}
 			}
 		}
 		if (mode == 5)

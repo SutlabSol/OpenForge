@@ -15,6 +15,7 @@
 #include "scenario/scenario_definitions.h"
 #include "memory/data.h"
 #include "openforge_hs_gen.h"
+#include "openforge_mission.h"
 #include "openforge_audio_import.h"
 
 #include <ctype.h>
@@ -279,8 +280,24 @@ static void emit_action(
 	switch (act->action_type)
 	{
 	case OF_ACT_AI_PLACE:
-		hsa_printf(a, "  (ai_place \"%s\")\n", act->arg1);
+	{
+		/* Check if target matches an active encounter/squad that has a generated helper */
+		int ei, used_helper = 0;
+		for (ei = 0; ei < OPENFORGE_MAX_ENCOUNTERS; ei++)
+		{
+			struct openforge_ai_encounter_entry const *e = &ms->encounters[ei];
+			if (!e->active) continue;
+			if (_stricmp(e->name, act->arg1) == 0)
+			{
+				hsa_printf(a, "  (of_spawn_enc_%02d)\n", ei);
+				used_helper = 1;
+				break;
+			}
+		}
+		if (!used_helper)
+			hsa_printf(a, "  (ai_place \"%s\")\n", act->arg1);
 		break;
+	}
 	case OF_ACT_AI_KILL:
 		hsa_printf(a, "  (ai_kill \"%s\")\n", act->arg1);
 		break;
@@ -388,13 +405,61 @@ static void emit_action(
 	}
 }
 
+static void hsa_diff_sq_name(char const *base, int diff_idx, char *dst, size_t cap)
+{
+	static char const s_dc[4] = { 'e', 'n', 'h', 'l' };
+	if (diff_idx < 0 || diff_idx > 3) diff_idx = 1;
+	snprintf(dst, cap, "%.29s_%c", (base && base[0]) ? base : "sq", s_dc[diff_idx]);
+}
+
+static void emit_squad_spawn_branch(
+	struct hs_str_acc *a,
+	struct openforge_ai_encounter_entry const *e,
+	struct openforge_ai_squad_entry const *sq,
+	int diff_idx)
+{
+	char ai_ref[96];
+	char sq_nm[36];
+	char const *seat = (diff_idx >= 0 && sq->diff[diff_idx].enabled && sq->diff[diff_idx].vehicle_seat[0])
+		? sq->diff[diff_idx].vehicle_seat
+		: "driver";
+	if (diff_idx >= 0 && sq->diff[diff_idx].enabled)
+	{
+		if (sq->diff[diff_idx].count <= 0)
+		{
+			hsa_printf(a, "      (sleep 0)\n");
+			return;
+		}
+		hsa_diff_sq_name(sq->name, diff_idx, sq_nm, sizeof(sq_nm));
+		snprintf(ai_ref, sizeof(ai_ref), "%s/%s", e->name, sq_nm);
+	}
+	else
+	{
+		snprintf(ai_ref, sizeof(ai_ref), "%s/%s", e->name, sq->name);
+	}
+	if (sq->vehicle_crewed && sq->crew_vehicle_name[0])
+	{
+		hsa_printf(a, "      (begin\n");
+		hsa_printf(a, "        (ai_place "); hsa_emit_quoted(a, ai_ref); hsa_printf(a, ")\n");
+		hsa_printf(a, "        (object_create_anew %s)\n", sq->crew_vehicle_name);
+		hsa_printf(a, "        (vehicle_load_magic %s ", sq->crew_vehicle_name);
+		hsa_emit_quoted(a, seat);
+		hsa_printf(a, " (ai_actors "); hsa_emit_quoted(a, ai_ref); hsa_printf(a, "))\n");
+		hsa_printf(a, "      )\n");
+	}
+	else
+	{
+		hsa_printf(a, "      (ai_place "); hsa_emit_quoted(a, ai_ref); hsa_printf(a, ")\n");
+	}
+}
+
 size_t openforge_hs_generate_source(
 	struct openforge_mission_state const *ms,
 	char *out_src,
 	size_t out_cap)
 {
 	struct hs_str_acc a;
-	int i, j;
+	int i, j, d;
 	int has_kill_vols = 0;
 
 	if (!ms || !out_src || out_cap < 256)
@@ -413,14 +478,46 @@ size_t openforge_hs_generate_source(
 			hsa_printf(&a, "(global boolean of_trig_%02d false)\n", i);
 	}
 
+	/* 1b. Reinforcement dormant watchers (declared before encounter spawn helpers) */
+	for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+	{
+		struct openforge_ai_encounter_entry const *e = &ms->encounters[i];
+		if (!e->active) continue;
+		for (j = 0; j < OPENFORGE_MAX_SQUADS_PER_ENC; j++)
+		{
+			struct openforge_ai_squad_entry const *sq = &e->squads[j];
+			int ti, woke_any = 0;
+			if (!sq->active || sq->reinforce_threshold <= 0 || sq->reinforce_channel < 0) continue;
+			hsa_printf(&a, "(script dormant of_reinf_%02d_%d\n", i, j);
+			hsa_printf(&a, "  (sleep 15)\n");
+			hsa_printf(&a, "  (sleep_until (<= (ai_living_count ");
+			hsa_emit_quoted(&a, e->name);
+			hsa_printf(&a, ") %d) 15)\n", sq->reinforce_threshold);
+			for (ti = 0; ti < OPENFORGE_MAX_TRIGGERS; ti++)
+			{
+				struct openforge_trigger_entry const *tr = &ms->triggers[ti];
+				if (tr->active && tr->enabled && tr->channel_id == sq->reinforce_channel)
+				{
+					hsa_printf(&a, "  (wake of_tw_%02d)\n", ti);
+					woke_any = 1;
+				}
+			}
+			if (!woke_any)
+				hsa_printf(&a, "  (sleep 0)\n");
+			hsa_printf(&a, ")\n");
+		}
+	}
+
 	/* 2. Dropship / Ground Vehicle delivery scripts */
 	for (i = 0; i < OPENFORGE_MAX_DROPSHIP_ROUTES; i++)
 	{
 		struct openforge_dropship_route const *r = &ms->routes[i];
 		int32_t unload_ticks;
+		char const *def_seat;
 		if (!r->active || r->waypoint_count < 2)
 			continue;
 		unload_ticks = openforge_rec_anim_unload_tick(r);
+		def_seat = r->seat_name[0] ? r->seat_name : (r->is_flying ? "passenger" : "driver");
 		hsa_printf(&a, "(script dormant of_drop_%d\n", i);
 		if (r->vehicle_object_name[0])
 			hsa_printf(&a, "  (object_create_anew %s)\n", r->vehicle_object_name);
@@ -435,7 +532,7 @@ size_t openforge_hs_generate_source(
 			if (r->vehicle_object_name[0])
 			{
 				hsa_printf(&a, "  (vehicle_load_magic %s ", r->vehicle_object_name);
-				hsa_emit_quoted(&a, r->seat_name[0] ? r->seat_name : "passenger");
+				hsa_emit_quoted(&a, def_seat);
 				hsa_printf(&a, " (ai_actors \"%s\"))\n", ai_ref);
 			}
 		}
@@ -447,12 +544,86 @@ size_t openforge_hs_generate_source(
 		}
 		if (r->vehicle_object_name[0] && r->cargo_encounter[0])
 		{
+			if (r->unload_mode == 2)
+				unload_ticks += 45;
 			if (unload_ticks > 1)
 				hsa_printf(&a, "  (sleep %d)\n", (int)unload_ticks);
+			if (r->unload_mode == 1)
+			{
+				hsa_printf(&a, "  (vehicle_unload %s \"P-riderL\")\n", r->vehicle_object_name);
+				hsa_printf(&a, "  (sleep 20)\n");
+				hsa_printf(&a, "  (vehicle_unload %s \"P-riderR\")\n", r->vehicle_object_name);
+				hsa_printf(&a, "  (sleep 15)\n");
+			}
 			hsa_printf(&a, "  (vehicle_unload %s ", r->vehicle_object_name);
-			hsa_emit_quoted(&a, r->seat_name[0] ? r->seat_name : "passenger");
+			hsa_emit_quoted(&a, def_seat);
 			hsa_printf(&a, ")\n");
 		}
+		hsa_printf(&a, ")\n");
+	}
+
+	/* 2b. Encounter spawner helpers (per-difficulty branches, crewed vehicles, ambient battles, reinforcements) */
+	for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+	{
+		struct openforge_ai_encounter_entry const *e = &ms->encounters[i];
+		int emitted_stmt = 0;
+		if (!e->active) continue;
+
+		hsa_printf(&a, "(script static void of_spawn_enc_%02d\n", i);
+		for (j = 0; j < OPENFORGE_MAX_SQUADS_PER_ENC; j++)
+		{
+			struct openforge_ai_squad_entry const *sq = &e->squads[j];
+			int any_diff = 0;
+			if (!sq->active) continue;
+			for (d = 0; d < 4; d++)
+				if (sq->diff[d].enabled) any_diff = 1;
+
+			if (!any_diff)
+			{
+				emit_squad_spawn_branch(&a, e, sq, -1);
+			}
+			else
+			{
+				hsa_printf(&a, "  (if (= (game_difficulty_get_real) impossible)\n");
+				emit_squad_spawn_branch(&a, e, sq, OF_DIFF_LEGENDARY);
+				hsa_printf(&a, "    (if (= (game_difficulty_get_real) hard)\n");
+				emit_squad_spawn_branch(&a, e, sq, OF_DIFF_HEROIC);
+				hsa_printf(&a, "      (if (= (game_difficulty_get_real) normal)\n");
+				emit_squad_spawn_branch(&a, e, sq, OF_DIFF_NORMAL);
+				emit_squad_spawn_branch(&a, e, sq, OF_DIFF_EASY);
+				hsa_printf(&a, ")))\n");
+			}
+			emitted_stmt = 1;
+
+			if (sq->ambient_target_enc >= 0 &&
+				sq->ambient_target_enc < OPENFORGE_MAX_ENCOUNTERS &&
+				sq->ambient_target_enc != i &&
+				ms->encounters[sq->ambient_target_enc].active)
+			{
+				char const *tgt_name = ms->encounters[sq->ambient_target_enc].name;
+				if (!sq->ambient_sight_disabled)
+				{
+					hsa_printf(&a, "  (ai_magically_see_encounter ");
+					hsa_emit_quoted(&a, e->name);
+					hsa_printf(&a, " ");
+					hsa_emit_quoted(&a, tgt_name);
+					hsa_printf(&a, ")\n");
+				}
+				hsa_printf(&a, "  (ai_try_to_fight ");
+				hsa_emit_quoted(&a, e->name);
+				hsa_printf(&a, " ");
+				hsa_emit_quoted(&a, tgt_name);
+				hsa_printf(&a, ")\n");
+				emitted_stmt = 1;
+			}
+			if (sq->reinforce_threshold > 0 && sq->reinforce_channel >= 0)
+			{
+				hsa_printf(&a, "  (wake of_reinf_%02d_%d)\n", i, j);
+				emitted_stmt = 1;
+			}
+		}
+		if (!emitted_stmt)
+			hsa_printf(&a, "  (sleep 0)\n");
 		hsa_printf(&a, ")\n");
 	}
 
@@ -549,7 +720,7 @@ size_t openforge_hs_generate_source(
 		hsa_printf(&a, ")\n");
 	}
 
-	/* 6. Main startup script waking active triggers */
+	/* 6. Main startup script waking active triggers (honoring test_start_channel if set) */
 	{
 		int any_tr = 0;
 		for (i = 0; i < OPENFORGE_MAX_TRIGGERS; i++)
@@ -565,8 +736,42 @@ size_t openforge_hs_generate_source(
 			hsa_printf(&a, "(script startup of_mission_main\n");
 			for (i = 0; i < OPENFORGE_MAX_TRIGGERS; i++)
 			{
-				if (ms->triggers[i].active && ms->triggers[i].enabled)
+				struct openforge_trigger_entry const *tr = &ms->triggers[i];
+				int is_reinf_target = 0;
+				int ei, si;
+				if (!tr->active || !tr->enabled)
+					continue;
+				for (ei = 0; ei < OPENFORGE_MAX_ENCOUNTERS && !is_reinf_target; ei++)
+				{
+					if (!ms->encounters[ei].active) continue;
+					for (si = 0; si < OPENFORGE_MAX_SQUADS_PER_ENC; si++)
+					{
+						struct openforge_ai_squad_entry const *sq = &ms->encounters[ei].squads[si];
+						if (sq->active && sq->reinforce_threshold > 0 && sq->reinforce_channel == tr->channel_id)
+						{
+							is_reinf_target = 1;
+							break;
+						}
+					}
+				}
+				if (ms->test_start_channel >= 0 && tr->channel_id < ms->test_start_channel)
+				{
+					/* In Test-From-Channel mode, pre-satisfy earlier channels so chains resume at N */
+					hsa_printf(&a, "  (set of_trig_%02d true)\n", i);
+				}
+				else if (is_reinf_target &&
+					tr->cond_type == OF_COND_TIMER_AFTER_START &&
+					tr->delay_sec <= 0.0f &&
+					tr->param_float <= 0.0f &&
+					ms->test_start_channel != tr->channel_id)
+				{
+					/* Triggered on demand by of_reinf_%02d_%d */
+					continue;
+				}
+				else
+				{
 					hsa_printf(&a, "  (wake of_tw_%02d)\n", i);
+				}
 			}
 			hsa_printf(&a, ")\n");
 		}

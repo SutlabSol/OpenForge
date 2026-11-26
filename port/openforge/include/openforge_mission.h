@@ -35,6 +35,42 @@ extern "C" {
 #define OPENFORGE_MAX_TRIGGERS         64
 #define OPENFORGE_MAX_TRIG_ACTIONS      6
 #define OPENFORGE_MAX_NAMED_OBJS       64
+#define OPENFORGE_MAX_CHANNEL_LINKS    64
+
+#define OF_DIFF_EASY      0
+#define OF_DIFF_NORMAL    1
+#define OF_DIFF_HEROIC    2
+#define OF_DIFF_LEGENDARY 3
+#define OF_DIFF_COUNT     4
+
+enum of_channel_link_kind
+{
+	OF_LINK_TRIG_TO_ENCOUNTER = 0,
+	OF_LINK_TRIG_TO_DROPSHIP,
+	OF_LINK_TRIG_TO_CUTSCENE,
+	OF_LINK_TRIG_TO_TRIG,
+	OF_LINK_SQ_REINFORCE,
+	OF_LINK_SQ_AMBIENT
+};
+
+struct of_channel_link
+{
+	int active;
+	int channel_id;
+	int kind;
+	int src_index;
+	int dst_index;
+};
+
+struct of_squad_diff_profile
+{
+	int enabled;
+	int count;
+	char actor_tag_path[128];
+	char actor_source_map[128];
+	char vehicle_tag_path[128];
+	char vehicle_seat[32];
+};
 
 enum openforge_mission_tab
 {
@@ -123,6 +159,13 @@ struct openforge_ai_squad_entry
 	int respawn_total;
 	int start_count;
 	struct openforge_ai_start_loc starts[OPENFORGE_MAX_START_LOCS];
+	struct of_squad_diff_profile diff[OF_DIFF_COUNT];
+	int reinforce_threshold; /* 0 = off, >0 = wake reinforce_channel when living <= threshold */
+	int reinforce_channel;   /* -1 = none */
+	int ambient_target_enc;  /* -1 = none, >=0 = target encounter index for ai_try_to_fight */
+	int ambient_sight_disabled;
+	int vehicle_crewed;
+	char crew_vehicle_name[32];
 };
 
 struct openforge_ai_fire_pos
@@ -255,6 +298,7 @@ struct openforge_mission_state
 	int script_mode;            /* 0 = CLEAN_SLATE, 1 = REMIX */
 	int scenario_type_override; /* -1 = keep, 0 = solo, 1 = multiplayer */
 	int append_custom_hsc;
+	int test_start_channel;     /* -1 = normal bake (ZERO test code), >= 0 = transient F6 test jump */
 	char next_level_name[64];
 	char custom_hsc_path[256];
 
@@ -268,6 +312,7 @@ struct openforge_mission_state
 	struct openforge_named_object_entry named_objects[OPENFORGE_MAX_NAMED_OBJS];
 	struct openforge_trigger_entry triggers[OPENFORGE_MAX_TRIGGERS];
 	struct openforge_dropship_route routes[OPENFORGE_MAX_DROPSHIP_ROUTES];
+	struct of_channel_link links[OPENFORGE_MAX_CHANNEL_LINKS];
 };
 
 struct forge_byte_buf;
@@ -279,8 +324,34 @@ void openforge_mission_level_reset(void);
 /* Studio modal ([F8]) */
 void openforge_mission_menu_open(void);
 void openforge_mission_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int back);
+void openforge_mission_subtab_step(int dir);
 void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
 void openforge_mission_render_3d(void);
+
+/* Phase 8 Campaign Forge Sandbox, Single-Trigger Chain Test, & Rapid Channel Test */
+int openforge_campaign_sandbox_active(void);
+void openforge_mission_set_campaign_sandbox(int active, int orig_enc, int orig_scr, int orig_vol, int orig_bsps);
+void openforge_campaign_sandbox_meta(int *out_enc, int *out_scr, int *out_vol, int *out_bsps);
+int openforge_mission_selected_channel(void);
+void openforge_mission_test_active_trigger(void);
+void openforge_mission_undo_trigger_test(void);
+
+/* Phase 9 Squad Templates (.ofsquad) */
+int openforge_mission_save_squad_template(int enc_idx, int sq_idx, char const *name);
+int openforge_mission_load_squad_template(int enc_idx, int sq_idx, char const *name);
+
+/* Phase 10 Channel Filters, Beam-Grabbable Cameras, Visual Timeline & Mission Debug */
+void openforge_mission_cycle_link_filter(void);
+int openforge_mission_link_filter_mode(void);
+int openforge_mission_pick_cam_point(float const ray_org[3], float const ray_dir[3], float max_dist);
+void openforge_mission_move_cam_point(int cam_idx, float const pos[3], float yaw, float pitch);
+void openforge_mission_timeline_toggle(void);
+int openforge_mission_timeline_active(void);
+void openforge_mission_timeline_input(int up, int down, int left, int right, int q, int e, int enter, int back);
+void openforge_mission_timeline_draw(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
+void openforge_mission_debug_toggle(void);
+int openforge_mission_debug_active(void);
+void openforge_mission_debug_draw(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
 
 /* Local-only [B] Cutscene Preview */
 void openforge_mission_preview_toggle(void);

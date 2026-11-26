@@ -166,8 +166,15 @@ int16_t openforge_rec_anim_compile(
 
 	memset(hdr72, 0, sizeof(hdr72));
 	dir_from_points(route->waypoints[0].pos, route->waypoints[1].pos, init_dir, &init_yaw, &init_pitch);
+	if (!route->is_flying)
+	{
+		init_pitch = 0.0f;
+		init_dir[0] = cosf(init_yaw);
+		init_dir[1] = sinf(init_yaw);
+		init_dir[2] = 0.0f;
+	}
 	cur_yaw_u = rad_to_ctrl_units(init_yaw);
-	cur_pitch_u = rad_to_ctrl_units(init_pitch);
+	cur_pitch_u = route->is_flying ? rad_to_ctrl_units(init_pitch) : 0;
 
 	/* 60-byte serialized recorded_unit_control (v0..v3): facing/aiming/looking vectors sit at offsets 16, 28, 40 */
 	ra_wf32(hdr72 + 16, init_dir[0]); ra_wf32(hdr72 + 20, init_dir[1]); ra_wf32(hdr72 + 24, init_dir[2]);
@@ -196,10 +203,20 @@ int16_t openforge_rec_anim_compile(
 		uint8_t p4[4], p8[8];
 
 		dir_from_points(route->waypoints[w].pos, route->waypoints[w + 1].pos, seg_dir, &seg_yaw, &seg_pitch);
+		if (!route->is_flying)
+			seg_pitch = 0.0f;
 		target_yaw_u = rad_to_ctrl_units(seg_yaw);
-		target_pitch_u = rad_to_ctrl_units(seg_pitch);
+		target_pitch_u = route->is_flying ? rad_to_ctrl_units(seg_pitch) : 0;
 		dyaw = (int16_t)(target_yaw_u - cur_yaw_u);
-		dpitch = (int16_t)(target_pitch_u - cur_pitch_u);
+		while (dyaw > 1000) dyaw -= 2000;
+		while (dyaw < -1000) dyaw += 2000;
+		if (!route->is_flying && route->max_turn_rate > 0.1f)
+		{
+			short max_u = (short)fmaxf(20.0f, (route->max_turn_rate / REC_RAD_PER_UNIT) * ((float)seg_ticks / REC_TICK_HZ));
+			if (dyaw > max_u) dyaw = max_u;
+			if (dyaw < -max_u) dyaw = -max_u;
+		}
+		dpitch = route->is_flying ? (int16_t)(target_pitch_u - cur_pitch_u) : (int16_t)(-cur_pitch_u);
 
 		if (dyaw != 0 || dpitch != 0)
 		{

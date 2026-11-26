@@ -1,12 +1,14 @@
 /*
 OPENFORGE_STOCK_INDEX.C
 
-Lazy on-demand stock/custom/MCC map header and tag-index scanner plus
-on-demand single-map donor reader (replacing external monolithic tag packs).
+Lazy on-demand stock (Xbox v5), Custom Edition (v609 / PC v7), and MCC (v13)
+map tag catalog index plus single-map donor reader with persistent FNV1a-64
+binary cache in OpenForge_data/cached_tags/stock_index_v1.bin.
 */
 
 #include "cseries.h"
 #include "openforge_stock_index.h"
+#include "mcc_cache.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -29,11 +31,35 @@ on-demand single-map donor reader (replacing external monolithic tag packs).
 
 #include "zlib_prefixed.h"
 
+#define OFSI_CACHE_MAGIC   0x4953464Fu /* 'OFSI' */
+#define OFSI_CACHE_VERSION 2u
+#define OFSI_MAX_TAG_BUF   (48u * 1024u * 1024u)
+#define OFSI_CACHE_FILE    "OpenForge_data/cached_tags/stock_index_v1.bin"
+#define OFSI_DROPSHIP_FILE "OpenForge_data/cached_tags/dropship_vehicles.txt"
+
+struct ofsi_cache_hdr
+{
+	uint32_t magic;
+	uint32_t version;
+	uint64_t dir_fingerprint;
+	uint32_t map_count;
+	uint32_t entry_count;
+};
+
+struct ofsi_scan_cand
+{
+	char full_path[512];
+	char leaf_name[128];
+	uint64_t size;
+	uint64_t mtime;
+};
+
 static struct openforge_stock_map_info s_maps[OPENFORGE_STOCK_MAX_MAPS];
 static int s_map_count = 0;
 static struct openforge_stock_entry *s_entries = NULL;
 static int s_entry_count = 0;
 static int s_scanned = 0;
+static uint64_t s_last_fingerprint = 0;
 
 struct tag_import_donor
 {
@@ -50,6 +76,34 @@ struct tag_import_donor
 static uint32_t read_u32_le(unsigned char const *p)
 {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t fnv1a_update(uint64_t h, void const *data, size_t len)
+{
+	unsigned char const *p = (unsigned char const *)data;
+	size_t i;
+	for (i = 0; i < len; i++)
+	{
+		h ^= (uint64_t)p[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
+static int is_skipped_map_filename(char const *leaf)
+{
+	if (!leaf || !leaf[0])
+		return 1;
+	if (_stricmp(leaf, "ui.map") == 0 ||
+		_stricmp(leaf, "bitmaps.map") == 0 ||
+		_stricmp(leaf, "sounds.map") == 0 ||
+		_stricmp(leaf, "loc.map") == 0 ||
+		_stricmp(leaf, "_openforge_test.map") == 0 ||
+		_strnicmp(leaf, "_tmp_", 5) == 0)
+	{
+		return 1;
+	}
+	return 0;
 }
 
 static int is_indexable_group_tag(uint32_t grp)
@@ -70,6 +124,9 @@ static int is_indexable_group_tag(uint32_t grp)
 	case 'deca':
 	case 'effe':
 	case 'actv':
+	case 'proj':
+	case 'ligh':
+	case 'ant!':
 		return 1;
 	default:
 		return 0;
@@ -93,6 +150,7 @@ static void add_entry_unique(
 	for (i = 0; i < s_entry_count; i++)
 	{
 		if (s_entries[i].group_tag == group_tag &&
+			s_entries[i].source_format == source_format &&
 			_stricmp(s_entries[i].tag_path, tag_path) == 0)
 		{
 			return;
@@ -137,8 +195,7 @@ static void parse_tag_table_from_buffer(
 	for (i = 0; i < tag_count; i++)
 	{
 		unsigned char const *entry = tag_buf + table_off + (size_t)i * 32u;
-		uint32_t grp = (uint32_t)entry[0] << 24 | (uint32_t)entry[1] << 16 |
-			(uint32_t)entry[2] << 8 | (uint32_t)entry[3];
+		uint32_t grp = read_u32_le(entry + 0x00);
 		uint32_t datum = read_u32_le(entry + 0x0C);
 		uint32_t name_va = read_u32_le(entry + 0x10);
 		uint32_t data_va = read_u32_le(entry + 0x14);
@@ -164,6 +221,46 @@ static void parse_tag_table_from_buffer(
 	}
 }
 
+static void scan_mcc_map_file(FILE *fp, char const *full_path, char const *leaf_name, uint32_t decomp_size, uint32_t tag_off, uint32_t tag_sz, char const *hdr_map_name)
+{
+	struct mcc_runtime *rt;
+	struct openforge_stock_map_info *info;
+	unsigned long cnt, i;
+
+	if (s_map_count >= OPENFORGE_STOCK_MAX_MAPS)
+		return;
+
+	rewind(fp);
+	rt = mcc_forge_browser_open(fp, full_path);
+	if (!rt)
+		return;
+
+	cnt = mcc_forge_browser_tag_count(rt);
+	info = &s_maps[s_map_count++];
+	memset(info, 0, sizeof(*info));
+	snprintf(info->map_name, sizeof(info->map_name), "%s",
+		(hdr_map_name && hdr_map_name[0]) ? hdr_map_name : (leaf_name ? leaf_name : "mcc_map"));
+	snprintf(info->file_path, sizeof(info->file_path), "%s", full_path);
+	info->format_version = _openforge_fmt_mcc_v13;
+	info->tag_count = (uint32_t)cnt;
+	info->tag_data_offset = tag_off;
+	info->tag_data_size = tag_sz;
+	info->file_size = decomp_size;
+	info->is_compressed = 0;
+
+	for (i = 0; i < cnt; i++)
+	{
+		uint32_t grp = (uint32_t)mcc_forge_browser_tag_group(rt, i);
+		char const *nm = mcc_forge_browser_tag_name(rt, i);
+		uint32_t hdl = (uint32_t)mcc_forge_browser_tag_handle(rt, i);
+		if (!is_indexable_group_tag(grp) || !nm || !nm[0])
+			continue;
+		add_entry_unique(grp, nm, info->map_name, full_path, _openforge_fmt_mcc_v13, hdl, 0u);
+	}
+
+	mcc_forge_browser_close(rt);
+}
+
 static void scan_map_file(char const *full_path, char const *leaf_name)
 {
 	FILE *fp;
@@ -172,19 +269,20 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 	char map_name[64];
 	int is_zlib = 0;
 	struct openforge_stock_map_info *info;
+	long fsize_long = 0;
 
-	(void)leaf_name;
-	if (s_map_count >= OPENFORGE_STOCK_MAX_MAPS)
+	if (s_map_count >= OPENFORGE_STOCK_MAX_MAPS || is_skipped_map_filename(leaf_name))
 		return;
 	fp = fopen(full_path, "rb");
 	if (!fp)
 		return;
-	if (fread(hdr, 1, sizeof(hdr), fp) != sizeof(hdr))
+	if (fseek(fp, 0, SEEK_END) != 0 || (fsize_long = ftell(fp)) < 2048 ||
+		fseek(fp, 0, SEEK_SET) != 0 || fread(hdr, 1, sizeof(hdr), fp) != sizeof(hdr))
 	{
 		fclose(fp);
 		return;
 	}
-	head_sig = (uint32_t)hdr[0] << 24 | (uint32_t)hdr[1] << 16 | (uint32_t)hdr[2] << 8 | (uint32_t)hdr[3];
+	head_sig = read_u32_le(hdr + 0);
 	if (head_sig != 'head')
 	{
 		fclose(fp);
@@ -199,18 +297,34 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 	if (!map_name[0])
 		snprintf(map_name, sizeof(map_name), "%s", leaf_name ? leaf_name : "unknown");
 	if (_stricmp(map_name, "ui") == 0 || _stricmp(map_name, "bitmaps") == 0 ||
-		_stricmp(map_name, "sounds") == 0 || _stricmp(map_name, "loc") == 0)
-	{
-		fclose(fp);
-		return;
-	}
-	if (tag_sz == 0 || tag_sz > (64u * 1024u * 1024u))
+		_stricmp(map_name, "sounds") == 0 || _stricmp(map_name, "loc") == 0 ||
+		_stricmp(map_name, "_openforge_test") == 0)
 	{
 		fclose(fp);
 		return;
 	}
 
-	if (ver == 5 && tag_off >= 2048)
+	if (ver == _openforge_fmt_mcc_v13)
+	{
+		scan_mcc_map_file(fp, full_path, leaf_name, decomp_size, tag_off, tag_sz, map_name);
+		fclose(fp);
+		return;
+	}
+
+	if (ver != _openforge_fmt_xbox_v5 && ver != _openforge_fmt_pc_retail && ver != _openforge_fmt_ce_v609)
+	{
+		fclose(fp);
+		return;
+	}
+
+	if (tag_sz == 0 || tag_sz > OFSI_MAX_TAG_BUF)
+	{
+		fclose(fp);
+		return;
+	}
+
+	if ((ver == _openforge_fmt_xbox_v5 || ver == _openforge_fmt_ce_v609) &&
+		(uint64_t)tag_off + (uint64_t)tag_sz > (uint64_t)fsize_long)
 	{
 		unsigned char peek[2] = { 0, 0 };
 		if (fseek(fp, 2048, SEEK_SET) == 0 && fread(peek, 1, 2, fp) == 2 && peek[0] == 0x78)
@@ -229,12 +343,16 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 
 	if (!is_zlib)
 	{
-		size_t read_len = tag_sz < (2u * 1024u * 1024u) ? tag_sz : (2u * 1024u * 1024u);
+		size_t read_len = tag_sz < OFSI_MAX_TAG_BUF ? tag_sz : OFSI_MAX_TAG_BUF;
 		unsigned char *buf = (unsigned char *)malloc(read_len);
-		uint32_t magic = (ver == 5) ? 0x803A6000u : 0x40440000u;
+		uint32_t magic = (ver == _openforge_fmt_xbox_v5) ? 0x803A6000u : 0x40440000u;
 
-		if (buf && fseek(fp, (long)tag_off, SEEK_SET) == 0 && fread(buf, 1, read_len, fp) == read_len)
+		if (buf && (uint64_t)tag_off + read_len <= (uint64_t)fsize_long &&
+			fseek(fp, (long)tag_off, SEEK_SET) == 0 && fread(buf, 1, read_len, fp) == read_len)
 		{
+			uint32_t tags_va = read_u32_le(buf + 0x00);
+			if (ver == _openforge_fmt_xbox_v5 && tags_va >= 0x24u && (tags_va - 0x24u) != magic)
+				magic = tags_va - 0x24u;
 			info->tag_count = read_u32_le(buf + 0x0C);
 			parse_tag_table_from_buffer(buf, read_len, magic, ver, info->map_name, full_path);
 		}
@@ -244,7 +362,7 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 	{
 		z_stream zs;
 		unsigned char inbuf[32768];
-		size_t target_end = (size_t)tag_off + (tag_sz < (1536u * 1024u) ? tag_sz : (1536u * 1024u));
+		size_t target_end = (size_t)tag_off + (size_t)tag_sz;
 		unsigned char *outbuf = (unsigned char *)malloc(target_end);
 		size_t total_out = 0;
 
@@ -258,7 +376,7 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 				while (total_out < target_end)
 				{
 					size_t got = fread(inbuf, 1, sizeof(inbuf), fp);
-					int rc;
+					int rc = Z_OK;
 					if (got == 0)
 						break;
 					zs.next_in = inbuf;
@@ -272,16 +390,20 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 						if (rc != Z_OK)
 							break;
 					}
-					if (zs.avail_in > 0)
+					if (rc == Z_STREAM_END || zs.avail_in > 0)
 						break;
 				}
 				inflateEnd(&zs);
 			}
 			if (total_out >= (size_t)tag_off + 64u)
 			{
+				uint32_t magic = (ver == _openforge_fmt_xbox_v5) ? 0x803A6000u : 0x40440000u;
+				uint32_t tags_va = read_u32_le(outbuf + tag_off + 0x00);
+				if (ver == _openforge_fmt_xbox_v5 && tags_va >= 0x24u && (tags_va - 0x24u) != magic)
+					magic = tags_va - 0x24u;
 				info->tag_count = read_u32_le(outbuf + tag_off + 0x0C);
 				parse_tag_table_from_buffer(outbuf + tag_off, total_out - (size_t)tag_off,
-					0x803A6000u, ver, info->map_name, full_path);
+					magic, ver, info->map_name, full_path);
 			}
 		}
 		free(outbuf);
@@ -289,61 +411,216 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 	fclose(fp);
 }
 
-static void scan_directory(char const *dir_path)
+static void collect_dir_recursive(
+	char const *dir_path,
+	int depth,
+	struct ofsi_scan_cand *cands,
+	int *cand_count,
+	int max_cands)
 {
 #ifdef _WIN32
 	char pattern[512];
 	WIN32_FIND_DATAA fd;
 	HANDLE h;
 
-	if (!dir_path || !dir_path[0])
+	if (!dir_path || !dir_path[0] || depth > 3 || *cand_count >= max_cands)
 		return;
-	snprintf(pattern, sizeof(pattern), "%s\\*.map", dir_path);
+
+	snprintf(pattern, sizeof(pattern), "%s\\*", dir_path);
 	h = FindFirstFileA(pattern, &fd);
 	if (h == INVALID_HANDLE_VALUE)
 		return;
 	do
 	{
-		if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+		char full[512];
+		if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+			continue;
+		snprintf(full, sizeof(full), "%s\\%s", dir_path, fd.cFileName);
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 		{
-			char full[512];
-			snprintf(full, sizeof(full), "%s\\%s", dir_path, fd.cFileName);
-			scan_map_file(full, fd.cFileName);
+			collect_dir_recursive(full, depth + 1, cands, cand_count, max_cands);
+		}
+		else
+		{
+			size_t nlen = strlen(fd.cFileName);
+			if (nlen > 4 && _stricmp(fd.cFileName + nlen - 4, ".map") == 0 &&
+				!is_skipped_map_filename(fd.cFileName) &&
+				*cand_count < max_cands)
+			{
+				int dup = 0, k;
+				for (k = 0; k < *cand_count; k++)
+				{
+					if (_stricmp(cands[k].full_path, full) == 0)
+					{
+						dup = 1;
+						break;
+					}
+				}
+				if (!dup)
+				{
+					struct ofsi_scan_cand *c = &cands[(*cand_count)++];
+					snprintf(c->full_path, sizeof(c->full_path), "%s", full);
+					snprintf(c->leaf_name, sizeof(c->leaf_name), "%s", fd.cFileName);
+					c->size = ((uint64_t)fd.nFileSizeHigh << 32) | (uint64_t)fd.nFileSizeLow;
+					c->mtime = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | (uint64_t)fd.ftLastWriteTime.dwLowDateTime;
+				}
+			}
 		}
 	}
 	while (FindNextFileA(h, &fd));
 	CloseHandle(h);
 #else
-	(void)dir_path;
+	(void)dir_path; (void)depth; (void)cands; (void)cand_count; (void)max_cands;
 #endif
+}
+
+static int cmp_scan_cand(void const *a, void const *b)
+{
+	struct ofsi_scan_cand const *ca = (struct ofsi_scan_cand const *)a;
+	struct ofsi_scan_cand const *cb = (struct ofsi_scan_cand const *)b;
+	return _stricmp(ca->full_path, cb->full_path);
+}
+
+static int load_binary_cache(uint64_t fingerprint)
+{
+	FILE *f;
+	struct ofsi_cache_hdr hdr;
+
+	f = fopen(OFSI_CACHE_FILE, "rb");
+	if (!f)
+		return 0;
+	if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
+		hdr.magic != OFSI_CACHE_MAGIC ||
+		hdr.version != OFSI_CACHE_VERSION ||
+		hdr.dir_fingerprint != fingerprint ||
+		hdr.map_count > OPENFORGE_STOCK_MAX_MAPS ||
+		hdr.entry_count > OPENFORGE_STOCK_MAX_ENTRIES)
+	{
+		fclose(f);
+		return 0;
+	}
+	if (hdr.map_count > 0 && fread(s_maps, sizeof(s_maps[0]), hdr.map_count, f) != hdr.map_count)
+	{
+		fclose(f);
+		return 0;
+	}
+	if (hdr.entry_count > 0 && fread(s_entries, sizeof(s_entries[0]), hdr.entry_count, f) != hdr.entry_count)
+	{
+		fclose(f);
+		return 0;
+	}
+	fclose(f);
+	s_map_count = (int)hdr.map_count;
+	s_entry_count = (int)hdr.entry_count;
+	s_last_fingerprint = fingerprint;
+	return 1;
+}
+
+static void write_binary_cache_and_dropships(uint64_t fingerprint)
+{
+	FILE *f;
+	struct ofsi_cache_hdr hdr;
+	int i;
+
+#ifdef _WIN32
+	CreateDirectoryA("OpenForge_data", NULL);
+	CreateDirectoryA("OpenForge_data/cached_tags", NULL);
+#endif
+
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.magic = OFSI_CACHE_MAGIC;
+	hdr.version = OFSI_CACHE_VERSION;
+	hdr.dir_fingerprint = fingerprint;
+	hdr.map_count = (uint32_t)s_map_count;
+	hdr.entry_count = (uint32_t)s_entry_count;
+	f = fopen(OFSI_CACHE_FILE, "wb");
+	if (f)
+	{
+		fwrite(&hdr, 1, sizeof(hdr), f);
+		if (s_map_count > 0)
+			fwrite(s_maps, sizeof(s_maps[0]), (size_t)s_map_count, f);
+		if (s_entry_count > 0)
+			fwrite(s_entries, sizeof(s_entries[0]), (size_t)s_entry_count, f);
+		fclose(f);
+	}
+
+	f = fopen(OFSI_DROPSHIP_FILE, "w");
+	if (f)
+	{
+		fprintf(f, "# OpenForge Indexed Vehicles & Dropships (%d tags across %d maps)\n", s_entry_count, s_map_count);
+		for (i = 0; i < s_entry_count; i++)
+		{
+			if (s_entries[i].group_tag == 'vehi')
+			{
+				fprintf(f, "%s\t%s\t%u\t%s\n",
+					s_entries[i].tag_path,
+					s_entries[i].source_map,
+					s_entries[i].source_format,
+					s_entries[i].source_file);
+			}
+		}
+		fclose(f);
+	}
 }
 
 void openforge_stock_index_scan(int force_rescan)
 {
 	char const *data_root;
 	char buf[512];
+	struct ofsi_scan_cand *cands;
+	int cand_count = 0, i;
+	uint64_t fp_hash = 14695981039346656037ULL;
 
 	if (s_scanned && !force_rescan)
 		return;
 	if (!s_entries)
 		s_entries = (struct openforge_stock_entry *)calloc(OPENFORGE_STOCK_MAX_ENTRIES, sizeof(*s_entries));
-	s_map_count = 0;
-	s_entry_count = 0;
+	if (!s_entries)
+		return;
+
+	cands = (struct ofsi_scan_cand *)calloc(OPENFORGE_STOCK_MAX_MAPS * 2, sizeof(*cands));
+	if (!cands)
+		return;
 
 	data_root = getenv("HALO_DATA_ROOT");
 	if (data_root && data_root[0])
 	{
 		snprintf(buf, sizeof(buf), "%s\\maps", data_root);
-		scan_directory(buf);
+		collect_dir_recursive(buf, 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
 		snprintf(buf, sizeof(buf), "%s\\custom_maps", data_root);
-		scan_directory(buf);
+		collect_dir_recursive(buf, 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
 		snprintf(buf, sizeof(buf), "%s\\mcc_maps", data_root);
-		scan_directory(buf);
+		collect_dir_recursive(buf, 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
 	}
-	scan_directory("maps");
-	scan_directory("custom_maps");
-	scan_directory("mcc_maps");
+	collect_dir_recursive("maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
+	collect_dir_recursive("custom_maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
+	collect_dir_recursive("mcc_maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
+
+	qsort(cands, (size_t)cand_count, sizeof(*cands), cmp_scan_cand);
+	for (i = 0; i < cand_count; i++)
+	{
+		fp_hash = fnv1a_update(fp_hash, cands[i].full_path, strlen(cands[i].full_path));
+		fp_hash = fnv1a_update(fp_hash, &cands[i].size, sizeof(cands[i].size));
+		fp_hash = fnv1a_update(fp_hash, &cands[i].mtime, sizeof(cands[i].mtime));
+	}
+
+	s_map_count = 0;
+	s_entry_count = 0;
+
+	if (!force_rescan && load_binary_cache(fp_hash))
+	{
+		free(cands);
+		s_scanned = 1;
+		return;
+	}
+
+	for (i = 0; i < cand_count && s_map_count < OPENFORGE_STOCK_MAX_MAPS; i++)
+		scan_map_file(cands[i].full_path, cands[i].leaf_name);
+
+	free(cands);
+	s_last_fingerprint = fp_hash;
 	s_scanned = 1;
+	write_binary_cache_and_dropships(fp_hash);
 }
 
 int openforge_stock_index_ready(void) { return s_scanned; }
@@ -365,21 +642,49 @@ struct openforge_stock_entry const *openforge_stock_index_get(int index)
 	return &s_entries[index];
 }
 
-int openforge_stock_index_find(uint32_t group_tag, char const *tag_path)
+int openforge_stock_index_find_in_map(uint32_t group_tag, char const *tag_path, char const *source_map_or_null)
 {
-	int i;
+	int i, first_any = -1;
 
 	if (!tag_path || !tag_path[0] || !s_entries)
 		return -1;
-	for (i = 0; i < s_entry_count; i++)
+
+	if (source_map_or_null && source_map_or_null[0])
 	{
-		if ((group_tag == 0 || s_entries[i].group_tag == group_tag) &&
-			_stricmp(s_entries[i].tag_path, tag_path) == 0)
+		for (i = 0; i < s_entry_count; i++)
 		{
-			return i;
+			if ((group_tag == 0 || s_entries[i].group_tag == group_tag ||
+				(group_tag == 'mod2' && s_entries[i].group_tag == 'mode')) &&
+				_stricmp(s_entries[i].tag_path, tag_path) == 0 &&
+				(_stricmp(s_entries[i].source_map, source_map_or_null) == 0 ||
+				 _stricmp(s_entries[i].source_file, source_map_or_null) == 0))
+			{
+				return i;
+			}
 		}
 	}
-	return -1;
+
+	for (i = 0; i < s_entry_count; i++)
+	{
+		if ((group_tag == 0 || s_entries[i].group_tag == group_tag ||
+			(group_tag == 'mod2' && s_entries[i].group_tag == 'mode')) &&
+			_stricmp(s_entries[i].tag_path, tag_path) == 0)
+		{
+			if (s_entries[i].source_format == _openforge_fmt_xbox_v5 ||
+				s_entries[i].source_format == _openforge_fmt_ce_v609)
+			{
+				return i;
+			}
+			if (first_any < 0)
+				first_any = i;
+		}
+	}
+	return first_any;
+}
+
+int openforge_stock_index_find(uint32_t group_tag, char const *tag_path)
+{
+	return openforge_stock_index_find_in_map(group_tag, tag_path, NULL);
 }
 
 /* ---------- Lazy Single-Map Donor Loader (replaces monolithic pack file) ---------- */
@@ -402,7 +707,8 @@ struct tag_import_donor *tag_import_pack_open(char const *pack, char const *map)
 		return NULL;
 	for (i = 0; i < s_map_count; i++)
 	{
-		if (_stricmp(s_maps[i].map_name, map) == 0)
+		if (_stricmp(s_maps[i].map_name, map) == 0 ||
+			_stricmp(s_maps[i].file_path, map) == 0)
 		{
 			target = &s_maps[i];
 			break;
@@ -434,11 +740,14 @@ struct tag_import_donor *tag_import_pack_open(char const *pack, char const *map)
 		fclose(fp);
 		return NULL;
 	}
-	if (ver == 5 && fsize >= 2050)
+	if ((ver == _openforge_fmt_xbox_v5 || ver == _openforge_fmt_ce_v609) && fsize >= 2050)
 	{
 		unsigned char peek[2] = { 0, 0 };
-		if (fseek(fp, 2048, SEEK_SET) == 0 && fread(peek, 1, 2, fp) == 2 && peek[0] == 0x78)
+		if ((uint64_t)tag_off + (uint64_t)tag_sz > (uint64_t)fsize &&
+			fseek(fp, 2048, SEEK_SET) == 0 && fread(peek, 1, 2, fp) == 2 && peek[0] == 0x78)
+		{
 			is_zlib = 1;
+		}
 	}
 
 	d = (struct tag_import_donor *)calloc(1, sizeof(*d));
@@ -448,7 +757,7 @@ struct tag_import_donor *tag_import_pack_open(char const *pack, char const *map)
 		return NULL;
 	}
 	d->format_version = ver;
-	d->magic_base = (ver == 5) ? 0x803A6000u : 0x40440000u;
+	d->magic_base = (ver == _openforge_fmt_xbox_v5) ? 0x803A6000u : 0x40440000u;
 	d->tag_data_offset = tag_off;
 	d->tag_data_size = tag_sz;
 	d->map_size = is_zlib ? decomp_size : fsize;
@@ -513,6 +822,11 @@ struct tag_import_donor *tag_import_pack_open(char const *pack, char const *map)
 	{
 		d->tags_va = read_u32_le(d->map_bytes + d->tag_data_offset + 0x00);
 		d->tag_count = read_u32_le(d->map_bytes + d->tag_data_offset + 0x0C);
+		if (d->format_version == _openforge_fmt_xbox_v5 && d->tags_va >= 0x24u &&
+			(d->tags_va - 0x24u) != d->magic_base)
+		{
+			d->magic_base = d->tags_va - 0x24u;
+		}
 		if (d->tag_count > 16384)
 			d->tag_count = 0;
 	}
@@ -578,7 +892,7 @@ long tag_import_tag_group(struct tag_import_donor *donor, long absolute)
 	unsigned char const *e = donor_tag_entry(donor, absolute);
 	if (!e)
 		return -1;
-	return (long)(((uint32_t)e[0] << 24) | ((uint32_t)e[1] << 16) | ((uint32_t)e[2] << 8) | (uint32_t)e[3]);
+	return (long)read_u32_le(e + 0x00);
 }
 
 char const *tag_import_tag_name(struct tag_import_donor *donor, long absolute)
@@ -613,4 +927,71 @@ void *tag_import_tag_data(struct tag_import_donor *donor, long absolute, unsigne
 	if (off + (size_t)bytes > donor->map_size)
 		return NULL;
 	return donor->map_bytes + off;
+}
+
+int openforge_stock_index_run_self_test(char *err, size_t err_cap)
+{
+	int mc1, ec1, mc2, ec2;
+	int warthog_idx;
+	struct tag_import_donor *d;
+	long i, tcnt;
+	int seen_le_group = 0;
+
+	if (err && err_cap > 0) err[0] = '\0';
+
+	/* 1. Force full scan across maps/, custom_maps/, mcc_maps/ */
+	openforge_stock_index_scan(1);
+	mc1 = openforge_stock_index_map_count();
+	ec1 = openforge_stock_index_count();
+	if (mc1 <= 0 || ec1 < 100)
+	{
+		snprintf(err, err_cap, "scan returned too few items (maps=%d, entries=%d)", mc1, ec1);
+		return 0;
+	}
+
+	/* 2. Verify cache hit round-trip produces exact same counts */
+	s_scanned = 0;
+	openforge_stock_index_scan(0);
+	mc2 = openforge_stock_index_map_count();
+	ec2 = openforge_stock_index_count();
+	if (mc1 != mc2 || ec1 != ec2)
+	{
+		snprintf(err, err_cap, "binary cache mismatch (%d/%d vs %d/%d)", mc1, ec1, mc2, ec2);
+		return 0;
+	}
+
+	/* 3. Verify LE group FourCC reading and donor loading on stock bloodgulch/a30 */
+	warthog_idx = openforge_stock_index_find('vehi', "vehicles\\warthog\\mp_warthog");
+	if (warthog_idx < 0)
+		warthog_idx = openforge_stock_index_find('vehi', "vehicles\\warthog\\warthog");
+	if (warthog_idx < 0)
+	{
+		snprintf(err, err_cap, "warthog not found across %d entries", ec1);
+		return 0;
+	}
+	d = tag_import_pack_open(NULL, openforge_stock_index_get(warthog_idx)->source_map);
+	if (!d)
+	{
+		snprintf(err, err_cap, "tag_import_pack_open failed for %s", openforge_stock_index_get(warthog_idx)->source_map);
+		return 0;
+	}
+	tcnt = tag_import_tag_count(d);
+	for (i = 0; i < tcnt; i++)
+	{
+		long g = tag_import_tag_group(d, i);
+		if (g == 'scen' || g == 'vehi' || g == 'weap' || g == 'bipd')
+		{
+			seen_le_group = 1;
+			break;
+		}
+	}
+	tag_import_pack_close(d);
+	if (!seen_le_group)
+	{
+		snprintf(err, err_cap, "LE group FourCC check failed (%ld tags inspected)", tcnt);
+		return 0;
+	}
+
+	snprintf(err, err_cap, "%d maps indexed, %d unique tags cached (cache hit verified, LE FourCC OK)", mc1, ec1);
+	return 1;
 }

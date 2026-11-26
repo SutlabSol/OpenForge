@@ -1227,7 +1227,17 @@ boolean scenario_load(
 			global_game_globals = game_globals_definition_get(
 				tag_loaded(GAME_GLOBALS_TAG, "globals\\globals"));
 			if (scenario_switch_structure_bsp(0))
+			{
 				result = TRUE;
+#ifdef OPENFORGE_BUILD
+				{
+					extern int g_forge_session_enabled;
+					extern int forge_campaign_level_strip(void);
+					if (g_forge_session_enabled)
+						forge_campaign_level_strip();
+				}
+#endif
+			}
 		}
 		else
 		{

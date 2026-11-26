@@ -6,6 +6,7 @@
 
 #include "cseries.h"
 #include "cseries/errors.h"
+#include "memory/data.h"
 #include "game/game.h"
 #include "game/players.h"
 #include "camera/director.h"
@@ -37,6 +38,7 @@
 #include "openforge_audio_import.h"
 #include "openforge_ui_builder.h"
 #include "openforge_packs.h"
+#include "openforge_tag_browser.h"
 
 #undef fopen
 #undef fclose
@@ -921,6 +923,9 @@ enum
 static int s_forge_start_kind;
 static char s_forge_start_map[128];
 
+static void forge_variant_keep_previous(void);
+static void forge_set_endless_slayer_variant(void);
+
 static boolean forge_start(void **widget_ptr, boolean *widget_deleted)
 {
 	if (s_forge_start_kind == _forge_start_multiplayer)
@@ -932,6 +937,8 @@ static boolean forge_start(void **widget_ptr, boolean *widget_deleted)
 			widget_deleted);
 	}
 	s_forge_start_kind = _forge_start_none;
+	forge_variant_keep_previous();
+	forge_set_endless_slayer_variant();
 	dispose_global_network_game_client();
 	dispose_global_network_game_server();
 	network_game_accept_remote_connections(FALSE);
@@ -1450,6 +1457,31 @@ static void forge_variant_give_back(void)
 	s_pre_forge_variant.kept = 0;
 }
 
+static void forge_set_endless_slayer_variant(void)
+{
+	struct game_variant forge_var;
+	struct game_variant_options forge_opts;
+
+	memset(&forge_var, 0, sizeof(forge_var));
+	build_game_variant_slayer(&forge_var);
+	ustrncpy(
+		forge_var.human_readable_game_description,
+		L"Forge",
+		NUMBEROF(forge_var.human_readable_game_description) - 1);
+	forge_var.universal_variant.teams = FALSE;
+	forge_var.universal_variant.score_to_win = 0x3FFFFFFF; /* Endless Forge session: never ends on kills */
+	forge_var.universal_variant.respawn_time = 90;
+	forge_var.universal_variant.suicide_penalty = 0;
+
+	game_variant_options_default(&forge_var, &forge_opts);
+	forge_opts.time_limit = 0;
+	forge_opts.vehicle_set[0] = VARIANT_VEHICLE_SET_PC;
+	forge_opts.vehicle_set[1] = VARIANT_VEHICLE_SET_PC;
+	player_ui_set_game_variant(&forge_var);
+	player_ui_set_game_variant_options(&forge_opts);
+	game_engine_override_game_variant(&forge_var);
+}
+
 int openforge_handle_menu_event(char const *name)
 {
 	if (!name)
@@ -1479,6 +1511,17 @@ int openforge_handle_menu_event(char const *name)
 	if (!strcmp(name, "openforge packs open"))
 	{
 		openforge_packs_enter();
+		return 1;
+	}
+	if (!strcmp(name, "openforge tag browser"))
+	{
+		openforge_tag_browser_enter();
+		return 1;
+	}
+	if (!strcmp(name, "openforge rebuild stock cache"))
+	{
+		openforge_stock_index_scan(1);
+		ui_play_audio_feedback_sound(2);
 		return 1;
 	}
 	if (!strcmp(name, "openforge packs rescan"))
@@ -2291,32 +2334,54 @@ int forge_campaign_level_strip(void)
 	extern struct scenario *forge_level_loading_scenario(void);
 	struct scenario *scen = forge_level_loading_scenario();
 
+	if (!scen)
+		scen = global_scenario_try_and_get();
 	if (!scen || scen->type != _scenario_type_solo)
 		return 0;
 	/* (its sections, and its BSP switch trigger volumes made seals of them:
 	forge_sections.c) */
 	{
 		extern void forge_sections_level_stripped(struct scenario *scenario);
+		extern int forge_sections_available(void);
+		extern int forge_sections_count(void);
 
 		forge_sections_level_stripped(scen);
+		openforge_mission_set_campaign_sandbox(
+			1,
+			(int)scen->ai_encounters.count,
+			(int)scen->hs_scripts.count,
+			(int)scen->trigger_volumes.count,
+			forge_sections_available() ? forge_sections_count() : 1);
 	}
-	error(_error_silent, "forge: a campaign level in Forge: %ld encounters, %ld scripts, %ld trigger volumes, %ld "
-		"bipeds, %ld vehicles, %ld machines and %ld controls left out; %ld scenery, %ld weapons, %ld equipment and %ld "
-		"starting places kept", (long)scen->ai_encounters.count, (long)scen->hs_scripts.count,
+
+	error(_error_silent, "forge: campaign sandbox active: %ld encounters, %ld scripts, %ld trigger volumes, "
+		"%ld bipeds, %ld vehicles frozen; %ld machines, %ld controls, %ld scenery preserved",
+		(long)scen->ai_encounters.count, (long)scen->hs_scripts.count,
 		(long)scen->trigger_volumes.count, (long)scen->bipeds.count, (long)scen->vehicles.count,
-		(long)scen->machines.count, (long)scen->controls.count, (long)scen->scenery.count, (long)scen->weapons.count,
-		(long)scen->equipment.count, (long)scen->players.count);
+		(long)scen->machines.count, (long)scen->controls.count, (long)scen->scenery.count);
 	scen->ai_encounters.count = 0;
 	scen->ai_command_lists.count = 0;
 	scen->ai_conversations.count = 0;
 	scen->hs_scripts.count = 0;
 	scen->hs_globals.count = 0;
+	scen->hs_source_files.count = 0;
+	if (scen->hs_syntax_data.address &&
+		scen->hs_syntax_data.size >= (long)sizeof(struct data_array))
+	{
+		struct data_array *syn = (struct data_array *)scen->hs_syntax_data.address;
+		if (syn->signature == 'd@t@' && syn->valid &&
+			syn->maximum_count > 0 && syn->size > 0 &&
+			scen->hs_syntax_data.size >= (long)sizeof(struct data_array) + (long)syn->maximum_count * (long)syn->size)
+		{
+			syn->data = (char *)syn + sizeof(struct data_array);
+			data_delete_all(syn);
+		}
+	}
 	scen->trigger_volumes.count = 0;
 	scen->recorded_animations.count = 0;
 	scen->bipeds.count = 0;
 	scen->vehicles.count = 0;
-	scen->machines.count = 0;
-	scen->controls.count = 0;
+	/* Phase 8 Campaign Sandbox: keep scen->machines & scen->controls intact so doors/bridges/switches stay live! */
 	scen->type = _scenario_type_multiplayer;
 	return 1;
 }
@@ -2385,10 +2450,49 @@ void network_chat_update(void)
 			openforge_packs_update(0.016f);
 			return;
 		}
+		if (openforge_tag_browser_active())
+		{
+			openforge_tag_browser_update(0.016f);
+			return;
+		}
+		{
+			char const *vshot = getenv("OPENFORGE_VISUAL_SHOT");
+			if (vshot && vshot[0])
+			{
+				static int s_menu_shot_frames = 0;
+				s_menu_shot_frames++;
+				if (strcmp(vshot, "tag_browser") == 0 && s_menu_shot_frames == 8)
+				{
+					extern void openforge_tag_browser_enter(void);
+					openforge_tag_browser_enter();
+				}
+				else if ((strcmp(vshot, "a30_inspector") == 0 || strcmp(vshot, "a30_timeline") == 0) && s_menu_shot_frames == 8)
+				{
+					extern void ui_widgets_close_all(void);
+					extern void main_set_map_name(char const *map_name);
+					extern void main_disallow_persistent_storage(void);
+					extern void main_set_difficulty(short difficulty);
+					extern void game_connection_set(short connection);
+					extern void main_menu_switch_to_single_player(void);
+					g_forge_session_enabled = 1;
+					ui_widgets_close_all();
+					forge_set_endless_slayer_variant();
+					player_ui_set_single_player_local_player_controller(0, 0);
+					main_set_map_name("a30");
+					main_disallow_persistent_storage();
+					main_set_difficulty(1);
+					game_connection_set(0);
+					main_menu_switch_to_single_player();
+				}
+				return;
+			}
+		}
 		g_last_forge_map_name[0] = 0;
 		g_forge.active_modal = _forge_modal_none;
 		g_forge.mode = _forge_mode_play;
 		forge_reset_transient_session_state(0);
+		if (global_scenario_try_and_get() != NULL)
+			openforge_mission_set_campaign_sandbox(0, 0, 0, 0, 0);
 		return;
 	}
 
@@ -2421,6 +2525,48 @@ void network_chat_update(void)
 	g_last_forge_frame_ms = now;
 
 	forge_3d_update(dt);
+	{
+		char const *vshot = getenv("OPENFORGE_VISUAL_SHOT");
+		if (vshot && (strcmp(vshot, "a30_inspector") == 0 || strcmp(vshot, "a30_timeline") == 0) &&
+			g_forge.initialized && cur_map && strstr(cur_map, "a30"))
+		{
+			static int s_a30_shot_done = 0;
+			if (++s_a30_shot_done == 5)
+			{
+				struct openforge_mission_state *ms = openforge_mission_get_mut();
+				g_forge.mode = _forge_mode_3d_monitor;
+				ms->volumes[0].active = 1;
+				snprintf(ms->volumes[0].name, sizeof(ms->volumes[0].name), "tv_breach");
+				ms->volumes[0].pos[0] = g_forge.cam_x; ms->volumes[0].pos[1] = g_forge.cam_y; ms->volumes[0].pos[2] = g_forge.cam_z;
+				ms->volumes[0].extents[0] = 6.0f; ms->volumes[0].extents[1] = 6.0f; ms->volumes[0].extents[2] = 4.0f;
+				ms->triggers[0].active = 1; ms->triggers[0].enabled = 1; ms->triggers[0].channel_id = 0;
+				snprintf(ms->triggers[0].name, sizeof(ms->triggers[0].name), "trig_ambush");
+				ms->triggers[0].cond_type = OF_COND_PLAYER_IN_VOLUME;
+				snprintf(ms->triggers[0].target_name, sizeof(ms->triggers[0].target_name), "tv_breach");
+				ms->triggers[0].actions[0].active = 1; ms->triggers[0].actions[0].action_type = OF_ACT_AI_PLACE;
+				snprintf(ms->triggers[0].actions[0].arg1, sizeof(ms->triggers[0].actions[0].arg1), "cov_ambush");
+				ms->encounters[0].active = 1; snprintf(ms->encounters[0].name, sizeof(ms->encounters[0].name), "cov_ambush");
+				ms->encounters[0].team_index = 2;
+				ms->encounters[0].squads[0].active = 1; snprintf(ms->encounters[0].squads[0].name, sizeof(ms->encounters[0].squads[0].name), "sq_grunts");
+				ms->encounters[0].squads[0].max_count = 4; ms->encounters[0].squads[0].diff[OF_DIFF_LEGENDARY].enabled = 1;
+				ms->encounters[0].squads[0].diff[OF_DIFF_LEGENDARY].count = 6;
+				ms->encounters[0].squads[0].vehicle_crewed = 1; snprintf(ms->encounters[0].squads[0].crew_vehicle_name, 32, "hog_00");
+				ms->cam_points[0].active = 1; snprintf(ms->cam_points[0].name, 32, "cam_01");
+				ms->cam_points[0].fov = 70.0f; ms->cam_points[0].move_ticks = 60; ms->cam_points[0].linger_ticks = 30; ms->cam_points[0].audio_clip_idx = -1;
+				ms->cam_points[1].active = 1; snprintf(ms->cam_points[1].name, 32, "cam_02");
+				ms->cam_points[1].fov = 75.0f; ms->cam_points[1].move_ticks = 90; ms->cam_points[1].linger_ticks = 45; ms->cam_points[1].audio_clip_idx = -1;
+				if (strcmp(vshot, "a30_inspector") == 0)
+				{
+					openforge_mission_menu_open();
+					openforge_mission_debug_toggle();
+				}
+				else if (!openforge_mission_timeline_active())
+				{
+					openforge_mission_timeline_toggle();
+				}
+			}
+		}
+	}
 }
 
 void network_chat_draw(short local_player_index)
@@ -2589,6 +2735,16 @@ void interface_draw_screen(void)
 		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
 		rasterizer_hud_begin();
 		openforge_packs_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
+		rasterizer_hud_end();
+	}
+	else if (openforge_tag_browser_active() && forge_is_main_menu_active())
+	{
+		extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
+		rectangle2d window = render.camera.window_bounds;
+		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
+		rasterizer_hud_begin();
+		openforge_ui_draw_rect(window.x0, window.y0, window.x1, window.y1, 0x58030812u);
+		openforge_tag_browser_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
 		rasterizer_hud_end();
 	}
 }

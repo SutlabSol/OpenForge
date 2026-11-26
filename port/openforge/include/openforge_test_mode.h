@@ -16,6 +16,7 @@ extern "C" {
 
 /* Enters Vanilla Test Mode from an active Forge editor session. */
 int openforge_test_mode_enter_from_editor(void);
+int openforge_test_mode_enter_from_channel(int channel_id);
 
 /* Returns to the Forge editor session from Vanilla Test Mode. */
 int openforge_test_mode_return_to_editor(void);

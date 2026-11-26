@@ -501,3 +501,236 @@ void const *mcc_cache_bitmap_pixels(struct bitmap_data const *bitmap,unsigned lo
     if (bytes) *bytes=size;
     return pixels;
 }
+
+#ifdef OPENFORGE_BUILD
+/* port: read-only MCC v13 tag/bitmap/raw donor browser helper (never mutates mcc_loaded_cache) */
+struct mcc_runtime *mcc_forge_browser_open(FILE *fp, char const *map_path)
+{
+    struct mcc_runtime *rt;
+    struct mcc_cache_identity id;
+    unsigned char hdr[MCC_CACHE_HEADER_BYTES];
+    void *tag_buf;
+    char const *slash1, *slash2, *leaf;
+    char stem[64];
+    char *dot;
+    uint64_t fsz = 0;
+
+    if (!fp || !map_path)
+        return NULL;
+    {
+        long size;
+        if (fseek(fp, 0, SEEK_END) || (size = ftell(fp)) < (long)MCC_CACHE_HEADER_BYTES)
+            return NULL;
+        fsz = (uint64_t)size;
+        if (fseek(fp, 0, SEEK_SET) || fread(hdr, 1, sizeof(hdr), fp) != sizeof(hdr))
+            return NULL;
+    }
+    memset(&id, 0, sizeof(id));
+    if (mcc_cache_identify(hdr, sizeof(hdr), fsz, &id) != MCC_CACHE_OK)
+        return NULL;
+    if (id.tag_data_size < 64u || id.tag_data_size > 64u * 1024u * 1024u)
+        return NULL;
+
+    tag_buf = malloc(id.tag_data_size);
+    if (!tag_buf)
+        return NULL;
+
+    rt = (struct mcc_runtime *)calloc(1, sizeof(*rt));
+    if (!rt)
+    {
+        free(tag_buf);
+        return NULL;
+    }
+    rt->source.context = fp;
+    rt->source.read = mcc_file_read;
+    rt->source.size = fsz;
+
+    slash1 = strrchr(map_path, '/');
+    slash2 = strrchr(map_path, '\\');
+    leaf = (slash1 > slash2) ? (slash1 + 1) : (slash2 ? (slash2 + 1) : map_path);
+    snprintf(stem, sizeof(stem), "%s", leaf);
+    dot = strrchr(stem, '.');
+    if (dot)
+        *dot = '\0';
+    {
+        char const *ws = strstr(map_path, "976730");
+        char ws_id[64];
+        ws_id[0] = '\0';
+        if (ws)
+        {
+            ws += 6;
+            if (*ws == '/' || *ws == '\\')
+                ws++;
+            {
+                size_t k = 0;
+                while (ws[k] && ws[k] != '/' && ws[k] != '\\' && k + 1 < sizeof(ws_id))
+                {
+                    ws_id[k] = ws[k];
+                    k++;
+                }
+                ws_id[k] = '\0';
+            }
+        }
+        if (!ws_id[0])
+        {
+            char const *mc = strstr(map_path, "mcc_maps/");
+            if (!mc)
+                mc = strstr(map_path, "mcc_maps\\");
+            if (mc)
+            {
+                mc += 9;
+                if (mc < leaf)
+                {
+                    size_t k = 0;
+                    while (mc[k] && mc[k] != '/' && mc[k] != '\\' && k + 1 < sizeof(ws_id))
+                    {
+                        ws_id[k] = mc[k];
+                        k++;
+                    }
+                    ws_id[k] = '\0';
+                }
+            }
+        }
+        if (ws_id[0] != '\0')
+            snprintf(rt->level_name, sizeof(rt->level_name), "mcc_maps\\%s\\%s", ws_id, stem);
+        else
+            snprintf(rt->level_name, sizeof(rt->level_name), "mcc_maps\\%s", stem);
+    }
+
+    if (mcc_cache_load(&rt->source, tag_buf, id.tag_data_size, &rt->report) != MCC_CACHE_OK)
+    {
+        free(tag_buf);
+        free(rt);
+        return NULL;
+    }
+    rt->tags = (unsigned char *)tag_buf;
+    rt->used = id.tag_data_size;
+    rt->capacity = id.tag_data_size;
+    rt->tag_index = rt->tags + 40;
+    mcc_resources_select(rt, rt->tags);
+    return rt;
+}
+
+void mcc_forge_browser_close(struct mcc_runtime *rt)
+{
+    if (!rt)
+        return;
+    mcc_resources_dispose(rt);
+    free(rt->tags);
+    free(rt);
+}
+
+unsigned long mcc_forge_browser_tag_count(struct mcc_runtime const *rt)
+{
+    return rt ? (unsigned long)rt->report.tag_count : 0u;
+}
+
+unsigned long mcc_forge_browser_tag_group(struct mcc_runtime const *rt, unsigned long index)
+{
+    if (!rt || !rt->tag_index || index >= rt->report.tag_count)
+        return 0u;
+    return *(uint32_t const *)(rt->tag_index + index * 32u);
+}
+
+char const *mcc_forge_browser_tag_name(struct mcc_runtime const *rt, unsigned long index)
+{
+    uint32_t addr;
+    if (!rt || !rt->tag_index || index >= rt->report.tag_count)
+        return NULL;
+    addr = *(uint32_t const *)(rt->tag_index + index * 32u + 16u);
+    return mcc_runtime_pointer((struct mcc_runtime *)rt, addr, 1);
+}
+
+unsigned long mcc_forge_browser_tag_handle(struct mcc_runtime const *rt, unsigned long index)
+{
+    if (!rt || !rt->tag_index || index >= rt->report.tag_count)
+        return 0xFFFFFFFFu;
+    return *(uint32_t const *)(rt->tag_index + index * 32u + 12u);
+}
+
+void *mcc_forge_browser_tag_data(struct mcc_runtime const *rt, unsigned long index, unsigned long min_bytes)
+{
+    uint32_t addr;
+    if (!rt || !rt->tag_index || index >= rt->report.tag_count)
+        return NULL;
+    addr = *(uint32_t const *)(rt->tag_index + index * 32u + 20u);
+    return mcc_runtime_pointer((struct mcc_runtime *)rt, addr, (uint32_t)(min_bytes ? min_bytes : 4u));
+}
+
+void *mcc_forge_browser_ptr(struct mcc_runtime const *rt, unsigned long address, unsigned long bytes)
+{
+    if (!rt || bytes == 0u)
+        return NULL;
+    return mcc_runtime_pointer((struct mcc_runtime *)rt, (uint32_t)address, (uint32_t)bytes);
+}
+
+unsigned long mcc_forge_browser_tag_base(struct mcc_runtime const *rt)
+{
+    return rt ? (unsigned long)rt->report.tag_base : 0u;
+}
+
+unsigned long mcc_forge_browser_tag_data_size(struct mcc_runtime const *rt)
+{
+    return rt ? (unsigned long)rt->used : 0u;
+}
+
+unsigned char const *mcc_forge_browser_raw_tags(struct mcc_runtime const *rt)
+{
+    return rt ? rt->tags : NULL;
+}
+
+unsigned long mcc_forge_browser_model_file_offset(struct mcc_runtime const *rt)
+{
+    return rt ? (unsigned long)rt->report.model_file_offset : 0u;
+}
+
+unsigned long mcc_forge_browser_model_vertex_bytes(struct mcc_runtime const *rt)
+{
+    return rt ? (unsigned long)rt->report.model_vertex_bytes : 0u;
+}
+
+unsigned long mcc_forge_browser_model_bytes(struct mcc_runtime const *rt)
+{
+    return rt ? (unsigned long)rt->report.model_bytes : 0u;
+}
+
+int mcc_forge_browser_read_media(
+    struct mcc_runtime *rt,
+    int is_sound,
+    char const *tag_name,
+    unsigned long item_index,
+    int is_external,
+    unsigned long offset,
+    unsigned long bytes,
+    void *out)
+{
+    if (!rt || !out || bytes == 0u)
+        return 0;
+    if (is_external)
+    {
+        char rname[280], gname[280];
+        char const *nm = (tag_name && tag_name[0]) ? tag_name : "tag";
+        snprintf(rname, sizeof(rname), "%s_%lu", nm, item_index);
+        snprintf(gname, sizeof(gname), "%s__%s", nm, is_sound ? "sounds" : "pixels");
+        return mcc_resources_read(rt, is_sound ? 2u : 1u, rname, (uint32_t)offset, (uint32_t)bytes, out, gname) ? 1 : 0;
+    }
+    return mcc_runtime_read(rt, (uint32_t)offset, (uint32_t)bytes, out) ? 1 : 0;
+}
+
+void const *mcc_forge_browser_bitmap_pixels(struct mcc_runtime *rt, struct bitmap_data const *bitmap, unsigned long *bytes, int *coverage)
+{
+    uint32_t size = 0;
+    void const *pixels;
+    if (coverage) *coverage = 0;
+    pixels = rt ? mcc_bitmaps_pixels(rt, bitmap, &size, coverage) : NULL;
+    if (bytes) *bytes = size;
+    return pixels;
+}
+
+int mcc_forge_browser_read_raw(struct mcc_runtime *rt, unsigned long offset, unsigned long bytes, void *out)
+{
+    if (!rt || !out || bytes == 0)
+        return 0;
+    return mcc_runtime_read(rt, (uint32_t)offset, (uint32_t)bytes, out) ? 1 : 0;
+}
+#endif

@@ -62,6 +62,7 @@
 #include "openforge_mission.h"
 #include "openforge_ai_routes.h"
 #include "openforge_packs.h"
+#include "openforge_mcc_hud_fix.h"
 
 #undef fopen
 #undef fclose
@@ -1718,6 +1719,42 @@ void forge_runtime_reload_catalogs(void)
 			add_catalog_entry(pe->group_tag, cat, 2, pe->tag_path, lbl);
 		}
 	}
+
+	/* Imported cross-map tags pinned via [F9] Tag Browser */
+	s_catalog_origin = _forge_origin_custom;
+	{
+		FILE *imp_f = fopen("OpenForge_data/cached_tags/imported_tags.txt", "r");
+		if (imp_f)
+		{
+			char line[768];
+			while (fgets(line, sizeof(line), imp_f))
+			{
+				uint32_t grp = 0, src_fmt = 0;
+				int cat_id = 0;
+				char tpath[256] = "", smap[64] = "", sfile[256] = "";
+				size_t ll = strlen(line);
+				while (ll > 0 && (line[ll - 1] == '\r' || line[ll - 1] == '\n'))
+					line[--ll] = '\0';
+				if (line[0] == '#' || !line[0])
+					continue;
+				if (sscanf(line, "%x|%d|%255[^|]|%63[^|]|%255[^|]|%u",
+						&grp, &cat_id, tpath, smap, sfile, &src_fmt) >= 3 && tpath[0])
+				{
+					char lbl[128];
+					char const *tag_leaf = strrchr(tpath, '\\');
+					tag_leaf = tag_leaf ? (tag_leaf + 1) : tpath;
+					if (src_fmt == _openforge_fmt_mcc_v13)
+						snprintf(lbl, sizeof(lbl), "[MCC] %s", tag_leaf);
+					else if (src_fmt == _openforge_fmt_ce_v609 || src_fmt == _openforge_fmt_pc_retail)
+						snprintf(lbl, sizeof(lbl), "[CE] %s", tag_leaf);
+					else
+						snprintf(lbl, sizeof(lbl), "[IMPORT] %s", tag_leaf);
+					add_catalog_entry(grp, (uint8_t)cat_id, 2, tpath, lbl);
+				}
+			}
+			fclose(imp_f);
+		}
+	}
 	s_catalog_origin = _forge_origin_builtin;
 
 	/* 2. Stable-sort custom entries (source_cache_id == 2) to the front of g_forge.catalog */
@@ -1748,6 +1785,79 @@ void forge_runtime_reload_catalogs(void)
 		}
 	}
 	forge_catalog_folders_rebuild();
+}
+
+int forge_import_tag_to_palette(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map,
+	char const *source_file,
+	uint32_t source_format)
+{
+	FILE *f;
+	uint8_t cat = _forge_cat_scenery;
+	char existing[64][768];
+	int ex_cnt = 0, i, found = 0;
+
+	if (!tag_path || !tag_path[0])
+		return 0;
+
+	if (group_tag == 'weap') cat = _forge_cat_weapons;
+	else if (group_tag == 'eqip') cat = _forge_cat_equipment;
+	else if (group_tag == 'vehi') cat = _forge_cat_vehicles;
+	else if (group_tag == 'bipd') cat = _forge_cat_bipeds;
+	else if (group_tag == 'actv') cat = _forge_cat_ai_squads;
+	else if (group_tag == 'lifi') cat = _forge_cat_lights;
+	else if (group_tag == 'mach' || group_tag == 'ctrl') cat = _forge_cat_barriers_devices;
+	else if (group_tag == 'effe') cat = _forge_cat_effects;
+	else if (group_tag == 'deca') cat = _forge_cat_decals;
+
+#ifdef _WIN32
+	CreateDirectoryA("OpenForge_data", NULL);
+	CreateDirectoryA("OpenForge_data/cached_tags", NULL);
+#endif
+
+	f = fopen("OpenForge_data/cached_tags/imported_tags.txt", "r");
+	if (f)
+	{
+		while (ex_cnt < 64 && fgets(existing[ex_cnt], sizeof(existing[ex_cnt]), f))
+		{
+			uint32_t eg = 0;
+			char ep[256] = "";
+			size_t ll = strlen(existing[ex_cnt]);
+			while (ll > 0 && (existing[ex_cnt][ll - 1] == '\r' || existing[ex_cnt][ll - 1] == '\n'))
+				existing[ex_cnt][--ll] = '\0';
+			if (existing[ex_cnt][0] == '#' || !existing[ex_cnt][0])
+				continue;
+			if (sscanf(existing[ex_cnt], "%x|%*d|%255[^|]", &eg, ep) == 2 &&
+				eg == group_tag && _stricmp(ep, tag_path) == 0)
+			{
+				found = 1;
+			}
+			ex_cnt++;
+		}
+		fclose(f);
+	}
+
+	if (!found && ex_cnt < 64)
+	{
+		snprintf(existing[ex_cnt++], 768, "%08x|%d|%s|%s|%s|%u",
+			group_tag, (int)cat, tag_path,
+			(source_map && source_map[0]) ? source_map : "stock",
+			(source_file && source_file[0]) ? source_file : "maps",
+			source_format);
+		f = fopen("OpenForge_data/cached_tags/imported_tags.txt", "w");
+		if (f)
+		{
+			fprintf(f, "# OpenForge cross-map imported palette tags\n");
+			for (i = 0; i < ex_cnt; i++)
+				fprintf(f, "%s\n", existing[i]);
+			fclose(f);
+		}
+	}
+
+	forge_runtime_reload_catalogs();
+	return 1;
 }
 
 #ifdef _WIN32
@@ -2744,6 +2854,7 @@ struct xbox_runtime_closure
 	long *runtime_handles;
 	uint8_t **cloned_roots;
 	int is_red_beam_variant;
+	int keep_mcc_unique;
 };
 
 static void xbox_collect_schema_dependencies(
@@ -2783,11 +2894,12 @@ static void xbox_visit_tag_index(struct xbox_runtime_closure *cl, int32_t abs_id
 
 	/* Strictly keep Xbox tags using Xbox bitmaps, shaders, models, and sounds from their source Xbox .map!
 	 * Only reuse non-visual/non-audio shared dependencies if we are on a stock Xbox map (never on a CE map). */
-	if (cl->order_count > 0 && !custom_edition_cache_tags_loaded() && !cl->is_red_beam_variant &&
-		grp != 'bitm' && grp != 'mode' && grp != 'snd!' && grp != 'lsnd' &&
+	if (cl->order_count > 0 && !custom_edition_cache_tags_loaded() && !cl->is_red_beam_variant && !cl->keep_mcc_unique &&
+		grp != 'bitm' && grp != 'mode' && grp != 'mod2' && grp != 'snd!' && grp != 'lsnd' &&
 		grp != 'shdr' && grp != 'senv' && grp != 'soso' && grp != 'sotr' &&
 		grp != 'schi' && grp != 'scex' && grp != 'swat' && grp != 'sgla' &&
-		grp != 'smet' && grp != 'spla')
+		grp != 'smet' && grp != 'spla' &&
+		grp != 'wphi' && grp != 'unhi' && grp != 'grhi' && grp != 'hud#' && grp != 'hudg')
 	{
 		long ex = tag_loaded((long)grp, tname);
 		if (ex != NONE)
@@ -3732,6 +3844,619 @@ static long load_native_xbox_tag_runtime(
 	return NONE;
 }
 
+static FILE *open_sibling_resource_map(char const *map_path, char const *leaf_map)
+{
+	char cand[512];
+	FILE *fp;
+	if (map_path && map_path[0])
+	{
+		char dir[512];
+		char *s1, *s2, *cut;
+		snprintf(dir, sizeof(dir), "%s", map_path);
+		s1 = strrchr(dir, '\\');
+		s2 = strrchr(dir, '/');
+		cut = (s1 && s2) ? ((s1 > s2) ? s1 : s2) : (s1 ? s1 : s2);
+		if (cut)
+		{
+			*cut = '\0';
+			snprintf(cand, sizeof(cand), "%s/%s", dir, leaf_map);
+			fp = fopen(cand, "rb");
+			if (fp) return fp;
+		}
+	}
+	snprintf(cand, sizeof(cand), "custom_maps/%s", leaf_map);
+	fp = fopen(cand, "rb");
+	if (fp) return fp;
+	snprintf(cand, sizeof(cand), "maps/%s", leaf_map);
+	fp = fopen(cand, "rb");
+	if (fp) return fp;
+	snprintf(cand, sizeof(cand), "assets/maps/%s", leaf_map);
+	return fopen(cand, "rb");
+}
+
+static uint8_t const *rt_mcc_hud_bitm_cb(
+	void const *user,
+	int32_t tag_handle_or_idx,
+	uint16_t *out_flags,
+	uint16_t *out_w,
+	uint16_t *out_h)
+{
+	struct bitmap_group const *bgrp;
+	(void)user;
+	if (tag_handle_or_idx == NONE)
+		return NULL;
+	bgrp = (struct bitmap_group const *)tag_get('bitm', tag_handle_or_idx);
+	if (!bgrp)
+		return NULL;
+	if (out_flags) *out_flags = (uint16_t)bgrp->flags;
+	if (bgrp->bitmaps.count > 0 && bgrp->bitmaps.address)
+	{
+		struct bitmap_data const *b0 = (struct bitmap_data const *)bgrp->bitmaps.address;
+		if (out_w) *out_w = (uint16_t)b0->width;
+		if (out_h) *out_h = (uint16_t)b0->height;
+	}
+	else
+	{
+		if (out_w) *out_w = 0u;
+		if (out_h) *out_h = 0u;
+	}
+	return (uint8_t const *)bgrp;
+}
+
+static long load_native_ce_or_mcc_tag_from_file(
+	char const *map_path,
+	uint32_t source_format,
+	uint32_t req_group,
+	char const *req_path,
+	uint32_t *out_actual_group)
+{
+	struct tag_import_donor *ce_donor = NULL;
+	struct mcc_runtime *mcc_rt = NULL;
+	FILE *mcc_fp = NULL;
+	FILE *bitm_ext_fp = NULL;
+	FILE *snd_ext_fp = NULL;
+	uint8_t *tag_buf_owned = NULL;
+	uint8_t const *tag_buf = NULL;
+	uint32_t tag_sz = 0, inst_addr = 0;
+	uint32_t ce_vtx_file_off = 0, ce_idx_file_off = 0;
+	int32_t tag_count = 0, i, root_abs_idx = -1;
+	struct xbox_runtime_closure cl;
+	long root_handle = NONE;
+
+	if (!map_path || !map_path[0] || !req_path || !req_path[0])
+		return NONE;
+
+	memset(&cl, 0, sizeof(cl));
+	if (source_format == _openforge_fmt_mcc_v13)
+	{
+		mcc_fp = fopen(map_path, "rb");
+		if (!mcc_fp)
+			return NONE;
+		mcc_rt = mcc_forge_browser_open(mcc_fp, map_path);
+		if (!mcc_rt)
+		{
+			fclose(mcc_fp);
+			return NONE;
+		}
+		tag_buf = mcc_forge_browser_raw_tags(mcc_rt);
+		tag_sz = (uint32_t)mcc_forge_browser_tag_data_size(mcc_rt);
+		cl.tag_base = (uint32_t)mcc_forge_browser_tag_base(mcc_rt);
+		cl.inst_off = 0x28u;
+		tag_count = (int32_t)mcc_forge_browser_tag_count(mcc_rt);
+		cl.keep_mcc_unique = 1;
+	}
+	else
+	{
+		unsigned long pack_tag_sz = 0;
+		ce_donor = tag_import_pack_open(NULL, map_path);
+		if (!ce_donor)
+			return NONE;
+		tag_buf_owned = tag_import_pack_tags(ce_donor, &pack_tag_sz);
+		tag_buf = tag_buf_owned;
+		tag_sz = (uint32_t)pack_tag_sz;
+		if (!tag_buf || tag_sz < 64u)
+		{
+			free(tag_buf_owned);
+			tag_import_pack_close(ce_donor);
+			return NONE;
+		}
+		inst_addr = *(uint32_t const *)(tag_buf + 0x00u);
+		tag_count = *(int32_t const *)(tag_buf + 0x0Cu);
+		cl.inst_off = (source_format == _openforge_fmt_xbox_v5) ? 0x24u : 0x28u;
+		cl.tag_base = (inst_addr >= cl.inst_off) ? (inst_addr - cl.inst_off) : 0x40440000u;
+		if (source_format != _openforge_fmt_xbox_v5)
+		{
+			ce_vtx_file_off = *(uint32_t const *)(tag_buf + 0x14u);
+			ce_idx_file_off = ce_vtx_file_off + *(uint32_t const *)(tag_buf + 0x1Cu);
+		}
+	}
+
+	if (!tag_buf || tag_sz < 64u || tag_count <= 0 || tag_count > 16384 ||
+		cl.inst_off + (uint32_t)tag_count * 32u > tag_sz)
+	{
+		free(tag_buf_owned);
+		if (ce_donor) tag_import_pack_close(ce_donor);
+		if (mcc_rt) mcc_forge_browser_close(mcc_rt);
+		if (mcc_fp) fclose(mcc_fp);
+		return NONE;
+	}
+
+	cl.tag_buf = tag_buf;
+	cl.tag_sz = tag_sz;
+	cl.tag_count = tag_count;
+
+	for (i = 0; i < tag_count; i++)
+	{
+		uint32_t io = cl.inst_off + (uint32_t)i * 32u;
+		uint32_t grp = *(uint32_t const *)(tag_buf + io + 0x00u);
+		uint32_t name_addr = *(uint32_t const *)(tag_buf + io + 0x10u);
+		char const *tname;
+		if (name_addr < cl.tag_base || (name_addr - cl.tag_base) >= tag_sz)
+			continue;
+		tname = (char const *)(tag_buf + (name_addr - cl.tag_base));
+		if ((grp == req_group || (req_group == 'mod2' && grp == 'mode') || (req_group == 'mode' && grp == 'mod2')) &&
+			_stricmp(tname, req_path) == 0)
+		{
+			root_abs_idx = i;
+			break;
+		}
+	}
+
+	if (root_abs_idx < 0)
+	{
+		free(tag_buf_owned);
+		if (ce_donor) tag_import_pack_close(ce_donor);
+		if (mcc_rt) mcc_forge_browser_close(mcc_rt);
+		if (mcc_fp) fclose(mcc_fp);
+		return NONE;
+	}
+
+	cl.visited = (uint8_t *)calloc((size_t)tag_count, sizeof(uint8_t));
+	cl.order = (int32_t *)calloc((size_t)tag_count, sizeof(int32_t));
+	cl.runtime_handles = (long *)malloc((size_t)tag_count * sizeof(long));
+	cl.cloned_roots = (uint8_t **)calloc((size_t)tag_count, sizeof(uint8_t *));
+	if (!cl.visited || !cl.order || !cl.runtime_handles || !cl.cloned_roots)
+	{
+		free(cl.visited); free(cl.order); free(cl.runtime_handles); free(cl.cloned_roots);
+		free(tag_buf_owned);
+		if (ce_donor) tag_import_pack_close(ce_donor);
+		if (mcc_rt) mcc_forge_browser_close(mcc_rt);
+		if (mcc_fp) fclose(mcc_fp);
+		return NONE;
+	}
+	for (i = 0; i < tag_count; i++)
+		cl.runtime_handles[i] = NONE;
+
+	xbox_visit_tag_index(&cl, root_abs_idx);
+
+	for (i = 0; i < cl.order_count; i++)
+	{
+		int32_t abs_idx = cl.order[i];
+		uint32_t io = cl.inst_off + (uint32_t)abs_idx * 32u;
+		uint32_t grp = *(uint32_t const *)(tag_buf + io + 0x00u);
+		uint32_t p0 = *(uint32_t const *)(tag_buf + io + 0x04u);
+		uint32_t p1 = *(uint32_t const *)(tag_buf + io + 0x08u);
+		uint32_t name_addr = *(uint32_t const *)(tag_buf + io + 0x10u);
+		uint32_t data_addr = *(uint32_t const *)(tag_buf + io + 0x14u);
+		char const *tname = (char const *)(tag_buf + (name_addr - cl.tag_base));
+		char reg_name[256];
+		struct tag_schema_group const *schema = forge_runtime_schema_group_get(grp);
+		size_t root_sz;
+		uint8_t *root_buf;
+
+		if (!schema || !schema->definition || schema->definition->size <= 0)
+			continue;
+		root_sz = (size_t)schema->definition->size;
+		root_buf = (uint8_t *)calloc(1, root_sz < 64u ? 64u : root_sz);
+		if (!root_buf)
+			continue;
+		memcpy(root_buf, tag_buf + (data_addr - cl.tag_base), root_sz);
+		cl.cloned_roots[abs_idx] = root_buf;
+		if (abs_idx != root_abs_idx && tag_loaded((long)grp, tname) != NONE)
+			snprintf(reg_name, sizeof(reg_name), "%s__%s%d", tname,
+				source_format == _openforge_fmt_mcc_v13 ? "mcc" : "f", s_dyn_tags.count);
+		else
+			snprintf(reg_name, sizeof(reg_name), "%s", tname);
+
+		cl.runtime_handles[abs_idx] = append_runtime_tag_instance(
+			(long)grp,
+			schema->parent_group_tags[0] ? (long)schema->parent_group_tags[0] : (long)p0,
+			schema->parent_group_tags[1] ? (long)schema->parent_group_tags[1] : (long)p1,
+			reg_name,
+			root_buf);
+	}
+
+	for (i = 0; i < cl.order_count; i++)
+	{
+		int32_t abs_idx = cl.order[i];
+		uint32_t io = cl.inst_off + (uint32_t)abs_idx * 32u;
+		uint32_t grp = *(uint32_t const *)(tag_buf + io + 0x00u);
+		uint32_t data_addr = *(uint32_t const *)(tag_buf + io + 0x14u);
+		struct tag_schema_group const *schema = forge_runtime_schema_group_get(grp);
+		if (cl.cloned_roots[abs_idx] && schema && schema->definition)
+		{
+			xbox_relocate_schema_elements(
+				&cl, schema->definition, cl.cloned_roots[abs_idx], data_addr - cl.tag_base, 1, 1);
+		}
+	}
+
+	for (i = 0; i < cl.order_count; i++)
+	{
+		int32_t abs_idx = cl.order[i];
+		uint32_t io = cl.inst_off + (uint32_t)abs_idx * 32u;
+		uint32_t grp = *(uint32_t const *)(tag_buf + io + 0x00u);
+		uint32_t name_addr = *(uint32_t const *)(tag_buf + io + 0x10u);
+		char const *tname = (char const *)(tag_buf + (name_addr - cl.tag_base));
+		uint8_t *root_buf = cl.cloned_roots[abs_idx];
+
+		if (!root_buf || cl.runtime_handles[abs_idx] == NONE)
+			continue;
+
+		if (grp == 'bitm')
+		{
+			struct bitmap_group *bgrp = (struct bitmap_group *)root_buf;
+			int b_idx;
+			for (b_idx = 0; b_idx < bgrp->bitmaps.count && bgrp->bitmaps.address; b_idx++)
+			{
+				struct bitmap_data *bmp = (struct bitmap_data *)((uint8_t *)bgrp->bitmaps.address + (size_t)b_idx * 48u);
+				int is_ext = (bmp->flags & 0x100u) != 0;
+				long req_bytes;
+				uint32_t read_bytes, alloc_bytes;
+				uint8_t *pix_mem;
+				D3DBaseTexture *tex;
+
+				bmp->flags &= (uint16_t)~(0x0080u | 0x0100u | 0x0200u);
+				bmp->tag_index = cl.runtime_handles[abs_idx];
+				bmp->cache_block_index = NONE;
+				bmp->base_address = NULL;
+				bmp->hardware_format = NULL;
+
+				if (bmp->width <= 0 || bmp->height <= 0 || bmp->depth <= 0)
+					continue;
+				if (!(bmp->flags & (1u << 4)) &&
+					((bmp->width & (bmp->width - 1)) != 0 || (bmp->height & (bmp->height - 1)) != 0) &&
+					bmp->format != 14 && bmp->format != 15 && bmp->format != 16)
+				{
+					bmp->flags |= (1u << 4);
+					bmp->mipmap_count = 0;
+				}
+				req_bytes = rasterizer_xbox_bitmap_get_pixel_data_size(bmp);
+				if (req_bytes <= 0)
+					continue;
+				read_bytes = (bmp->pixels_size > 0 && bmp->pixels_size < req_bytes) ? (uint32_t)bmp->pixels_size : (uint32_t)req_bytes;
+				alloc_bytes = (uint32_t)req_bytes;
+				if ((uint32_t)bmp->pixels_size > alloc_bytes && bmp->pixels_size <= 16 * 1024 * 1024)
+					alloc_bytes = (uint32_t)bmp->pixels_size;
+
+				pix_mem = (uint8_t *)forge_phys_alloc(alloc_bytes);
+				tex = (D3DBaseTexture *)calloc(1, sizeof(D3DBaseTexture));
+				if (!pix_mem || !tex)
+				{
+					free(tex);
+					continue;
+				}
+
+				{
+					int read_ok = 0;
+					if (source_format == _openforge_fmt_mcc_v13)
+					{
+						read_ok = mcc_forge_browser_read_media(mcc_rt, 0, tname, (unsigned long)b_idx, is_ext,
+							(unsigned long)bmp->pixels_offset, read_bytes, pix_mem);
+					}
+					else if (is_ext)
+					{
+						if (!bitm_ext_fp) bitm_ext_fp = open_sibling_resource_map(map_path, "bitmaps.map");
+						if (bitm_ext_fp && fseek(bitm_ext_fp, (long)bmp->pixels_offset, SEEK_SET) == 0 &&
+							fread(pix_mem, 1, read_bytes, bitm_ext_fp) == read_bytes)
+							read_ok = 1;
+					}
+					else if (ce_donor && tag_import_pack_read(ce_donor, (long)bmp->pixels_offset, (long)read_bytes, pix_mem) == (long)read_bytes)
+					{
+						read_ok = 1;
+					}
+					if (!read_ok)
+					{
+						free(tex);
+						continue;
+					}
+				}
+
+				bmp->base_address = pix_mem;
+				halo_custom_edition_texels_channels(bmp->base_address,
+					source_format == _openforge_fmt_xbox_v5 ? 0 : 1);
+
+				tex->Data = 0;
+				tex->Lock = 0;
+				tex->Common = D3DCOMMON_TYPE_TEXTURE | 1;
+				if (TEST_FLAG(bmp->flags, 4))
+				{
+					tex->Format =
+						(bitmap_format_to_d3d_linear_format(bmp->format, bmp->flags) << D3DFORMAT_FORMAT_SHIFT) |
+						(1 << D3DFORMAT_MIPMAP_SHIFT) | (2 << D3DFORMAT_DIMENSION_SHIFT) |
+						D3DFORMAT_BORDERSOURCE_COLOR | D3DFORMAT_DMACHANNEL_A;
+					tex->Size =
+						(((bitmap_mipmap_get_row_pitch(bmp, 0) + D3DTEXTURE_PITCH_ALIGNMENT - 1) / D3DTEXTURE_PITCH_ALIGNMENT - 1)
+							<< D3DSIZE_PITCH_SHIFT) |
+						((bmp->height - 1) << D3DSIZE_HEIGHT_SHIFT) | (bmp->width - 1);
+				}
+				else
+				{
+					tex->Format =
+						(floor_log2(bmp->depth) << D3DFORMAT_PSIZE_SHIFT) |
+						(floor_log2(bmp->height) << D3DFORMAT_VSIZE_SHIFT) |
+						(floor_log2(bmp->width) << D3DFORMAT_USIZE_SHIFT) |
+						(bitmap_format_to_d3d_format(bmp->format, bmp->flags) << D3DFORMAT_FORMAT_SHIFT) |
+						((bmp->type == 1 ? 3 : 2) << D3DFORMAT_DIMENSION_SHIFT) |
+						((rasterizer_xbox_bitmap_get_max_mipmap_count(bmp) + 1) << D3DFORMAT_MIPMAP_SHIFT) |
+						(bmp->type == 2 ? D3DFORMAT_CUBEMAP : 0) |
+						D3DFORMAT_BORDERSOURCE_COLOR | D3DFORMAT_DMACHANNEL_A;
+					tex->Size = 0;
+				}
+				IDirect3DBaseTexture8_Register(tex, bmp->base_address);
+				bmp->hardware_format = tex;
+			}
+		}
+		else if (grp == 'snd!')
+		{
+			struct sound_definition *sdef = (struct sound_definition *)root_buf;
+			int pr_i, pm_i;
+			sdef->promotion_sound.index = NONE;
+			sdef->promotion_count = 0;
+			for (pr_i = 0; pr_i < sdef->pitch_ranges.count && sdef->pitch_ranges.address; pr_i++)
+			{
+				struct sound_pitch_range *pr = (struct sound_pitch_range *)((uint8_t *)sdef->pitch_ranges.address + (size_t)pr_i * sizeof(struct sound_pitch_range));
+				pr->played_permutation_mask = 0xFFFFFFFFu;
+				pr->previous_permutation_index = NONE;
+				pr->forced_permutation_index = NONE;
+				for (pm_i = 0; pm_i < pr->permutations.count && pr->permutations.address; pm_i++)
+				{
+					struct sound_permutation *perm = (struct sound_permutation *)((uint8_t *)pr->permutations.address + (size_t)pm_i * sizeof(struct sound_permutation));
+					int is_ext = (perm->samples.pad & 1) != 0;
+					perm->unknown0 = NONE;
+					perm->unknown1 = 0;
+					perm->unknown2 = (unsigned long)cl.runtime_handles[abs_idx];
+					perm->unknown3 = (unsigned long)cl.runtime_handles[abs_idx];
+					perm->samples.address = NULL;
+					if (perm->samples.size > 0 && perm->samples.size <= MAXIMUM_SOUND_DATA_SIZE)
+					{
+						void *sbuf = malloc((size_t)perm->samples.size);
+						int read_ok = 0;
+						if (sbuf)
+						{
+							if (source_format == _openforge_fmt_mcc_v13)
+								read_ok = mcc_forge_browser_read_media(mcc_rt, 1, tname, (unsigned long)pm_i, is_ext,
+									(unsigned long)perm->samples.file_offset, (unsigned long)perm->samples.size, sbuf);
+							else if (is_ext)
+							{
+								if (!snd_ext_fp) snd_ext_fp = open_sibling_resource_map(map_path, "sounds.map");
+								if (snd_ext_fp && fseek(snd_ext_fp, (long)perm->samples.file_offset, SEEK_SET) == 0 &&
+									fread(sbuf, 1, (size_t)perm->samples.size, snd_ext_fp) == (size_t)perm->samples.size)
+									read_ok = 1;
+							}
+							else if (ce_donor && tag_import_pack_read(ce_donor, (long)perm->samples.file_offset, (long)perm->samples.size, sbuf) == (long)perm->samples.size)
+							{
+								read_ok = 1;
+							}
+						}
+						if (read_ok)
+						{
+							perm->samples.address = sbuf;
+							perm->samples.file_offset = 0;
+							perm->samples.pad &= ~1;
+							forge_register_dyn_sound_perm(perm);
+						}
+						else
+						{
+							free(sbuf);
+							perm->samples.size = 0;
+						}
+					}
+				}
+			}
+		}
+		else if (grp == 'mod2')
+		{
+			uint32_t mflags = *(uint32_t const *)(root_buf + 0x00u);
+			int has_local = (mflags & 2u) != 0;
+			int32_t node_cnt = *(int32_t const *)(root_buf + 0xB8u);
+			int32_t geom_cnt = *(int32_t const *)(root_buf + 0xD0u);
+			uint8_t *geom_base = *(uint8_t **)(root_buf + 0xD4u);
+			int32_t shdr_cnt = *(int32_t const *)(root_buf + 0xDCu);
+			uint8_t *shdr_base = *(uint8_t **)(root_buf + 0xE0u);
+			int g_idx, s_idx;
+
+			if (!(*(float const *)(root_buf + 0x30u) > 0.0001f)) *(float *)(root_buf + 0x30u) = 1.0f;
+			if (!(*(float const *)(root_buf + 0x34u) > 0.0001f)) *(float *)(root_buf + 0x34u) = 1.0f;
+			for (s_idx = 0; s_idx < shdr_cnt && shdr_base; s_idx++)
+			{
+				int16_t *p = (int16_t *)(shdr_base + (size_t)s_idx * 32u + 16u);
+				if (*p < 0) *p = 0;
+			}
+			for (g_idx = 0; g_idx < geom_cnt && geom_base; g_idx++)
+			{
+				uint8_t *gptr = geom_base + (size_t)g_idx * 48u;
+				int32_t part_cnt = *(int32_t const *)(gptr + 36u);
+				uint8_t *parts = *(uint8_t **)(gptr + 40u);
+				int p_idx;
+				for (p_idx = 0; p_idx < part_cnt && parts; p_idx++)
+				{
+					uint8_t *pt = parts + (size_t)p_idx * 132u;
+					int32_t tri_cnt = *(int32_t const *)(pt + 0x48u);
+					uint32_t tri_off = *(uint32_t const *)(pt + 0x4Cu);
+					int32_t vtx_cnt = *(int32_t const *)(pt + 0x58u);
+					uint32_t vtx_off = *(uint32_t const *)(pt + 0x64u);
+					uint8_t lnc = pt[0x67u];
+					uint8_t *v_raw, *i_raw;
+					uint32_t raw_sz, comp_sz, idx_sz;
+					void *hw_verts, *hw_tris;
+					uint16_t *tris_u16;
+					int32_t vi, ki;
+
+					if (tri_cnt <= 0 || vtx_cnt < 3 || tri_cnt > 524288 || vtx_cnt > 65535)
+						continue;
+					raw_sz = (uint32_t)vtx_cnt * 68u;
+					comp_sz = (uint32_t)vtx_cnt * 32u;
+					idx_sz = ((uint32_t)tri_cnt + 2u) * 2u;
+					v_raw = (uint8_t *)malloc(raw_sz);
+					i_raw = (uint8_t *)malloc(idx_sz);
+					if (!v_raw || !i_raw)
+					{
+						free(v_raw); free(i_raw); continue;
+					}
+					{
+						int ok_geo = 0;
+						if (source_format == _openforge_fmt_mcc_v13)
+						{
+							unsigned long mfo = mcc_forge_browser_model_file_offset(mcc_rt);
+							unsigned long mvb = mcc_forge_browser_model_vertex_bytes(mcc_rt);
+							ok_geo = mcc_forge_browser_read_raw(mcc_rt, mfo + vtx_off, raw_sz, v_raw) &&
+								mcc_forge_browser_read_raw(mcc_rt, mfo + mvb + tri_off, idx_sz, i_raw);
+						}
+						else if (ce_donor)
+						{
+							ok_geo = (tag_import_pack_read(ce_donor, (long)(ce_vtx_file_off + vtx_off), (long)raw_sz, v_raw) == (long)raw_sz &&
+								tag_import_pack_read(ce_donor, (long)(ce_idx_file_off + tri_off), (long)idx_sz, i_raw) == (long)idx_sz);
+						}
+						if (!ok_geo)
+						{
+							free(v_raw); free(i_raw); continue;
+						}
+					}
+					for (vi = 0; vi < vtx_cnt; vi++)
+					{
+						uint8_t *vp = v_raw + (size_t)vi * 68u;
+						int16_t n0 = *(int16_t const *)(vp + 56u);
+						int16_t n1 = *(int16_t const *)(vp + 58u);
+						if (has_local && lnc > 0 && lnc <= 22)
+						{
+							n0 = (n0 >= 0 && n0 < (int16_t)lnc) ? (int16_t)pt[0x68u + n0] : 0;
+							n1 = (n1 >= 0 && n1 < (int16_t)lnc) ? (int16_t)pt[0x68u + n1] : 0;
+						}
+						if (node_cnt > 0)
+						{
+							if (n0 < 0 || n0 >= node_cnt) n0 = 0;
+							if (n1 < 0 || n1 >= node_cnt) n1 = 0;
+						}
+						else { n0 = 0; n1 = 0; }
+						*(int16_t *)(vp + 56u) = n0;
+						*(int16_t *)(vp + 58u) = n1;
+					}
+					hw_verts = forge_phys_alloc(comp_sz);
+					hw_tris = forge_phys_alloc(idx_sz);
+					if (hw_verts && hw_tris)
+					{
+						rasterizer_geometry_compress_vertices(
+							_rasterizer_vertex_type_model_uncompressed, vtx_cnt, hw_verts, (long)comp_sz, v_raw, (long)raw_sz);
+						memcpy(hw_tris, i_raw, idx_sz);
+						tris_u16 = (uint16_t *)hw_tris;
+						for (ki = 0; ki < tri_cnt + 2; ki++)
+						{
+							if (tris_u16[ki] >= (uint16_t)vtx_cnt)
+								tris_u16[ki] = (ki > 0 && tris_u16[ki - 1] < (uint16_t)vtx_cnt) ? tris_u16[ki - 1] : 0u;
+						}
+						memset(pt + 68u, 0, 36u);
+						rasterizer_vertex_buffer_new((struct vertex_buffer *)(pt + 84u),
+							_rasterizer_vertex_type_model_compressed, vtx_cnt, hw_verts, (long)comp_sz);
+						rasterizer_triangle_buffer_new((struct triangle_buffer *)(pt + 68u),
+							_triangle_buffer_type_precompiled_strip, tri_cnt, hw_tris);
+					}
+					free(v_raw);
+					free(i_raw);
+				}
+			}
+			*(uint32_t *)(root_buf + 0x00u) = mflags & ~(1u << 1);
+			models_fix_transparent_part_links();
+		}
+		else if (grp == 'senv' || grp == 'soso' || grp == 'sotr' || grp == 'schi' ||
+				 grp == 'scex' || grp == 'swat' || grp == 'sgla' || grp == 'smet' || grp == 'spla')
+		{
+			int16_t stype = 4;
+			if (grp == 'senv') stype = 3;
+			else if (grp == 'sotr') stype = 5;
+			else if (grp == 'schi' || grp == 'scex') stype = 6;
+			else if (grp == 'swat') stype = 7;
+			else if (grp == 'sgla') stype = 8;
+			else if (grp == 'smet') stype = 9;
+			else if (grp == 'spla') stype = 10;
+			*(int16_t *)(root_buf + 0x24u) = stype;
+		}
+		else if (grp == 'vehi')
+		{
+			struct unit_definition *ud = (struct unit_definition *)root_buf;
+			ud->unit.flags |= FLAG(_unit_has_entrance_points_inside_bounding_sphere_bit);
+		}
+		else if (grp == 'ligh')
+		{
+			patch_light_definition_buffer(root_buf);
+		}
+	}
+
+	/* MCC 960p -> CE 480p HUD Fix on imported MCC closures onto non-MCC base maps (strict ordering: HUD first, bitm second) */
+	if (source_format == _openforge_fmt_mcc_v13 && !mcc_cache_tags_loaded() && !forge_is_mcc_hud_active())
+	{
+		struct of_mcc_hud_runtime_lookup lk;
+		lk.user = NULL;
+		lk.get_bitm_base = rt_mcc_hud_bitm_cb;
+
+		for (i = 0; i < cl.order_count; i++)
+		{
+			int32_t abs_idx = cl.order[i];
+			uint32_t io = cl.inst_off + (uint32_t)abs_idx * 32u;
+			uint32_t grp = *(uint32_t const *)(tag_buf + io + 0x00u);
+			uint32_t name_addr = *(uint32_t const *)(tag_buf + io + 0x10u);
+			char const *tname = (char const *)(tag_buf + (name_addr - cl.tag_base));
+			if (cl.cloned_roots[abs_idx] &&
+				(grp == 'wphi' || grp == 'unhi' || grp == 'grhi' || grp == 'hud#' || grp == 'hudg' || grp == 'weap'))
+			{
+				of_mcc_hud_normalize_runtime_tag(grp, cl.cloned_roots[abs_idx], tname, &lk);
+			}
+		}
+		for (i = 0; i < cl.order_count; i++)
+		{
+			int32_t abs_idx = cl.order[i];
+			uint32_t io = cl.inst_off + (uint32_t)abs_idx * 32u;
+			uint32_t grp = *(uint32_t const *)(tag_buf + io + 0x00u);
+			uint32_t name_addr = *(uint32_t const *)(tag_buf + io + 0x10u);
+			char const *tname = (char const *)(tag_buf + (name_addr - cl.tag_base));
+			if (cl.cloned_roots[abs_idx] && grp == 'bitm')
+				of_mcc_hud_normalize_runtime_tag('bitm', cl.cloned_roots[abs_idx], tname, &lk);
+		}
+	}
+
+	root_handle = cl.runtime_handles[root_abs_idx];
+	if (root_handle != NONE)
+	{
+		if (req_group == 'vehi')
+			patch_vehicle_tag_for_player_driving(root_handle, req_path);
+		else if (req_group == 'scen' || req_group == 'mach' || req_group == 'lifi' || req_group == 'ctrl')
+			patch_forge_device_and_light_tag_runtime(root_handle, req_group, req_path);
+		if (s_dyn_tags.count < FORGE_MAX_DYNAMIC_TAGS)
+		{
+			struct forge_dynamic_tag_entry *entry = &s_dyn_tags.entries[s_dyn_tags.count++];
+			memset(entry, 0, sizeof(*entry));
+			entry->group_tag = req_group;
+			snprintf(entry->tag_path, sizeof(entry->tag_path), "%s", req_path);
+			entry->definition_index = root_handle;
+			entry->bounding_radius = cl.cloned_roots[root_abs_idx]
+				? *(float const *)(cl.cloned_roots[root_abs_idx] + 0x04u)
+				: 1.5f;
+			if (!(entry->bounding_radius > 0.1f && entry->bounding_radius < 100.0f))
+				entry->bounding_radius = 1.5f;
+		}
+		if (out_actual_group)
+			*out_actual_group = (uint32_t)tag_get_group_tag(root_handle);
+	}
+
+	free(cl.visited); free(cl.order); free(cl.runtime_handles); free(cl.cloned_roots);
+	free(tag_buf_owned);
+	if (bitm_ext_fp) fclose(bitm_ext_fp);
+	if (snd_ext_fp) fclose(snd_ext_fp);
+	if (ce_donor) tag_import_pack_close(ce_donor);
+	if (mcc_rt) mcc_forge_browser_close(mcc_rt);
+	if (mcc_fp) fclose(mcc_fp);
+	return root_handle;
+}
+
 static long register_dynamic_cached_tag(uint32_t group_tag, char const *tag_path, uint32_t *out_actual_group)
 {
 	int i;
@@ -3763,6 +4488,39 @@ static long register_dynamic_cached_tag(uint32_t group_tag, char const *tag_path
 	native_idx = load_native_xbox_tag_runtime(group_tag, tag_path, out_actual_group);
 	if (native_idx != NONE)
 		return native_idx;
+
+	/* 2b. Cross-map fallback across stock Xbox v5, Custom Edition v609/v7, and MCC v13 via openforge_stock_index */
+	{
+		int si;
+		if (!openforge_stock_index_ready())
+			openforge_stock_index_scan(0);
+		si = openforge_stock_index_find(group_tag, tag_path);
+		if (si >= 0)
+		{
+			struct openforge_stock_entry const *se = openforge_stock_index_get(si);
+			if (se && se->source_file[0])
+			{
+				if (se->source_format == _openforge_fmt_xbox_v5)
+				{
+					struct tag_import_donor *xd = tag_import_pack_open(NULL, se->source_file);
+					if (xd)
+					{
+						native_idx = load_native_xbox_tag_from_pack(xd, group_tag, tag_path, out_actual_group);
+						tag_import_pack_close(xd);
+						if (native_idx != NONE)
+							return native_idx;
+					}
+				}
+				else
+				{
+					native_idx = load_native_ce_or_mcc_tag_from_file(
+						se->source_file, se->source_format, group_tag, tag_path, out_actual_group);
+					if (native_idx != NONE)
+						return native_idx;
+				}
+			}
+		}
+	}
 
 	/* 3. Negative-cache missing tag so subsequent frames do not re-scan disk */
 	if (s_dyn_tags.count < FORGE_MAX_DYNAMIC_TAGS)

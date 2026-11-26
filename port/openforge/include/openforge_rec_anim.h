@@ -37,8 +37,10 @@ struct openforge_dropship_route
 	char seat_name[32];          /* seat to load/unload cargo AI (e.g. "passenger" / "CD-passengerL") */
 	char cargo_encounter[32];    /* encounter[/squad] to load */
 	char cargo_squad[32];
-	int is_flying;               /* 1 = flying dropship (pelican/spirit), 0 = ground vehicle */
+	int is_flying;               /* 1 = flying dropship (pelican/spirit), 0 = guided ground vehicle */
 	int delete_at_end;           /* 1 = recording_play_and_delete */
+	int unload_mode;             /* 0 = all_at_once, 1 = seat_by_seat, 2 = hover_drop */
+	float max_turn_rate;         /* rad/sec for guided ground route yaw clamping (0 = unlimited) */
 	int waypoint_count;
 	struct openforge_route_waypoint waypoints[OPENFORGE_MAX_ROUTE_WAYPOINTS];
 };

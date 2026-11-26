@@ -29,4 +29,26 @@ short mcc_cache_part_palette(void const *buffer, byte const **nodes);
 boolean mcc_cache_bitmap_valid(struct bitmap_data *bitmap);
 void const *mcc_cache_bitmap_pixels(struct bitmap_data const *bitmap, unsigned long *bytes, int *coverage);
 
+#ifdef OPENFORGE_BUILD
+#include <stdio.h>
+struct mcc_runtime;
+struct mcc_runtime *mcc_forge_browser_open(FILE *fp, char const *map_path);
+void mcc_forge_browser_close(struct mcc_runtime *rt);
+unsigned long mcc_forge_browser_tag_count(struct mcc_runtime const *rt);
+unsigned long mcc_forge_browser_tag_group(struct mcc_runtime const *rt, unsigned long index);
+char const *mcc_forge_browser_tag_name(struct mcc_runtime const *rt, unsigned long index);
+unsigned long mcc_forge_browser_tag_handle(struct mcc_runtime const *rt, unsigned long index);
+void *mcc_forge_browser_tag_data(struct mcc_runtime const *rt, unsigned long index, unsigned long min_bytes);
+void *mcc_forge_browser_ptr(struct mcc_runtime const *rt, unsigned long address, unsigned long bytes);
+unsigned long mcc_forge_browser_tag_base(struct mcc_runtime const *rt);
+unsigned long mcc_forge_browser_tag_data_size(struct mcc_runtime const *rt);
+unsigned char const *mcc_forge_browser_raw_tags(struct mcc_runtime const *rt);
+unsigned long mcc_forge_browser_model_file_offset(struct mcc_runtime const *rt);
+unsigned long mcc_forge_browser_model_vertex_bytes(struct mcc_runtime const *rt);
+unsigned long mcc_forge_browser_model_bytes(struct mcc_runtime const *rt);
+int mcc_forge_browser_read_media(struct mcc_runtime *rt, int is_sound, char const *tag_name, unsigned long item_index, int is_external, unsigned long offset, unsigned long bytes, void *out);
+void const *mcc_forge_browser_bitmap_pixels(struct mcc_runtime *rt, struct bitmap_data const *bitmap, unsigned long *bytes, int *coverage);
+int mcc_forge_browser_read_raw(struct mcc_runtime *rt, unsigned long offset, unsigned long bytes, void *out);
+#endif
+
 #endif

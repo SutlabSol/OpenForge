@@ -59,9 +59,11 @@ extern unsigned char skulls_effect_no_objects;
 #include "openforge_map_settings.h"
 #include "openforge_volumes.h"
 #include "openforge_env_studio.h"
+#include "openforge_ui_panels.h"
 #include "openforge_mission.h"
 #include "openforge_ui_builder.h"
 #include "openforge_packs.h"
+#include "openforge_tag_browser.h"
 #include "openforge_tools.h"
 #include "openforge_preflight.h"
 #include "openforge_sections.h"
@@ -873,6 +875,13 @@ static void draw_quad(rectangle2d const *r, uint32_t argb)
 	forge_draw_screen_rect(x0, y0, x1, y1, argb);
 }
 
+void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb)
+{
+	rectangle2d r;
+	r.x0 = x0; r.y0 = y0; r.x1 = x1; r.y1 = y1;
+	draw_quad(&r, argb);
+}
+
 static void draw_box_border(short x0, short y0, short x1, short y1, short thick, uint32_t argb)
 {
 	rectangle2d r;
@@ -1309,7 +1318,15 @@ static int draw_ce_menu_bitmap_uv(
 	if (tag_idx == NONE)
 		return 0;
 
-	bmp = bitmap_group_get_bitmap_from_sequence(tag_idx, 0, frame_idx);
+	bmp = NULL;
+	if (frame_idx >= 0)
+	{
+		struct bitmap_group *grp = bitmap_group_get(tag_idx);
+		if (grp && frame_idx < grp->bitmaps.count)
+			bmp = TAG_BLOCK_GET_ELEMENT(&grp->bitmaps, frame_idx, struct bitmap_data);
+	}
+	if (!bmp)
+		bmp = bitmap_group_get_bitmap_from_sequence(tag_idx, 0, frame_idx);
 	if (!bmp && frame_idx != 0)
 		bmp = bitmap_group_get_bitmap_from_sequence(tag_idx, 0, 0);
 	if (!bmp || !bmp->hardware_format || bmp->width <= 0 || bmp->height <= 0)
@@ -1338,7 +1355,15 @@ static int draw_ce_menu_bitmap_cropped(
 	if (tag_idx == NONE)
 		return 0;
 
-	bmp = bitmap_group_get_bitmap_from_sequence(tag_idx, 0, frame_idx);
+	bmp = NULL;
+	if (frame_idx >= 0)
+	{
+		struct bitmap_group *grp = bitmap_group_get(tag_idx);
+		if (grp && frame_idx < grp->bitmaps.count)
+			bmp = TAG_BLOCK_GET_ELEMENT(&grp->bitmaps, frame_idx, struct bitmap_data);
+	}
+	if (!bmp)
+		bmp = bitmap_group_get_bitmap_from_sequence(tag_idx, 0, frame_idx);
 	if (!bmp && frame_idx != 0)
 		bmp = bitmap_group_get_bitmap_from_sequence(tag_idx, 0, 0);
 	if (!bmp || !bmp->hardware_format || bmp->width <= 0 || bmp->height <= 0)
@@ -8557,13 +8582,17 @@ void forge_3d_update(float dt)
 		cur_f2 = 0;
 	}
 
-	/* Campaign & Mission Studio hotkey [F8]; Ctrl+F8 reloads XML UI theme */
+	/* Campaign & Mission Studio hotkey [F8]; Ctrl+F8 toggles Mission Debug HUD; Ctrl+Shift+F8 reloads XML UI theme */
 	if (cur_f8 && !prev_f8)
 	{
-		if (GetAsyncKeyState(VK_CONTROL) & 0x8000)
+		if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000))
 		{
 			forge_ui_theme_load(1);
 			forge_set_status("Reloaded Forge UI Theme");
+		}
+		else if (GetAsyncKeyState(VK_CONTROL) & 0x8000)
+		{
+			openforge_mission_debug_toggle();
 		}
 		else if (g_forge.mode == _forge_mode_3d_monitor)
 		{
@@ -8577,10 +8606,44 @@ void forge_3d_update(float dt)
 			}
 		}
 	}
-	/* Local-only Cutscene Camera Preview toggle [B] */
-	if (cur_b && !prev_b && g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_none)
+	/* Local-only Cutscene Preview [B] vs Cutscene Visual Timeline [Alt+B], plus [L] Links, [T]/[U] Chain Test, [/] Subtabs */
 	{
-		openforge_mission_preview_toggle();
+		static int prev_l = 0, prev_t = 0, prev_u = 0, prev_lbr = 0, prev_rbr = 0;
+		int cur_l = (GetAsyncKeyState('L') & 0x8000) != 0;
+		int cur_t = (GetAsyncKeyState('T') & 0x8000) != 0;
+		int cur_u = (GetAsyncKeyState('U') & 0x8000) != 0;
+		int cur_lbr = (GetAsyncKeyState(VK_OEM_4) & 0x8000) != 0;
+		int cur_rbr = (GetAsyncKeyState(VK_OEM_6) & 0x8000) != 0;
+		int alt_down = (GetAsyncKeyState(0x12) & 0x8000) != 0; /* VK_MENU */
+
+		if (cur_b && !prev_b && g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_none)
+		{
+			if (alt_down)
+				openforge_mission_timeline_toggle();
+			else
+				openforge_mission_preview_toggle();
+		}
+		if (cur_l && !prev_l && g_forge.mode == _forge_mode_3d_monitor &&
+			g_forge.active_modal == _forge_modal_none && !openforge_mission_timeline_active())
+		{
+			openforge_mission_cycle_link_filter();
+		}
+		if (cur_t && !prev_t && g_forge.mode == _forge_mode_3d_monitor &&
+			g_forge.active_modal == _forge_modal_mission_studio)
+		{
+			openforge_mission_test_active_trigger();
+		}
+		if (cur_u && !prev_u && g_forge.mode == _forge_mode_3d_monitor &&
+			(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_mission_studio))
+		{
+			openforge_mission_undo_trigger_test();
+		}
+		if (g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_mission_studio)
+		{
+			if (cur_lbr && !prev_lbr) openforge_mission_subtab_step(-1);
+			if (cur_rbr && !prev_rbr) openforge_mission_subtab_step(1);
+		}
+		prev_l = cur_l; prev_t = cur_t; prev_u = cur_u; prev_lbr = cur_lbr; prev_rbr = cur_rbr;
 	}
 	openforge_mission_preview_update(dt);
 	/* World & Environment Studio hotkey [F7] */
@@ -8595,17 +8658,31 @@ void forge_3d_update(float dt)
 			openforge_env_menu_open();
 		}
 	}
-	/* UI.Map Scene Builder hotkey [F9], plus [F3]/[F4] inside modal */
+	/* Cross-Map Tag Browser [F9] vs UI.Map Scene Builder [Shift+F9], plus [F3]/[F4] inside UI Builder */
 	if (cur_f9 && !prev_f9 && g_forge.mode == _forge_mode_3d_monitor)
 	{
-		if (g_forge.active_modal == _forge_modal_ui_builder)
-			g_forge.active_modal = _forge_modal_none;
+		if (GetAsyncKeyState(VK_SHIFT) & 0x8000)
+		{
+			if (g_forge.active_modal == _forge_modal_ui_builder)
+				g_forge.active_modal = _forge_modal_none;
+			else
+			{
+				if (g_forge.grabbed_live_index >= 0)
+					forge_cancel_or_release_held_item();
+				openforge_ui_builder_get_mut();
+				g_forge.active_modal = _forge_modal_ui_builder;
+			}
+		}
 		else
 		{
-			if (g_forge.grabbed_live_index >= 0)
-				forge_cancel_or_release_held_item();
-			openforge_ui_builder_get_mut();
-			g_forge.active_modal = _forge_modal_ui_builder;
+			if (g_forge.active_modal == _forge_modal_tag_browser)
+				openforge_tag_browser_close();
+			else
+			{
+				if (g_forge.grabbed_live_index >= 0)
+					forge_cancel_or_release_held_item();
+				openforge_tag_browser_open_modal();
+			}
 		}
 	}
 	if (g_forge.active_modal == _forge_modal_ui_builder)
@@ -9080,6 +9157,27 @@ void forge_3d_update(float dt)
 		goto update_prev_keys;
 	}
 
+	/* CUTSCENE VISUAL TIMELINE ([Alt+B]) */
+	if (g_forge.active_modal == _forge_modal_none && openforge_mission_timeline_active())
+	{
+		int tl_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
+		openforge_mission_timeline_input(
+			cur_up && !prev_up,
+			cur_down && !prev_down,
+			cur_left && !prev_left,
+			cur_right && !prev_right,
+			cur_q && !prev_q,
+			cur_e && !prev_e,
+			cur_enter && !prev_enter,
+			tl_back);
+		if (!openforge_mission_timeline_active())
+		{
+			prev_enter = 1;
+			prev_lmb = 1;
+		}
+		goto update_prev_keys;
+	}
+
 	/* MISSION STUDIO (Phase 4, [F8] or Map Settings) */
 	if (g_forge.active_modal == _forge_modal_mission_studio)
 	{
@@ -9136,6 +9234,32 @@ void forge_3d_update(float dt)
 			cur_enter && !prev_enter,
 			ui_back);
 		if (g_forge.active_modal != _forge_modal_ui_builder)
+		{
+			prev_enter = 1;
+			prev_lmb = 1;
+		}
+		goto update_prev_keys;
+	}
+
+	/* CROSS-MAP TAG BROWSER ([F9]) */
+	if (g_forge.active_modal == _forge_modal_tag_browser)
+	{
+		static int s_tb_prev_tab = 0;
+		int tb_tab = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+		int tb_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
+		openforge_tag_browser_input(
+			cur_up && !prev_up,
+			cur_down && !prev_down,
+			cur_left && !prev_left,
+			cur_right && !prev_right,
+			cur_q && !prev_q,
+			cur_e && !prev_e,
+			tb_tab && !s_tb_prev_tab,
+			cur_enter && !prev_enter,
+			cur_f5 && !prev_f5,
+			tb_back);
+		s_tb_prev_tab = tb_tab;
+		if (g_forge.active_modal != _forge_modal_tag_browser)
 		{
 			prev_enter = 1;
 			prev_lmb = 1;
@@ -10861,57 +10985,99 @@ void forge_3d_update(float dt)
 		}
 
 		/* Grab / Release / Confirm Placement of Object on Physics Beam (Left Click or Enter when holding) */
-		if ((g_forge.active_modal == _forge_modal_none && cur_lmb && !prev_lmb) ||
-			(g_forge.active_modal == _forge_modal_none && g_forge.grabbed_live_index >= 0 && cur_enter && !prev_enter))
 		{
-			if (g_forge.grabbed_live_index >= 0)
+			static int s_grabbed_cam_idx = -1;
+			if (g_forge.mode != _forge_mode_3d_monitor || g_forge.active_modal != _forge_modal_none ||
+				((cur_bk && !prev_bk) || (cur_esc && !prev_esc)))
 			{
-				forge_place_held_item();
+				s_grabbed_cam_idx = -1;
 			}
-			else
+			if ((g_forge.active_modal == _forge_modal_none && cur_lmb && !prev_lmb) ||
+				(g_forge.active_modal == _forge_modal_none && g_forge.grabbed_live_index >= 0 && cur_enter && !prev_enter))
 			{
-				int best = -1;
-
-				/* 1. If aiming directly at a virtual marker (Player Spawn, CTF Flag, Oddball, KOTH Hill, Race Node, Teleporter), grab it! */
-				if (g_forge.hovered_live_index >= 0 &&
-					g_forge.hovered_live_index < g_forge.live_instance_count &&
-					g_forge.live_instances[g_forge.hovered_live_index].active)
+				if (g_forge.grabbed_live_index >= 0)
 				{
-					best = g_forge.hovered_live_index;
+					forge_place_held_item();
 				}
-
-				/* 2. If aiming at any world object within 20m (Forge-placed OR Default Map Scenario object), adopt/select it! */
-				if (best < 0 && g_forge.hovered_object_index != NONE)
+				else if (s_grabbed_cam_idx >= 0)
 				{
-					best = adopt_default_scenario_object(g_forge.hovered_object_index);
+					forge_set_status("Placed Cutscene Camera #%02d", s_grabbed_cam_idx + 1);
+					s_grabbed_cam_idx = -1;
 				}
-
-				if (best >= 0)
+				else
 				{
-					struct forge_live_instance *inst = &g_forge.live_instances[best];
-					struct object_datum *obj = forge_valid_object_get(inst->object_index);
+					int best = -1;
 
-					forge_select_instance(best);
-					if (obj && obj->object.type == _object_type_vehicle)
+					/* 1. If aiming directly at a virtual marker (Player Spawn, CTF Flag, Oddball, KOTH Hill, Race Node, Teleporter), grab it! */
+					if (g_forge.hovered_live_index >= 0 &&
+						g_forge.hovered_live_index < g_forge.live_instance_count &&
+						g_forge.live_instances[g_forge.hovered_live_index].active)
 					{
-						forge_eject_all_passengers_from_vehicle(inst->object_index);
-						if (forge_is_multiplayer_session())
+						best = g_forge.hovered_live_index;
+					}
+
+					/* 2. If aiming at any world object within 20m (Forge-placed OR Default Map Scenario object), adopt/select it! */
+					if (best < 0 && g_forge.hovered_object_index != NONE)
+					{
+						best = adopt_default_scenario_object(g_forge.hovered_object_index);
+					}
+
+					if (best >= 0)
+					{
+						struct forge_live_instance *inst = &g_forge.live_instances[best];
+						struct object_datum *obj = forge_valid_object_get(inst->object_index);
+
+						forge_select_instance(best);
+						if (obj && obj->object.type == _object_type_vehicle)
 						{
-							forge_network_send_transform_ext(
-								best,
-								inst->object_index,
-								inst->x,
-								inst->y,
-								inst->z,
-								inst->yaw,
-								inst->pitch,
-								inst->roll,
-								1,
-								1);
+							forge_eject_all_passengers_from_vehicle(inst->object_index);
+							if (forge_is_multiplayer_session())
+							{
+								forge_network_send_transform_ext(
+									best,
+									inst->object_index,
+									inst->x,
+									inst->y,
+									inst->z,
+									inst->yaw,
+									inst->pitch,
+									inst->roll,
+									1,
+									1);
+							}
+						}
+						forge_set_status("Holding '%s'", inst->tag_path);
+					}
+					else
+					{
+						float r_org[3] = { g_forge.cam_x, g_forge.cam_y, g_forge.cam_z };
+						float r_dir[3] = {
+							(float)(cos((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)),
+							(float)(sin((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)),
+							(float)sin((double)g_forge.cam_pitch)
+						};
+						int cp = openforge_mission_pick_cam_point(r_org, r_dir, 25.0f);
+						if (cp >= 0)
+						{
+							s_grabbed_cam_idx = cp;
+							forge_set_status("Moving Cutscene Camera #%02d (LMB Place)", cp + 1);
 						}
 					}
-					forge_set_status("Holding '%s'", inst->tag_path);
 				}
+			}
+			if (s_grabbed_cam_idx >= 0 && g_forge.active_modal == _forge_modal_none)
+			{
+				long cw = 0;
+				float dist, cpos[3];
+				platform_scoreboard_scroll(1, &cw, NULL);
+				if (cw != 0) g_forge.grab_distance += (float)cw * 1.0f;
+				if (g_forge.grab_distance < 1.5f) g_forge.grab_distance = 1.5f;
+				if (g_forge.grab_distance > 30.0f) g_forge.grab_distance = 30.0f;
+				dist = g_forge.grab_distance;
+				cpos[0] = g_forge.cam_x + (float)(cos((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)) * dist;
+				cpos[1] = g_forge.cam_y + (float)(sin((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)) * dist;
+				cpos[2] = g_forge.cam_z + (float)sin((double)g_forge.cam_pitch) * dist;
+				openforge_mission_move_cam_point(s_grabbed_cam_idx, cpos, g_forge.cam_yaw, g_forge.cam_pitch);
 			}
 		}
 
@@ -11922,8 +12088,40 @@ void forge_3d_draw_hud(
 				}
 			}
 
+			/* Top-Left Campaign Forge Sandbox Banner + [Ctrl+F8] Mission Debug HUD */
+			if (openforge_mission_debug_active())
+			{
+				set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)(window_x1 - 12), (float)(window_y0 + 154));
+				openforge_mission_debug_draw(window_x0, window_y0, window_x1, window_y1, font_index);
+			}
+			if (openforge_campaign_sandbox_active() &&
+				(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_mission_studio))
+			{
+				struct of_panel_layout b_lay;
+				int sb_enc = 0, sb_scr = 0, sb_vol = 0, sb_bsps = 1;
+				static char const *const s_lnm[3] = { "SEL", "ALL", "OFF" };
+				int cur_bsp = forge_sections_available() ? (forge_sections_loaded() + 1) : 1;
+				short bx0, by0, bw, bh;
+				openforge_campaign_sandbox_meta(&sb_enc, &sb_scr, &sb_vol, &sb_bsps);
+				of_panel_compute_layout(window_x0, window_y0, window_x1, window_y1,
+					OF_PANEL_LEFT_INSPECTOR, 1, 0, 1, &b_lay);
+				bx0 = b_lay.banner_rect.x0;
+				by0 = b_lay.banner_rect.y0;
+				bw = 520;
+				bh = 56;
+				set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)bx0, (float)by0);
+				draw_ce_pause_box(bx0, by0, bw, bh, 0);
+				snprintf(buf, sizeof(buf), "CAMPAIGN SANDBOX (AI FROZEN)  BSP %d/%d", cur_bsp, sb_bsps);
+				draw_ce_menu_str_box(0, font_index, (short)(bx0 + 14), (short)(by0 + 8),
+					(short)(bx0 + bw - 14), (short)(by0 + 28), 0, buf, 0xFFFFD060u);
+				snprintf(buf, sizeof(buf), "STOCK:%d ENC / %d SCR / %d VOL  [L]:%s  [Ctrl+F6] CH",
+					sb_enc, sb_scr, sb_vol, s_lnm[openforge_mission_link_filter_mode() % 3]);
+				draw_ce_menu_str_box(0, font_index, (short)(bx0 + 14), (short)(by0 + 28),
+					(short)(bx0 + bw - 14), (short)(by0 + bh - 6), 0, buf, 0xFF6EC6FFu);
+			}
+
 			/* Bottom Control Strip dynamically sized to fit exact pixel width (and 2 lines when holding an item) */
-			if (g_forge.active_modal == _forge_modal_none)
+			if (g_forge.active_modal == _forge_modal_none && !openforge_mission_timeline_active())
 			{
 				if (g_forge.grabbed_live_index >= 0)
 				{
@@ -12545,6 +12743,13 @@ void forge_3d_draw_hud(
 			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
 			openforge_mission_draw_panel(window_x0, window_y0, window_x1, window_y1, font_index);
 		}
+		else if (g_forge.active_modal == _forge_modal_none && openforge_mission_timeline_active())
+		{
+			short cx = (short)((window_x0 + window_x1) / 2);
+			short cy = (short)((window_y0 + window_y1) / 2);
+			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
+			openforge_mission_timeline_draw(window_x0, window_y0, window_x1, window_y1, font_index);
+		}
 
 		/* Local-only Cutscene Preview Letterbox + Timeline Overlay ([B]) */
 		if (openforge_mission_preview_active())
@@ -12571,6 +12776,15 @@ void forge_3d_draw_hud(
 			short cy = (short)((window_y0 + window_y1) / 2);
 			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
 			openforge_ui_builder_draw(window_x0, window_y0, window_x1, window_y1, font_index);
+		}
+
+		/* CROSS-MAP TAG BROWSER ([F9]) */
+		if (g_forge.active_modal == _forge_modal_tag_browser)
+		{
+			short cx = (short)((window_x0 + window_x1) / 2);
+			short cy = (short)((window_y0 + window_y1) / 2);
+			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
+			openforge_tag_browser_draw(window_x0, window_y0, window_x1, window_y1, font_index);
 		}
 
 		/* PHASE 6 VAULT, TOOLS & PREFLIGHT ([F10]) */

@@ -10,14 +10,15 @@ Also provides lazy single-map donor loading (tag_import_pack_*) on demand.
 #ifndef OPENFORGE_STOCK_INDEX_H
 #define OPENFORGE_STOCK_INDEX_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define OPENFORGE_STOCK_MAX_ENTRIES 4096
-#define OPENFORGE_STOCK_MAX_MAPS 64
+#define OPENFORGE_STOCK_MAX_ENTRIES 8192
+#define OPENFORGE_STOCK_MAX_MAPS 128
 
 enum openforge_map_format
 {
@@ -60,6 +61,8 @@ struct openforge_stock_map_info const *openforge_stock_index_map_get(int index);
 int openforge_stock_index_count(void);
 struct openforge_stock_entry const *openforge_stock_index_get(int index);
 int openforge_stock_index_find(uint32_t group_tag, char const *tag_path);
+int openforge_stock_index_find_in_map(uint32_t group_tag, char const *tag_path, char const *source_map_or_null);
+int openforge_stock_index_run_self_test(char *err, size_t err_cap);
 
 struct tag_import_donor *tag_import_pack_open(char const *pack, char const *map);
 void tag_import_pack_close(struct tag_import_donor *donor);

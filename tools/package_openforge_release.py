@@ -24,7 +24,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "0.7.0"
+    return "1.0.0"
 
 
 def build_release_zip(out_zip: Path) -> None:
@@ -52,17 +52,16 @@ def build_release_zip(out_zip: Path) -> None:
                 continue
             zf.write(f, f"OpenForge_data/{rel}")
 
-        # Include clean credits notice inside OpenForge_data
-        zf.writestr(
-            "OpenForge_data/credits.md",
-            "# OpenForge Credits\nBuilt atop OpenCE (GPL-3.0). See LICENSE and AUTHORS.md.\n",
-        )
+        credits_text = "# OpenForge Credits\nBuilt atop OpenCE (GPL-3.0). See LICENSE and AUTHORS.md.\n"
+        zf.writestr("credits.md", credits_text)
+        zf.writestr("OpenForge_data/credits.md", credits_text)
 
     with zipfile.ZipFile(out_zip, "r") as zf:
         names = set(zf.namelist())
         for _, arc in MANDATORY_ROOT_FILES:
             assert arc in names, f"Archive missing {arc}"
         assert "openforge_markers.bin" in names
+        assert "credits.md" in names
         assert "OpenForge_data/credits.md" in names
         assert any(n.startswith("OpenForge_data/ui/") for n in names), "Missing OpenForge_data/ui/"
         bad = zf.testzip()

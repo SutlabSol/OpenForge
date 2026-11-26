@@ -263,7 +263,17 @@ void render_frame_pregame(
 	rasterizer_window_begin(&rasterizer_parameters);
 
 	halo_screen_ui_offset(TRUE);
+#ifdef OPENFORGE_BUILD
+	{
+		extern int openforge_tag_browser_active(void);
+		extern int openforge_packs_active(void);
+		extern int openforge_ui_builder_active(void);
+		if (!openforge_tag_browser_active() && !openforge_packs_active() && !openforge_ui_builder_active())
+			render_ui_widgets(0, &window->rasterizer_camera.viewport_bounds);
+	}
+#else
 	render_ui_widgets(0, &window->rasterizer_camera.viewport_bounds);
+#endif
 	halo_screen_ui_offset(FALSE);
 	bink_playback_render();
 
@@ -435,7 +445,17 @@ static void render_window(
 		rasterizer_screen_flash();
 		/* port: the view's menus centred in it (a quarter's are 320 wide) */
 		halo_screen_ui_offset_view(rasterizer_camera->viewport_bounds.x1 - rasterizer_camera->viewport_bounds.x0);
+#ifdef OPENFORGE_BUILD
+		{
+			extern int openforge_tag_browser_active(void);
+			extern int openforge_packs_active(void);
+			extern int openforge_ui_builder_active(void);
+			if (!openforge_tag_browser_active() && !openforge_packs_active() && !openforge_ui_builder_active())
+				render_ui_widgets(local_player_index, &rasterizer_camera->viewport_bounds);
+		}
+#else
 		render_ui_widgets(local_player_index, &rasterizer_camera->viewport_bounds);
+#endif
 		halo_screen_ui_offset(FALSE);
 	}
 

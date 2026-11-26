@@ -13,6 +13,7 @@ friends or return cleanly to the editor with [F6].
 #include "openforge_engine.h"
 #include "openforge_cache_builder.h"
 #include "openforge_baker.h"
+#include "openforge_mission.h"
 #include "openforge_test_mode.h"
 
 #include <stdio.h>
@@ -50,11 +51,12 @@ int openforge_test_mode_from_editor_active(void)
 	return s_test_state.from_editor && openforge_test_mode_active();
 }
 
-int openforge_test_mode_enter_from_editor(void)
+int openforge_test_mode_enter_from_channel(int channel_id)
 {
 	char base_path[512];
 	char err_buf[256];
 	char const *cur_map;
+	int bake_ok;
 
 	if (forge_is_main_menu_active())
 		return 0;
@@ -75,14 +77,17 @@ int openforge_test_mode_enter_from_editor(void)
 
 	CreateDirectoryA("custom_maps", NULL);
 	err_buf[0] = '\0';
-	if (!openforge_baker_bake_file(
+	openforge_mission_get_mut()->test_start_channel = channel_id;
+	bake_ok = openforge_baker_bake_file(
 			base_path,
 			&g_forge.edit_state,
 			"_openforge_test",
 			"custom_maps/_openforge_test.map",
 			0,
 			err_buf,
-			sizeof(err_buf)))
+			sizeof(err_buf));
+	openforge_mission_get_mut()->test_start_channel = -1;
+	if (!bake_ok)
 	{
 		forge_set_status("TEST BAKE ERROR: %s", err_buf[0] ? err_buf : "failed");
 		s_test_state.from_editor = 0;
@@ -107,6 +112,11 @@ int openforge_test_mode_enter_from_editor(void)
 	player_ui_remember_player1_profile(TRUE);
 	ui_play_audio_feedback_sound(2);
 	return 1;
+}
+
+int openforge_test_mode_enter_from_editor(void)
+{
+	return openforge_test_mode_enter_from_channel(-1);
 }
 
 int openforge_test_mode_return_to_editor(void)
@@ -158,7 +168,13 @@ void openforge_test_mode_tick(void)
 	}
 	if (cur_f6 && !s_test_state.prev_f6_down && !forge_is_main_menu_active())
 	{
-		if (openforge_test_mode_from_editor_active() ||
+		if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
+			g_forge_session_enabled &&
+			!openforge_test_mode_from_editor_active())
+		{
+			openforge_test_mode_enter_from_channel(openforge_mission_selected_channel());
+		}
+		else if (openforge_test_mode_from_editor_active() ||
 			(g_forge_session_enabled && g_forge.active_modal == _forge_modal_none))
 		{
 			openforge_test_mode_toggle();

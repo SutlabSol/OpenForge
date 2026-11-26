@@ -62,6 +62,14 @@
 		<frame png="ce/port/openforge/menu_packs_rescan__0.png" width="320" height="64"/>
 		<frame png="ce/port/openforge/menu_packs_rescan__1.png" width="320" height="64"/>
 	</bitmap>
+	<bitmap name="openforge/menu_tag_browser">
+		<frame png="ce/port/openforge/menu_tag_browser__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_tag_browser__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_rebuild_cache">
+		<frame png="ce/port/openforge/menu_rebuild_cache__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_rebuild_cache__1.png" width="320" height="64"/>
+	</bitmap>
 	<bitmap name="openforge/header_edit_map">
 		<frame png="ce/port/openforge/header_edit_map.png" width="512" height="64"/>
 	</bitmap>
@@ -79,7 +87,7 @@
 	</bitmap>
 
 	<!-- Main Menu Root -->
-	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v0.7.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
+	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v1.0.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
 	</widget>
 	<widget name="main_menu/openforge_main_menu" width="640" height="480" flags="pass_unhandled_to_focused_child">
 		<on event="created" run="main menu intialize" label="ring_loop"/>
@@ -213,10 +221,20 @@
 		<child widget="main_menu/openforge/test_map_list"/>
 	</widget>
 
-	<!-- Asset Packs Screen (Phase 6) -->
+	<!-- Asset Packs & Tag Options Screen (Phase 6 / Phase 7) -->
 	<widget name="main_menu/openforge/header_asset_packs" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_asset_packs">
 	</widget>
-	<widget name="main_menu/openforge/asset_packs_body" type="text" controller="1" left="68" top="88" width="504" height="96" text="COMMUNITY ASSET PACK VAULT (.OFPACK)\nManage Zstd deduplicated packs in OpenForge_data\\packs\\ and catalog.json. Shared tag chunks are stored once cleanly." font="ui\small_ui" color="#FF6EC6FF">
+	<widget name="main_menu/openforge/asset_packs_body" type="text" controller="1" left="68" top="84" width="504" height="92" text="ASSET PACKS &amp; CROSS-MAP TAG OPTIONS\nBrowse &amp; cache tags from Xbox stock maps/, custom_maps/, and mcc_maps/, or manage deduplicated .ofpack packs in OpenForge_data\\packs\\." font="ui\small_ui" color="#FF6EC6FF">
+	</widget>
+	<widget name="main_menu/openforge/tag_browser_item" type="text" width="320" height="33" bitmap="openforge/menu_tag_browser">
+		<on event="a" run="openforge tag browser"/>
+		<on event="start" run="openforge tag browser"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/openforge/rebuild_cache_item" type="text" width="320" height="33" bitmap="openforge/menu_rebuild_cache">
+		<on event="a" run="openforge rebuild stock cache"/>
+		<on event="start" run="openforge rebuild stock cache"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
 	</widget>
 	<widget name="main_menu/openforge/packs_open_item" type="text" width="320" height="33" bitmap="openforge/menu_packs_open">
 		<on event="a" run="openforge packs open"/>
@@ -229,8 +247,10 @@
 		<on event="left_mouse" run="mouse emit accept event"/>
 	</widget>
 	<widget name="main_menu/openforge/asset_packs_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
-		<child widget="main_menu/openforge/packs_open_item" x="160" y="210"/>
-		<child widget="main_menu/openforge/packs_rescan_item" x="160" y="248"/>
+		<child widget="main_menu/openforge/tag_browser_item" x="160" y="196"/>
+		<child widget="main_menu/openforge/rebuild_cache_item" x="160" y="234"/>
+		<child widget="main_menu/openforge/packs_open_item" x="160" y="272"/>
+		<child widget="main_menu/openforge/packs_rescan_item" x="160" y="310"/>
 		<child widget="main_menu/openforge/test_map_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/openforge/asset_packs_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">

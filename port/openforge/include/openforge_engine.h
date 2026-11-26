@@ -157,7 +157,8 @@ enum forge_ui_modal
 	_forge_modal_env_studio,
 	_forge_modal_mission_studio,
 	_forge_modal_ui_builder,
-	_forge_modal_phase6_studio
+	_forge_modal_phase6_studio,
+	_forge_modal_tag_browser
 };
 
 enum forge_palette_category
@@ -584,6 +585,7 @@ void forge_trigger_save_map_action(void);
 void forge_load_saved_map_state_if_present(char const *map_name);
 void forge_normalize_mcc_hud_tags(void);
 int forge_is_mcc_hud_active(void);
+int forge_import_tag_to_palette(uint32_t group_tag, char const *tag_path, char const *source_map, char const *source_file, uint32_t source_format);
 void forge_set_status(char const *fmt, ...);
 void forge_draw_screen_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 int forge_monitor_render_player_unit(long object_index, void const *lighting, unsigned long flags);
