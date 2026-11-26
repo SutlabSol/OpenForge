@@ -2697,7 +2697,7 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 		decomp_len = r_u32(xbox_raw + 0x08u);
 		if (decomp_len < tag_off + tag_sz)
 			decomp_len = tag_off + tag_sz;
-		if (decomp_len < OF_HEADER_SIZE || decomp_len > 256u * 1024u * 1024u)
+		if (decomp_len < OF_HEADER_SIZE || decomp_len > 512u * 1024u * 1024u)
 		{
 			snprintf(err_buf, err_buf_sz, "invalid compressed Xbox map length %lu", (unsigned long)decomp_len);
 			return 0;

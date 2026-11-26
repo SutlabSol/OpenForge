@@ -469,8 +469,6 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             add_object(source, flags)
         for source in sorted(Path(linux_config["game_sources"]).glob("*.c")):
             add_object(source, game_cflags)
-        for source in openforge_sources():
-            add_object(source, openforge_cflags(game_cflags, ZLIB_DIR))
         add_object(STB_VORBIS_SOURCE, game_cflags)
 
         linux_platform = Path(linux_config["platform_sources"])
@@ -494,6 +492,11 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             f"-I{_quote(sdl_include)}",
             f"-I{XDK_INCLUDE}",
         ])
+        for source in openforge_sources():
+            if source.name == "openforge_host_sdl.c":
+                add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
+            else:
+                add_object(source, openforge_cflags(game_cflags, ZLIB_DIR))
         win32_cflags = " ".join([
             abi,
             " ".join(WIN32_FLAGS),

@@ -59,6 +59,7 @@ extern unsigned char skulls_effect_no_objects;
 #include "openforge_map_settings.h"
 #include "openforge_volumes.h"
 #include "openforge_env_studio.h"
+#include "openforge_mission.h"
 #include "openforge_sections.h"
 #include "networking/network_game_globals.h"
 #include "openforge_ai_routes.h"
@@ -7450,6 +7451,7 @@ void forge_3d_reset_session_tracking(void)
 	g_forge.route_follow_live_index = -1;
 	forge_ai_routes_level_reset();
 	openforge_env_level_reset();
+	openforge_mission_level_reset();
 	if (s_route_test_flying)
 		forge_ff_test_stop();
 	s_route_test_flying = 0;
@@ -8185,7 +8187,7 @@ static int s_map_settings_back;
 
 void forge_3d_update(float dt)
 {
-	static int prev_f1, prev_f2, prev_f4, prev_f5, prev_f7, prev_f8, prev_esc, prev_x, prev_bk, prev_lmb;
+	static int prev_f1, prev_f2, prev_f4, prev_f5, prev_f7, prev_f8, prev_b, prev_esc, prev_x, prev_bk, prev_lmb;
 	static int prev_up, prev_down, prev_left, prev_right, prev_enter, prev_g, prev_z, prev_f, prev_rot, prev_q, prev_e;
 	static int prev_copy, prev_look_settings;
 	static uint32_t s_del_hold_start_ms = 0;
@@ -8199,7 +8201,7 @@ void forge_3d_update(float dt)
 	static uint32_t s_last_stick_nav_ms = 0;
 	static int s_prev_modal = 0;
 	struct scenario *scen;
-	int cur_f1, cur_f2, cur_f4, cur_f5, cur_f7, cur_f8, cur_esc, cur_x, cur_bk, cur_lmb, cur_rot;
+	int cur_f1, cur_f2, cur_f4, cur_f5, cur_f7, cur_f8, cur_b, cur_esc, cur_x, cur_bk, cur_lmb, cur_rot;
 	int cur_up, cur_down, cur_left, cur_right, cur_enter, cur_g, cur_z, cur_f, cur_del, cur_copy, cur_look_settings;
 	int cur_q, cur_e;
 	float gp_lx = 0.0f, gp_ly = 0.0f, gp_rx = 0.0f, gp_ry = 0.0f, gp_lt = 0.0f, gp_rt = 0.0f;
@@ -8519,6 +8521,7 @@ void forge_3d_update(float dt)
 	cur_f5 = forge_action_down(FORGE_BIND_QUICK_SAVE);
 	cur_f7 = (GetAsyncKeyState(0x76) & 0x8000) != 0; /* VK_F7 */
 	cur_f8 = (GetAsyncKeyState(0x77) & 0x8000) != 0; /* VK_F8 */
+	cur_b  = (GetAsyncKeyState('B') & 0x8000) != 0;
 	cur_q = ((GetAsyncKeyState('Q') & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_LB);
 	cur_e = ((GetAsyncKeyState('E') & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_RB);
 	cur_esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
@@ -8542,12 +8545,32 @@ void forge_3d_update(float dt)
 		cur_f2 = 0;
 	}
 
-	/* Hot-reload Forge UI XML & PNG backgrounds live in-game with F8 */
+	/* Campaign & Mission Studio hotkey [F8]; Ctrl+F8 reloads XML UI theme */
 	if (cur_f8 && !prev_f8)
 	{
-		forge_ui_theme_load(1);
-		forge_set_status("Reloaded Forge UI Theme");
+		if (GetAsyncKeyState(VK_CONTROL) & 0x8000)
+		{
+			forge_ui_theme_load(1);
+			forge_set_status("Reloaded Forge UI Theme");
+		}
+		else if (g_forge.mode == _forge_mode_3d_monitor)
+		{
+			if (g_forge.active_modal == _forge_modal_mission_studio)
+				g_forge.active_modal = _forge_modal_none;
+			else
+			{
+				if (g_forge.grabbed_live_index >= 0)
+					forge_cancel_or_release_held_item();
+				openforge_mission_menu_open();
+			}
+		}
 	}
+	/* Local-only Cutscene Camera Preview toggle [B] */
+	if (cur_b && !prev_b && g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_none)
+	{
+		openforge_mission_preview_toggle();
+	}
+	openforge_mission_preview_update(dt);
 	/* World & Environment Studio hotkey [F7] */
 	if (cur_f7 && !prev_f7 && g_forge.mode == _forge_mode_3d_monitor)
 	{
@@ -8886,6 +8909,7 @@ void forge_3d_update(float dt)
 	prev_f5 = cur_f5;
 	prev_f7 = cur_f7;
 	prev_f8 = cur_f8;
+	prev_b  = cur_b;
 	prev_q = cur_q;
 	prev_e = cur_e;
 	prev_esc = cur_esc;
@@ -8990,6 +9014,27 @@ void forge_3d_update(float dt)
 		s_map_settings_back = 0;
 		/* (not the press that closed it, once it is) */
 		if (g_forge.active_modal != _forge_modal_map_settings)
+		{
+			prev_enter = 1;
+			prev_lmb = 1;
+		}
+		goto update_prev_keys;
+	}
+
+	/* MISSION STUDIO (Phase 4, [F8] or Map Settings) */
+	if (g_forge.active_modal == _forge_modal_mission_studio)
+	{
+		int ms_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
+		openforge_mission_input(
+			cur_up && !prev_up,
+			cur_down && !prev_down,
+			cur_left && !prev_left,
+			cur_right && !prev_right,
+			cur_q && !prev_q,
+			cur_e && !prev_e,
+			cur_enter && !prev_enter,
+			ms_back);
+		if (g_forge.active_modal != _forge_modal_mission_studio)
 		{
 			prev_enter = 1;
 			prev_lmb = 1;
@@ -12378,6 +12423,24 @@ void forge_3d_draw_hud(
 		/* MAP SETTINGS (the palette's button held) */
 		if (g_forge.active_modal == _forge_modal_map_settings)
 			forge_map_settings_menu_draw(window_x0, window_y0, font_index);
+
+		/* MISSION STUDIO ([F8]) */
+		if (g_forge.active_modal == _forge_modal_mission_studio)
+		{
+			short cx = (short)((window_x0 + window_x1) / 2);
+			short cy = (short)((window_y0 + window_y1) / 2);
+			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
+			openforge_mission_draw_panel(window_x0, window_y0, window_x1, window_y1, font_index);
+		}
+
+		/* Local-only Cutscene Preview Letterbox + Timeline Overlay ([B]) */
+		if (openforge_mission_preview_active())
+		{
+			short cx = (short)((window_x0 + window_x1) / 2);
+			short cy = (short)((window_y0 + window_y1) / 2);
+			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
+			openforge_mission_preview_draw_overlay(window_x0, window_y0, window_x1, window_y1, font_index);
+		}
 
 		/* WORLD & ENVIRONMENT STUDIO ([F7]) */
 		if (g_forge.active_modal == _forge_modal_env_studio)

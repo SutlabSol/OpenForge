@@ -33,6 +33,8 @@
 
 #include "openforge_engine.h"
 #include "openforge_test_mode.h"
+#include "openforge_mission.h"
+#include "openforge_audio_import.h"
 
 #undef fopen
 #undef fclose
@@ -2485,7 +2487,10 @@ struct observer_result const *render_interpolation_camera(
 		static struct observer_result s_live_obs;
 		s_live_obs = *base;
 		if (forge_3d_fill_live_observer_result(&s_live_obs))
+		{
+			openforge_mission_preview_override_camera(&s_live_obs);
 			return &s_live_obs;
+		}
 	}
 	return base;
 }
@@ -2808,6 +2813,8 @@ void menu_tags_unloaded(void)
 	extern void forge_sections_level_reset(void);
 
 	forge_sections_level_reset();
+	openforge_mission_level_reset();
+	openforge_audio_level_reset();
 	forge_runtime_on_map_unload();
 	s_save_forge_btn_tag = NONE;
 	g_last_forge_map_name[0] = 0;

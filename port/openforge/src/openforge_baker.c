@@ -13,6 +13,8 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "objects/damage_resistances.h"
 #include "physics/collision_model_definitions.h"
 #include "scenario/scenario_definitions.h"
+#include "sound/sound_definitions.h"
+#include "memory/data.h"
 #include "cache/cache_files.h"
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
@@ -22,7 +24,12 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_xbox_to_ce.h"
 #include "openforge_baker.h"
 #include "openforge_env_studio.h"
+#include "openforge_mission.h"
+#include "openforge_hs_gen.h"
+#include "openforge_audio_import.h"
 #include "openforge_engine.h"
+
+#include <math.h>
 
 #include <ctype.h>
 #include <stdio.h>
@@ -245,6 +252,7 @@ static void of_write_ofproj(
 			(int)v->respawn_seconds, (unsigned)v->color_perm, (unsigned)v->physics_mode);
 	}
 	openforge_env_write_ofproj(f);
+	openforge_mission_write_ofproj(f);
 	fclose(f);
 }
 
@@ -422,7 +430,7 @@ void openforge_baker_get_budget(struct openforge_budget_info *out)
 		out->tag_used_bytes = out->tag_limit_bytes;
 	out->placed_objects = g_forge.edit_state.placed_object_count;
 	out->variant_count = (int32_t)openforge_variants_count();
-	out->hs_nodes = 0;
+	out->hs_nodes = openforge_hs_estimated_node_count();
 }
 
 /* ---------- format-preserving bake driver */
@@ -602,7 +610,8 @@ int openforge_baker_cli_maybe_run(void)
 	int v_idx = -1;
 
 	/* Parse Windows command line safely with CommandLineToArgvA fallback */
-	int mode = 0; /* 1=bake-test, 2=env-test */
+	int mode = 0; /* 1=bake-test, 2=env-test, 3=mission-test */
+	char test_clip_tag[256] = "";
 	{
 		char const *cmd = openforge_host_command_line();
 		char *copy = _strdup(cmd ? cmd : "");
@@ -643,6 +652,13 @@ int openforge_baker_cli_maybe_run(void)
 				dst_path = argv[i + 2];
 				break;
 			}
+			if (strcmp(argv[i], "--openforge-mission-test") == 0)
+			{
+				mode = 3;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
 		}
 		if (!mode || !src_path || !dst_path)
 		{
@@ -672,7 +688,137 @@ int openforge_baker_cli_maybe_run(void)
 	/* Populate deterministic edit state */
 	openforge_variants_clear();
 	openforge_env_level_reset();
-	if (mode == 2)
+	openforge_mission_level_reset();
+	openforge_audio_level_reset();
+	if (mode == 3)
+	{
+		/* Synthesize a 1.0s 22,050 Hz 16-bit mono PCM sine-wave WAV file */
+		FILE *wf = fopen("_of_test_voice.wav", "wb");
+		uint32_t sr = 22050u, nframes = 22050u, data_sz = nframes * 2u;
+		uint32_t riff_sz = 36u + data_sz;
+		uint8_t hdr[44];
+		uint32_t s;
+		int clip_idx = -1;
+		struct openforge_mission_state *ms = openforge_mission_get_mut();
+		struct openforge_audio_clip const *ac;
+
+		if (!wf)
+		{
+			fprintf(stderr, "OPENFORGE MISSION TEST FAIL: cannot write _of_test_voice.wav\n");
+			free(edits);
+			exit(1);
+		}
+		memset(hdr, 0, sizeof(hdr));
+		memcpy(hdr + 0, "RIFF", 4); b_w32(hdr + 4, riff_sz); memcpy(hdr + 8, "WAVE", 4);
+		memcpy(hdr + 12, "fmt ", 4); b_w32(hdr + 16, 16u);
+		b_w16(hdr + 20, 1u); /* PCM */
+		b_w16(hdr + 22, 1u); /* mono */
+		b_w32(hdr + 24, sr);
+		b_w32(hdr + 28, sr * 2u);
+		b_w16(hdr + 32, 2u);
+		b_w16(hdr + 34, 16u);
+		memcpy(hdr + 36, "data", 4); b_w32(hdr + 40, data_sz);
+		fwrite(hdr, 1, sizeof(hdr), wf);
+		for (s = 0; s < nframes; s++)
+		{
+			double t = (double)s / (double)sr;
+			int16_t sample = (int16_t)(16000.0 * sin(2.0 * 3.14159265358979323846 * 440.0 * t));
+			uint8_t sb[2];
+			b_w16(sb, (uint16_t)sample);
+			fwrite(sb, 1, 2, wf);
+		}
+		fclose(wf);
+
+		if (!openforge_audio_import_file(
+			"_of_test_voice.wav", "mission_briefing", 0, "Hold the canyon!",
+			&clip_idx, err_buf, sizeof(err_buf)) || clip_idx < 0)
+		{
+			remove("_of_test_voice.wav");
+			fprintf(stderr, "OPENFORGE MISSION TEST FAIL: audio import failed: %s\n", err_buf);
+			free(edits);
+			exit(1);
+		}
+		ac = openforge_audio_get(clip_idx);
+		if (ac)
+			snprintf(test_clip_tag, sizeof(test_clip_tag), "%s", ac->tag_path);
+
+		ms->volumes[0].active = 1;
+		snprintf(ms->volumes[0].name, sizeof(ms->volumes[0].name), "tv_ambush");
+		ms->volumes[0].pos[0] = 40.0f; ms->volumes[0].pos[1] = -95.0f; ms->volumes[0].pos[2] = 2.0f;
+		ms->volumes[0].extents[0] = 6.0f; ms->volumes[0].extents[1] = 6.0f; ms->volumes[0].extents[2] = 4.0f;
+
+		ms->encounters[0].active = 1;
+		snprintf(ms->encounters[0].name, sizeof(ms->encounters[0].name), "cov_ambush");
+		ms->encounters[0].team_index = 2;
+		ms->encounters[0].bsp_index = 0;
+		ms->encounters[0].squads[0].active = 1;
+		snprintf(ms->encounters[0].squads[0].name, sizeof(ms->encounters[0].squads[0].name), "sq_grunts");
+		ms->encounters[0].squads[0].min_count = 2;
+		ms->encounters[0].squads[0].max_count = 3;
+		if (strstr(src_path, "a10") || strstr(src_path, "A10"))
+		{
+			snprintf(ms->encounters[0].squads[0].actor_tag_path,
+				sizeof(ms->encounters[0].squads[0].actor_tag_path),
+				"characters\\grunt\\grunt_minor");
+		}
+		ms->encounters[0].squads[0].starts[0].active = 1;
+		ms->encounters[0].squads[0].starts[0].pos[0] = 48.0f;
+		ms->encounters[0].squads[0].starts[0].pos[1] = -90.0f;
+		ms->encounters[0].squads[0].starts[0].pos[2] = 2.0f;
+		ms->encounters[0].squads[0].starts[0].command_list_idx = -1;
+		ms->encounters[0].fire_pos[0].active = 1;
+		ms->encounters[0].fire_pos[0].pos[0] = 46.0f;
+		ms->encounters[0].fire_pos[0].pos[1] = -92.0f;
+		ms->encounters[0].fire_pos[0].pos[2] = 2.0f;
+
+		ms->cam_points[0].active = 1;
+		snprintf(ms->cam_points[0].name, sizeof(ms->cam_points[0].name), "cam_intro_0");
+		ms->cam_points[0].pos[0] = 35.0f; ms->cam_points[0].pos[1] = -98.0f; ms->cam_points[0].pos[2] = 8.0f;
+		ms->cam_points[0].fov = 70.0f; ms->cam_points[0].move_ticks = 60; ms->cam_points[0].linger_ticks = 30;
+		ms->cam_points[0].cutscene_id = 0; ms->cam_points[0].audio_clip_idx = -1;
+
+		ms->cam_points[1].active = 1;
+		snprintf(ms->cam_points[1].name, sizeof(ms->cam_points[1].name), "cam_intro_1");
+		ms->cam_points[1].pos[0] = 42.0f; ms->cam_points[1].pos[1] = -92.0f; ms->cam_points[1].pos[2] = 6.0f;
+		ms->cam_points[1].fov = 70.0f; ms->cam_points[1].move_ticks = 60; ms->cam_points[1].linger_ticks = 30;
+		ms->cam_points[1].cutscene_id = 0; ms->cam_points[1].audio_clip_idx = -1;
+
+		ms->routes[0].active = 1;
+		snprintf(ms->routes[0].name, sizeof(ms->routes[0].name), "drop_alpha");
+		snprintf(ms->routes[0].vehicle_object_name, sizeof(ms->routes[0].vehicle_object_name), "drop_veh");
+		ms->routes[0].is_flying = 1;
+		ms->routes[0].delete_at_end = 1;
+		ms->routes[0].waypoint_count = 3;
+		ms->routes[0].waypoints[0].pos[0] = 10.0f; ms->routes[0].waypoints[0].pos[1] = -90.0f; ms->routes[0].waypoints[0].pos[2] = 25.0f;
+		ms->routes[0].waypoints[0].speed = 12.0f;
+		ms->routes[0].waypoints[1].pos[0] = 45.0f; ms->routes[0].waypoints[1].pos[1] = -90.0f; ms->routes[0].waypoints[1].pos[2] = 8.0f;
+		ms->routes[0].waypoints[1].speed = 10.0f; ms->routes[0].waypoints[1].hover_seconds = 3.0f; ms->routes[0].waypoints[1].unload_here = 1;
+		ms->routes[0].waypoints[2].pos[0] = 90.0f; ms->routes[0].waypoints[2].pos[1] = -90.0f; ms->routes[0].waypoints[2].pos[2] = 35.0f;
+		ms->routes[0].waypoints[2].speed = 14.0f;
+
+		ms->triggers[0].active = 1;
+		ms->triggers[0].enabled = 1;
+		ms->triggers[0].one_shot = 1;
+		snprintf(ms->triggers[0].name, sizeof(ms->triggers[0].name), "trig_ambush");
+		ms->triggers[0].cond_type = OF_COND_PLAYER_IN_VOLUME;
+		snprintf(ms->triggers[0].target_name, sizeof(ms->triggers[0].target_name), "tv_ambush");
+
+		ms->triggers[0].actions[0].active = 1;
+		ms->triggers[0].actions[0].action_type = OF_ACT_AI_PLACE;
+		snprintf(ms->triggers[0].actions[0].arg1, sizeof(ms->triggers[0].actions[0].arg1), "cov_ambush");
+
+		ms->triggers[0].actions[1].active = 1;
+		ms->triggers[0].actions[1].action_type = OF_ACT_PLAY_VOICE_LINE;
+		snprintf(ms->triggers[0].actions[1].arg1, sizeof(ms->triggers[0].actions[1].arg1), "%s", test_clip_tag);
+
+		ms->triggers[0].actions[2].active = 1;
+		ms->triggers[0].actions[2].action_type = OF_ACT_CHECKPOINT_SAVE;
+
+		ms->triggers[0].actions[3].active = 1;
+		ms->triggers[0].actions[3].action_type = OF_ACT_PLAY_CUTSCENE;
+		snprintf(ms->triggers[0].actions[3].arg1, sizeof(ms->triggers[0].actions[3].arg1), "0");
+	}
+	else if (mode == 2)
 	{
 		struct openforge_env_state *es = openforge_env_get_mut();
 		openforge_env_apply_twilight_preset();
@@ -737,6 +883,8 @@ int openforge_baker_cli_maybe_run(void)
 
 	err_buf[0] = '\0';
 	ok = openforge_baker_bake_file(src_path, edits, out_stem, dst_path, 1, err_buf, sizeof(err_buf));
+	if (mode == 3)
+		remove("_of_test_voice.wav");
 	free(edits);
 	if (!ok)
 	{
@@ -770,7 +918,8 @@ int openforge_baker_cli_maybe_run(void)
 					found_variant_tag = 1;
 			}
 		}
-		printf("OPENFORGE %s PASS:\n", mode == 2 ? "ENV TEST" : "BAKE TEST");
+		printf("OPENFORGE %s PASS:\n",
+			mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"));
 		printf("  src=%s\n", src_path);
 		printf("  dst=%s\n", dst_path);
 		printf("  version=%ld file_length=%lu tag_off=0x%lX tag_size=%lu (%.2f MB) tag_count=%ld\n",
@@ -781,9 +930,77 @@ int openforge_baker_cli_maybe_run(void)
 		if (flg1 == 0x464C4731u || ver != 609 || tsz > OPENFORGE_CE_TAG_BUDGET_BYTES ||
 			(mode == 1 && !found_variant_tag))
 		{
-			fprintf(stderr, "OPENFORGE %s CONTRACT VIOLATION\n", mode == 2 ? "ENV TEST" : "BAKE TEST");
+			fprintf(stderr, "OPENFORGE %s CONTRACT VIOLATION\n",
+				mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"));
 			free(out_bytes);
 			exit(1);
+		}
+		if (mode == 3)
+		{
+			uint32_t scnr_handle = b_r32(out_bytes + toff + 0x04u);
+			uint16_t scnr_idx = (uint16_t)(scnr_handle & 0xFFFFu);
+			uint32_t scnr_va = b_r32(out_bytes + toff + 0x28u + (uint32_t)scnr_idx * 32u + 0x14u);
+			uint32_t scnr_foff = toff + (scnr_va - OF_CE_TAG_BASE);
+			uint32_t syn_sz = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x00u);
+			uint32_t syn_va = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x0Cu);
+			uint32_t syn_foff = toff + (syn_va - OF_CE_TAG_BASE);
+			uint32_t da_sig = (syn_foff + sizeof(struct data_array) <= out_size)
+				? b_r32(out_bytes + syn_foff + (uint32_t)offsetof(struct data_array, signature))
+				: 0u;
+			int32_t hs_scripts_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_scripts) + 0x00u);
+			int32_t tv_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, trigger_volumes) + 0x00u);
+			int32_t cam_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, cutscene_camera_points) + 0x00u);
+			int32_t rec_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, recorded_animations) + 0x00u);
+			int32_t enc_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, ai_encounters) + 0x00u);
+			int found_snd = 0, snd_ok = 0;
+			for (i = 0; i < tcnt && toff + 0x28u + (uint32_t)(i + 1) * 32u <= out_size; i++)
+			{
+				uint32_t inst = toff + 0x28u + (uint32_t)i * 32u;
+				uint32_t grp = b_r32(out_bytes + inst + 0x00u);
+				uint32_t naddr = b_r32(out_bytes + inst + 0x10u);
+				uint32_t daddr = b_r32(out_bytes + inst + 0x14u);
+				if (grp == 'snd!' && naddr >= OF_CE_TAG_BASE && daddr >= OF_CE_TAG_BASE)
+				{
+					uint32_t noff = toff + (naddr - OF_CE_TAG_BASE);
+					if (noff < out_size && _stricmp((char const *)(out_bytes + noff), test_clip_tag) == 0)
+					{
+						uint32_t sd = toff + (daddr - OF_CE_TAG_BASE);
+						int32_t pr_cnt = b_rs32(out_bytes + sd + (uint32_t)offsetof(struct sound_definition, pitch_ranges) + 0x00u);
+						uint32_t pr_va = b_r32(out_bytes + sd + (uint32_t)offsetof(struct sound_definition, pitch_ranges) + 0x04u);
+						found_snd = 1;
+						if (pr_cnt > 0 && pr_va >= OF_CE_TAG_BASE)
+						{
+							uint32_t pr = toff + (pr_va - OF_CE_TAG_BASE);
+							int32_t pm_cnt = b_rs32(out_bytes + pr + (uint32_t)offsetof(struct sound_pitch_range, permutations) + 0x00u);
+							uint32_t pm_va = b_r32(out_bytes + pr + (uint32_t)offsetof(struct sound_pitch_range, permutations) + 0x04u);
+							if (pm_cnt > 0 && pm_va >= OF_CE_TAG_BASE)
+							{
+								uint32_t pm = toff + (pm_va - OF_CE_TAG_BASE);
+								uint16_t comp = b_r16(out_bytes + pm + (uint32_t)offsetof(struct sound_permutation, compression));
+								uint32_t smp_sz = b_r32(out_bytes + pm + (uint32_t)offsetof(struct sound_permutation, samples) + 0x00u);
+								uint32_t smp_fl = b_r32(out_bytes + pm + (uint32_t)offsetof(struct sound_permutation, samples) + 0x04u);
+								uint32_t mth_sz = b_r32(out_bytes + pm + (uint32_t)offsetof(struct sound_permutation, mouth_data) + 0x00u);
+								if (comp == 1 && smp_fl == 0 && smp_sz > 0 && mth_sz > 0)
+									snd_ok = 1;
+								printf("  snd! '%s' comp=%u ext=%lu samples=%lu mouth=%lu\n",
+									test_clip_tag, (unsigned)comp, (unsigned long)smp_fl,
+									(unsigned long)smp_sz, (unsigned long)mth_sz);
+							}
+						}
+						break;
+					}
+				}
+			}
+			printf("  mission: hs_syntax=%lu (sig=0x%08lX) scripts=%ld trig_vols=%ld cams=%ld rec_anims=%ld encs=%ld snd_ok=%d\n",
+				(unsigned long)syn_sz, (unsigned long)da_sig, (long)hs_scripts_cnt,
+				(long)tv_cnt, (long)cam_cnt, (long)rec_cnt, (long)enc_cnt, snd_ok);
+			if (syn_sz != 380076u || da_sig != 'd@t@' || hs_scripts_cnt <= 0 ||
+				tv_cnt <= 0 || cam_cnt < 2 || rec_cnt <= 0 || enc_cnt <= 0 || !found_snd || !snd_ok)
+			{
+				fprintf(stderr, "OPENFORGE MISSION TEST CONTRACT VIOLATION\n");
+				free(out_bytes);
+				exit(1);
+			}
 		}
 	}
 	free(out_bytes);

@@ -59,6 +59,7 @@
 #include "openforge_volumes.h"
 #include "openforge_sections.h"
 #include "openforge_env_studio.h"
+#include "openforge_mission.h"
 #include "openforge_ai_routes.h"
 
 #undef fopen
@@ -8958,6 +8959,7 @@ static void render_world_objective_and_spawn_markers(void)
 	forge_ai_routes_render(draw_ai_route_line);
 	forge_ai_goal_links_render(draw_ai_goal_link);
 	openforge_env_render_3d();
+	openforge_mission_render_3d();
 
 	/* An AI spawn's other units, where they will start: models, not objects, so
 	nothing can pick them up and they cost none of the level's objects */

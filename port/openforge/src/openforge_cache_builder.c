@@ -19,6 +19,7 @@ scenario exporter (.map, 140x114 .bmp, .txt).
 #include "openforge_slim_map.h"
 #include "openforge_sections.h"
 #include "openforge_env_studio.h"
+#include "openforge_mission.h"
 #include "cache_file_formats.h"
 #include "tag_schema.h"
 #include "math/real_math.h"
@@ -7343,6 +7344,21 @@ int openforge_ce_bake_from_buffer(
 
 	/* Phase 3: Bake World & Environment Studio edits (sky, fog, lighting, lightmaps, sound, weather) */
 	openforge_env_bake_into_ce(&out, tag_data_offset, scnr_off, base_map_path);
+	scnr_foff = tag_data_offset + scnr_off;
+
+	/* Phase 4: Bake Mission Studio audio, triggers, AI encounters, cutscenes, dropships & HaloScript */
+	{
+		char ms_err[256] = "";
+		if (!openforge_mission_bake_into_ce(&out, tag_data_offset, scnr_off, base_map_path, ms_err, sizeof(ms_err)))
+		{
+			fprintf(stderr, "OPENFORGE MISSION BAKE ERR: %s\n", ms_err[0] ? ms_err : "(unknown)");
+			if (edits_mut) free(edits_mut);
+			free(pending_objs);
+			buf_free(&out);
+			forge_source_map_close(&base_map);
+			return 0;
+		}
+	}
 	scnr_foff = tag_data_offset + scnr_off;
 
 	/* Build internal [OpenForge Map] + [ForgeState] text, menu description text, and 140x114 BMP preview in memory,
