@@ -405,6 +405,49 @@ unsigned char *hud_hires_upscale_pixels(const unsigned char *bgra, unsigned long
 	return upscale_pixels(bgra, width, height, 256);
 }
 
+static int ascii_stricmp(const char *a, const char *b)
+{
+	while (*a && *b)
+	{
+		unsigned char ca = (unsigned char)*a++;
+		unsigned char cb = (unsigned char)*b++;
+		if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+		if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+		if (ca != cb)
+			return (int)ca - (int)cb;
+	}
+	return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+long hud_hires_find_xbox_asset(const char *tag, int bitmap, unsigned int xbox_width,
+	unsigned int xbox_height, unsigned int xbox_crc)
+{
+	long asset, count = hud_hires_asset_count();
+
+	if (!tag || !tag[0] || !xbox_width || !xbox_height)
+		return -1;
+	for (asset = 0; asset < count; asset++)
+	{
+		const struct hud_hires_embedded *e = &hud_hires_embedded[asset];
+
+		if (e->title || e->sprites || e->ce_only)
+			continue;
+		if (e->bitmap != bitmap)
+			continue;
+		if (ascii_stricmp(e->tag, tag) != 0)
+			continue;
+		if (e->width <= xbox_width || e->height <= xbox_height)
+			continue;
+		if ((e->width % xbox_width) != 0 || (e->height % xbox_height) != 0 ||
+			(e->width / xbox_width) != (e->height / xbox_height))
+			continue;
+		if (e->crc != xbox_crc)
+			continue;
+		return asset;
+	}
+	return -1;
+}
+
 static unsigned char *png_decode(const unsigned char *data, unsigned long size,
 	unsigned long *png_width, unsigned long *png_height);
 
@@ -451,6 +494,36 @@ static void upscale_outline(unsigned char *pixels, const unsigned char *bgra,
 		free(outline);
 		break;
 	}
+}
+
+unsigned char *hud_hires_decode_asset_rgba(long asset, unsigned long *out_width,
+	unsigned long *out_height, int *out_coverage, int *out_point_threshold)
+{
+	const struct hud_hires_embedded *embedded;
+	unsigned long width = 0, height = 0;
+	unsigned char *pixels;
+
+	if (asset < 0 || asset >= hud_hires_asset_count())
+		return NULL;
+	embedded = &hud_hires_embedded[asset];
+	pixels = png_decode((const unsigned char *)embedded->png, embedded->png_size, &width, &height);
+	if (!pixels)
+		return NULL;
+	if (out_width) *out_width = width;
+	if (out_height) *out_height = height;
+	if (out_coverage) *out_coverage = embedded->coverage;
+	if (out_point_threshold) *out_point_threshold = embedded->point_threshold;
+	return pixels;
+}
+
+unsigned char *hud_hires_upscale_xbox_bgra_4x(const unsigned char *bgra,
+	unsigned long width, unsigned long height, long kind)
+{
+	unsigned char *pixels = upscale_pixels(bgra, width, height, 256);
+
+	if (pixels && (kind == 2 || kind == 3))
+		upscale_outline(pixels, bgra, width, height, kind);
+	return pixels;
 }
 
 unsigned int hud_hires_upscale_texture(const unsigned char *bgra, unsigned long width,

@@ -21,6 +21,24 @@ map transcoder and strict OpenCE validator.
 #include "zlib.h"
 #include "openforge_xbox_to_ce.h"
 
+extern long hud_hires_find_xbox_asset(
+	const char *tag,
+	int bitmap,
+	unsigned int xbox_width,
+	unsigned int xbox_height,
+	unsigned int xbox_crc);
+extern unsigned char *hud_hires_decode_asset_rgba(
+	long asset,
+	unsigned long *out_width,
+	unsigned long *out_height,
+	int *out_coverage,
+	int *out_point_threshold);
+extern unsigned char *hud_hires_upscale_xbox_bgra_4x(
+	const unsigned char *bgra,
+	unsigned long width,
+	unsigned long height,
+	long kind);
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -381,6 +399,12 @@ struct of_reordered_bitmap_entry
 	uint8_t mode;
 };
 
+struct of_hires_bmp_plan
+{
+	int32_t asset;
+	uint8_t upscale_kind;
+};
+
 struct of_transcode_ctx
 {
 	uint8_t const *xb;
@@ -394,6 +418,7 @@ struct of_transcode_ctx
 	uint32_t *ce_name_va;
 	uint32_t *xb_group;
 	uint32_t *xb_handle;
+	char const **xb_name;
 
 	struct of_buf tag_buf;
 	struct of_buf media_buf;
@@ -406,6 +431,14 @@ struct of_transcode_ctx
 	struct of_reordered_bitmap_entry *reordered_bitmaps;
 	int reordered_bitmap_count;
 	int reordered_bitmap_cap;
+
+	uint8_t *hires_tag_tier;
+	uint8_t *hires_tag_scale;
+	int32_t *hires_tag_bmp_base;
+	int32_t *hires_tag_bmp_count;
+	struct of_hires_bmp_plan *hires_bmp_plans;
+	int32_t hires_bmp_plan_count;
+	int32_t hires_bmp_plan_cap;
 
 	struct of_bsp_output bsps[32];
 	int32_t bsp_count;
@@ -1173,6 +1206,804 @@ static void of_convert_xbox_bitmap_channels_for_ce(
 	}
 }
 
+/* ---------- Xbox -> CE high-res HUD baking */
+
+static int of_ascii_stricmp(char const *a, char const *b)
+{
+	while (*a && *b)
+	{
+		unsigned char ca = (unsigned char)*a++;
+		unsigned char cb = (unsigned char)*b++;
+		if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
+		if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
+		if (ca != cb)
+			return (int)ca - (int)cb;
+	}
+	return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+static int of_hires_whitelist_tier(char const *name, uint8_t *out_tier, uint8_t *out_scale)
+{
+	static char const *const tier1_tags[] =
+	{
+		"ui\\hud\\bitmaps\\combined\\hud_unit_backgrounds",
+		"ui\\hud\\bitmaps\\combined\\hud_unit_meters",
+		"ui\\hud\\bitmaps\\combined\\hud_weapon_backgrounds",
+		"ui\\hud\\bitmaps\\combined\\hud_ammo_outlines",
+		"ui\\hud\\bitmaps\\combined\\hud_ammo_type_icons",
+		"ui\\hud\\bitmaps\\combined\\hud_ammo_alphas",
+		"ui\\hud\\bitmaps\\combined\\hud_ammo_meters",
+		"ui\\hud\\bitmaps\\combined\\hud_reticles",
+		"ui\\hud\\bitmaps\\sniper\\hud_reticles_scope",
+		"ui\\hud\\bitmaps\\sniper\\sniper_scope_crosshairs2",
+		"ui\\hud\\bitmaps\\sniper\\sniper_scope_crosshairs_sm",
+	};
+	static char const *const tier3_tags[] =
+	{
+		"ui\\hud\\bitmaps\\hud_sweeper",
+		"ui\\hud\\bitmaps\\hud_sweeper_mask",
+		"ui\\hud\\bitmaps\\hud_sensor_blip",
+		"ui\\hud\\bitmaps\\hud_sensor_blip_custom",
+		"weapons\\sniper rifle\\bitmaps\\angle_ticks",
+		"weapons\\sniper rifle\\bitmaps\\angle_ticks2",
+		"weapons\\sniper rifle\\bitmaps\\angle_ticks_mask",
+	};
+	size_t i;
+
+	if (!name || !name[0])
+		return 0;
+	for (i = 0; i < sizeof(tier1_tags) / sizeof(tier1_tags[0]); i++)
+	{
+		if (of_ascii_stricmp(name, tier1_tags[i]) == 0)
+		{
+			*out_tier = 1;
+			*out_scale = 4;
+			return 1;
+		}
+	}
+	if (of_ascii_stricmp(name, "ui\\hud\\bitmaps\\combined\\hud_counter_numbers") == 0)
+	{
+		*out_tier = 2;
+		*out_scale = 2;
+		return 1;
+	}
+	for (i = 0; i < sizeof(tier3_tags) / sizeof(tier3_tags[0]); i++)
+	{
+		if (of_ascii_stricmp(name, tier3_tags[i]) == 0)
+		{
+			*out_tier = 3;
+			*out_scale = 4;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static uint32_t of_xbox_level0_bytes(int16_t w, int16_t h, int16_t fm)
+{
+	uint32_t bw, bh;
+	if (w <= 0 || h <= 0)
+		return 0;
+	switch (fm)
+	{
+	case 0: case 1: case 2:
+		return (uint32_t)w * (uint32_t)h;
+	case 3: case 6: case 8: case 9:
+		return (uint32_t)w * (uint32_t)h * 2u;
+	case 10: case 11:
+		return (uint32_t)w * (uint32_t)h * 4u;
+	case 14: case 15: case 16:
+		bw = (w > 4) ? ((uint32_t)w >> 2) : 1u;
+		bh = (h > 4) ? ((uint32_t)h >> 2) : 1u;
+		return bw * bh * (fm == 14 ? 8u : 16u);
+	default:
+		return 0;
+	}
+}
+
+static int of_floor_log2(int32_t v)
+{
+	int l = 0;
+	while (v > 1)
+	{
+		v >>= 1;
+		l++;
+	}
+	return l;
+}
+
+static int of_hires_nonmeter_target_format(char const *tag_name, int16_t orig_fm)
+{
+	if (orig_fm == 0 || orig_fm == 1 || orig_fm == 2 || orig_fm == 3 || orig_fm == 11)
+		return orig_fm;
+	if (tag_name)
+	{
+		if (of_ascii_stricmp(tag_name, "ui\\hud\\bitmaps\\hud_sweeper") == 0)
+			return 3; /* a8y8 */
+		if (of_ascii_stricmp(tag_name, "ui\\hud\\bitmaps\\hud_sweeper_mask") == 0 ||
+			of_ascii_stricmp(tag_name, "weapons\\sniper rifle\\bitmaps\\angle_ticks_mask") == 0)
+			return 0; /* a8 */
+		if (of_ascii_stricmp(tag_name, "ui\\hud\\bitmaps\\hud_sensor_blip") == 0 ||
+			of_ascii_stricmp(tag_name, "ui\\hud\\bitmaps\\hud_sensor_blip_custom") == 0)
+			return 2; /* ay8 */
+	}
+	return 11; /* a8r8g8b8 */
+}
+
+static void of_scan_xbox_hires_hud_bitmaps(struct of_transcode_ctx *ctx)
+{
+	int32_t i;
+
+	ctx->hires_tag_tier = (uint8_t *)calloc((size_t)ctx->tag_count, 1u);
+	ctx->hires_tag_scale = (uint8_t *)calloc((size_t)ctx->tag_count, 1u);
+	ctx->hires_tag_bmp_base = (int32_t *)malloc((size_t)ctx->tag_count * sizeof(int32_t));
+	ctx->hires_tag_bmp_count = (int32_t *)calloc((size_t)ctx->tag_count, sizeof(int32_t));
+	if (!ctx->hires_tag_tier || !ctx->hires_tag_scale || !ctx->hires_tag_bmp_base || !ctx->hires_tag_bmp_count)
+		return;
+	for (i = 0; i < ctx->tag_count; i++)
+		ctx->hires_tag_bmp_base[i] = -1;
+
+	for (i = 0; i < ctx->tag_count; i++)
+	{
+		uint8_t tier = 0, scale = 0;
+		uint32_t tag_va, bitm_off, bmp_va, bmp_off;
+		int32_t bmp_cnt, bi, saved_cnt;
+		int is_unit_bg, all_ok = 1;
+
+		if (ctx->xb_group[i] != 'bitm' || !of_hires_whitelist_tier(ctx->xb_name[i], &tier, &scale))
+			continue;
+
+		tag_va = r_u32(ctx->xb + ctx->xb_inst_off + (uint32_t)i * 32u + 0x14u);
+		if (!tag_va || !of_xb_va_to_off(ctx, tag_va, (uint32_t)sizeof(struct bitmap_group), &bitm_off))
+			continue;
+		if (r_s16(ctx->xb + bitm_off + 0x00u) == 4) /* _bitmap_group_type_interface_bitmaps */
+			continue;
+
+		bmp_cnt = r_s32(ctx->xb + bitm_off + 0x60u);
+		bmp_va  = r_u32(ctx->xb + bitm_off + 0x64u);
+		if (bmp_cnt <= 0 || !of_xb_va_to_off(ctx, bmp_va, (uint32_t)bmp_cnt * 0x30u, &bmp_off))
+			continue;
+
+		is_unit_bg = (of_ascii_stricmp(ctx->xb_name[i], "ui\\hud\\bitmaps\\combined\\hud_unit_backgrounds") == 0);
+		saved_cnt = ctx->hires_bmp_plan_count;
+
+		for (bi = 0; bi < bmp_cnt; bi++)
+		{
+			uint32_t eo = bmp_off + (uint32_t)bi * 0x30u;
+			int16_t w = r_s16(ctx->xb + eo + 0x04u);
+			int16_t h = r_s16(ctx->xb + eo + 0x06u);
+			int16_t d = r_s16(ctx->xb + eo + 0x08u);
+			int16_t tp = r_s16(ctx->xb + eo + 0x0Au);
+			int16_t fm = r_s16(ctx->xb + eo + 0x0Cu);
+			uint32_t pix_off = r_u32(ctx->xb + eo + 0x18u);
+			uint32_t pix_sz = r_u32(ctx->xb + eo + 0x1Cu);
+			uint32_t l0 = of_xbox_level0_bytes(w, h, fm);
+			uint32_t crc;
+			long asset;
+			struct of_hires_bmp_plan plan;
+
+			if (tp != 0 || d != 1 || w <= 0 || h <= 0 ||
+				!of_power_of_two((uint16_t)w) || !of_power_of_two((uint16_t)h) ||
+				l0 == 0 || pix_sz < l0 || pix_off < OF_HEADER_SIZE ||
+				(uint64_t)pix_off + pix_sz > ctx->xb_size)
+			{
+				all_ok = 0;
+				break;
+			}
+
+			crc = ~of_crc32_update(0xFFFFFFFFUL, ctx->xb + pix_off, l0);
+			asset = hud_hires_find_xbox_asset(ctx->xb_name[i], (int)bi, (unsigned int)w, (unsigned int)h, crc);
+			plan.asset = -1;
+			plan.upscale_kind = 0;
+
+			if (asset >= 0)
+			{
+				plan.asset = (int32_t)asset;
+			}
+			else if (is_unit_bg && bi >= 8 && bi <= 12 && w == 128 && h == 32 && fm == 2)
+			{
+				plan.upscale_kind = (uint8_t)((bi == 9 || bi == 10) ? 3 : 2);
+			}
+			else
+			{
+				all_ok = 0;
+				break;
+			}
+
+			if (ctx->hires_bmp_plan_count >= ctx->hires_bmp_plan_cap)
+			{
+				int32_t ncap = ctx->hires_bmp_plan_cap ? ctx->hires_bmp_plan_cap * 2 : 128;
+				struct of_hires_bmp_plan *grown = (struct of_hires_bmp_plan *)realloc(
+					ctx->hires_bmp_plans, (size_t)ncap * sizeof(*grown));
+				if (!grown)
+				{
+					all_ok = 0;
+					break;
+				}
+				ctx->hires_bmp_plans = grown;
+				ctx->hires_bmp_plan_cap = ncap;
+			}
+			ctx->hires_bmp_plans[ctx->hires_bmp_plan_count++] = plan;
+		}
+
+		if (!all_ok)
+		{
+			ctx->hires_bmp_plan_count = saved_cnt;
+			continue;
+		}
+		ctx->hires_tag_tier[i] = tier;
+		ctx->hires_tag_scale[i] = scale;
+		ctx->hires_tag_bmp_base[i] = saved_cnt;
+		ctx->hires_tag_bmp_count[i] = bmp_cnt;
+	}
+
+	/* Safety check: never Tier-1 scale a bitmap used with _hud_crosshair_hide_outside_area_bit (0x10). */
+	for (i = 0; i < ctx->tag_count; i++)
+	{
+		uint32_t tag_va, wphi_off, ch_va, ch_off;
+		int32_t ch_cnt, ci;
+
+		if (ctx->xb_group[i] != 'wphi')
+			continue;
+		tag_va = r_u32(ctx->xb + ctx->xb_inst_off + (uint32_t)i * 32u + 0x14u);
+		if (!tag_va || !of_xb_va_to_off(ctx, tag_va, 0x9Cu, &wphi_off))
+			continue;
+		ch_cnt = r_s32(ctx->xb + wphi_off + 0x84u);
+		ch_va  = r_u32(ctx->xb + wphi_off + 0x88u);
+		if (ch_cnt <= 0 || !of_xb_va_to_off(ctx, ch_va, (uint32_t)ch_cnt * 0x68u, &ch_off))
+			continue;
+		for (ci = 0; ci < ch_cnt; ci++)
+		{
+			uint32_t co = ch_off + (uint32_t)ci * 0x68u;
+			uint32_t bh = r_u32(ctx->xb + co + 0x24u + 12u);
+			uint32_t b_idx = bh & 0xFFFFu;
+			int32_t ic, mi;
+			uint32_t iva, ioff;
+			if (bh == 0xFFFFFFFFu || b_idx >= (uint32_t)ctx->tag_count ||
+				ctx->xb_handle[b_idx] != bh || ctx->hires_tag_tier[b_idx] != 1)
+				continue;
+			ic  = r_s32(ctx->xb + co + 0x34u);
+			iva = r_u32(ctx->xb + co + 0x38u);
+			if (ic <= 0 || !of_xb_va_to_off(ctx, iva, (uint32_t)ic * 0x6Cu, &ioff))
+				continue;
+			for (mi = 0; mi < ic; mi++)
+			{
+				if ((r_u32(ctx->xb + ioff + (uint32_t)mi * 0x6Cu + 0x48u) & 0x10u) != 0u)
+				{
+					ctx->hires_tag_tier[b_idx] = 0;
+					ctx->hires_tag_scale[b_idx] = 0;
+				}
+			}
+		}
+	}
+}
+
+static void of_downsample_rgba_box(
+	uint8_t const *src,
+	int32_t sw,
+	int32_t sh,
+	uint8_t *dst,
+	int32_t dw,
+	int32_t dh,
+	int32_t k)
+{
+	int32_t y, x;
+	uint32_t kk = (uint32_t)(k * k);
+	uint32_t half = kk / 2u;
+
+	if (k <= 1 && sw == dw && sh == dh)
+	{
+		memcpy(dst, src, (size_t)sw * (size_t)sh * 4u);
+		return;
+	}
+	for (y = 0; y < dh; y++)
+	{
+		for (x = 0; x < dw; x++)
+		{
+			uint32_t r = 0, g = 0, b = 0, a = 0;
+			int32_t sy, sx;
+			uint8_t *o;
+			for (sy = 0; sy < k; sy++)
+			{
+				uint8_t const *row = src + ((size_t)(y * k + sy) * (size_t)sw + (size_t)(x * k)) * 4u;
+				for (sx = 0; sx < k; sx++)
+				{
+					r += row[sx * 4 + 0];
+					g += row[sx * 4 + 1];
+					b += row[sx * 4 + 2];
+					a += row[sx * 4 + 3];
+				}
+			}
+			o = dst + ((size_t)y * (size_t)dw + (size_t)x) * 4u;
+			o[0] = (uint8_t)((r + half) / kk);
+			o[1] = (uint8_t)((g + half) / kk);
+			o[2] = (uint8_t)((b + half) / kk);
+			o[3] = (uint8_t)((a + half) / kk);
+		}
+	}
+}
+
+static void of_encode_rgba_to_ce_level(uint8_t const *rgba, int32_t w, int32_t h, int16_t fm, uint8_t *dst)
+{
+	int32_t n = w * h;
+	int32_t i;
+
+	switch (fm)
+	{
+	case 0: /* a8 */
+	case 2: /* ay8 */
+		for (i = 0; i < n; i++)
+			dst[i] = rgba[i * 4 + 3];
+		break;
+	case 1: /* y8 */
+		for (i = 0; i < n; i++)
+			dst[i] = (uint8_t)(((uint32_t)rgba[i * 4 + 0] + rgba[i * 4 + 1] + rgba[i * 4 + 2] + 1u) / 3u);
+		break;
+	case 3: /* a8y8 ([Y, A]) */
+		for (i = 0; i < n; i++)
+		{
+			dst[i * 2 + 0] = (uint8_t)(((uint32_t)rgba[i * 4 + 0] + rgba[i * 4 + 1] + rgba[i * 4 + 2] + 1u) / 3u);
+			dst[i * 2 + 1] = rgba[i * 4 + 3];
+		}
+		break;
+	default: /* a8r8g8b8 ([B, G, R, A]) */
+		for (i = 0; i < n; i++)
+		{
+			dst[i * 4 + 0] = rgba[i * 4 + 2];
+			dst[i * 4 + 1] = rgba[i * 4 + 1];
+			dst[i * 4 + 2] = rgba[i * 4 + 0];
+			dst[i * 4 + 3] = rgba[i * 4 + 3];
+		}
+		break;
+	}
+}
+
+static int of_build_hires_hud_bitmap(
+	struct of_transcode_ctx *ctx,
+	int32_t tag_idx,
+	int32_t elem,
+	uint32_t s_base,
+	uint32_t d_base,
+	int16_t w,
+	int16_t h,
+	int16_t fm,
+	uint16_t fl,
+	int16_t mips,
+	uint32_t pix_off,
+	uint32_t pix_sz)
+{
+	uint8_t tier;
+	uint8_t scale;
+	int32_t base, cnt;
+	struct of_hires_bmp_plan const *plan;
+	int16_t tw, th, rx, ry;
+	unsigned long pw = 0, ph = 0;
+	int is_cov = 0, is_pt = 0;
+	uint8_t *src_rgba = NULL;
+	uint8_t *out_pix = NULL;
+	uint32_t out_sz = 0, rel;
+	int16_t out_fm = fm, out_mips = 0;
+
+	if (tag_idx < 0 || tag_idx >= ctx->tag_count || !ctx->hires_tag_tier || !ctx->hires_tag_tier[tag_idx])
+		return 0;
+	tier = ctx->hires_tag_tier[tag_idx];
+	scale = ctx->hires_tag_scale[tag_idx];
+	base = ctx->hires_tag_bmp_base[tag_idx];
+	cnt = ctx->hires_tag_bmp_count[tag_idx];
+	if (scale <= 1 || base < 0 || elem < 0 || elem >= cnt)
+		return 0;
+	plan = &ctx->hires_bmp_plans[base + elem];
+
+	tw = (int16_t)(w * (int16_t)scale);
+	th = (int16_t)(h * (int16_t)scale);
+	if (tw <= 0 || th <= 0)
+		return 0;
+
+	if (plan->asset >= 0)
+	{
+		src_rgba = hud_hires_decode_asset_rgba((long)plan->asset, &pw, &ph, &is_cov, &is_pt);
+		(void)is_pt;
+		if (!src_rgba)
+			return 0;
+		if (pw < (unsigned long)tw || ph < (unsigned long)th ||
+			(pw % (unsigned long)tw) != 0u || (ph % (unsigned long)th) != 0u ||
+			(pw / (unsigned long)tw) != (ph / (unsigned long)th))
+		{
+			free(src_rgba);
+			return 0;
+		}
+	}
+	else if (plan->upscale_kind > 0)
+	{
+		uint32_t raw_sz = 0;
+		uint8_t *raw_ay8 = openforge_unpack_xbox_bitmap_to_ce(
+			ctx->xb + pix_off, pix_sz, w, h, 1, 0, fm, fl, mips, &raw_sz);
+		uint32_t n = (uint32_t)w * (uint32_t)h;
+		uint8_t *bgra;
+		uint32_t p;
+
+		if (!raw_ay8 || raw_sz < n)
+		{
+			if (raw_ay8) free(raw_ay8);
+			return 0;
+		}
+		bgra = (uint8_t *)malloc((size_t)n * 4u);
+		if (!bgra)
+		{
+			free(raw_ay8);
+			return 0;
+		}
+		for (p = 0; p < n; p++)
+		{
+			uint8_t v = raw_ay8[p];
+			bgra[p * 4u + 0u] = v;
+			bgra[p * 4u + 1u] = v;
+			bgra[p * 4u + 2u] = v;
+			bgra[p * 4u + 3u] = v;
+		}
+		free(raw_ay8);
+		src_rgba = hud_hires_upscale_xbox_bgra_4x(bgra, (unsigned long)w, (unsigned long)h, (long)plan->upscale_kind);
+		free(bgra);
+		if (!src_rgba)
+			return 0;
+		pw = (unsigned long)tw;
+		ph = (unsigned long)th;
+	}
+	else
+	{
+		return 0;
+	}
+
+	if (is_cov)
+	{
+		/* HUD meter atlas: output in CE a8y8 [shape=Y, fill=A] at mipmap_count=0 (matches ALPHAKILL shader cleanly). */
+		int32_t k = (int32_t)(pw / (unsigned long)tw);
+		uint32_t kk = (uint32_t)(k * k);
+		uint32_t cov_thresh = kk * 128u;
+		int32_t y, x;
+
+		out_fm = 3;
+		out_mips = 0;
+		out_sz = (uint32_t)tw * (uint32_t)th * 2u;
+		out_pix = (uint8_t *)malloc(out_sz);
+		if (!out_pix)
+		{
+			free(src_rgba);
+			return 0;
+		}
+
+		for (y = 0; y < th; y++)
+		{
+			for (x = 0; x < tw; x++)
+			{
+				uint32_t g_sum = 0, a_sum = 0, b_sum = 0, a_cnt = 0;
+				uint8_t best_r = 0;
+				uint32_t best_score = 0;
+				int32_t sy, sx;
+				uint8_t *dst = out_pix + ((size_t)y * (size_t)tw + (size_t)x) * 2u;
+
+				for (sy = 0; sy < k; sy++)
+				{
+					uint8_t const *row = src_rgba + ((size_t)(y * k + sy) * (size_t)pw + (size_t)(x * k)) * 4u;
+					for (sx = 0; sx < k; sx++)
+					{
+						uint8_t pr = row[sx * 4 + 0];
+						uint8_t pg = row[sx * 4 + 1];
+						uint8_t pb = row[sx * 4 + 2];
+						uint8_t pa = row[sx * 4 + 3];
+						g_sum += pg;
+						if (pa > 0)
+						{
+							a_sum += pa;
+							b_sum += pb;
+							a_cnt++;
+							if (pr > 0)
+							{
+								uint32_t sc = ((uint32_t)pa << 8) | (uint32_t)pg;
+								if (sc >= best_score)
+								{
+									best_score = sc;
+									best_r = pr;
+								}
+							}
+						}
+					}
+				}
+
+				if (g_sum < cov_thresh || a_cnt == 0)
+				{
+					dst[0] = 0u;
+					dst[1] = 0u;
+				}
+				else
+				{
+					uint32_t a_avg = (a_sum + a_cnt / 2u) / a_cnt;
+					uint32_t fill = (best_r > 0) ? (uint32_t)best_r : ((b_sum + a_cnt / 2u) / a_cnt);
+					if (a_avg == 0u) a_avg = 1u;
+					if (a_avg > 255u) a_avg = 255u;
+					if (fill > 255u) fill = 255u;
+					dst[0] = (uint8_t)a_avg; /* CE shape (Y -> shader R/G/B) */
+					dst[1] = (uint8_t)fill;  /* CE fill threshold (A -> shader A) */
+				}
+			}
+		}
+		free(src_rgba);
+	}
+	else
+	{
+		int32_t k = (int32_t)(pw / (unsigned long)tw);
+		int bpp;
+		uint8_t *lvl_rgba;
+		uint32_t cursor = 0;
+		int32_t lw = tw, lh = th;
+		int16_t lvl;
+
+		out_fm = (int16_t)of_hires_nonmeter_target_format(ctx->xb_name[tag_idx], fm);
+		bpp = (out_fm == 0 || out_fm == 1 || out_fm == 2) ? 1 : (out_fm == 3 ? 2 : 4);
+		out_mips = (int16_t)of_floor_log2(tw > th ? tw : th);
+
+		lvl_rgba = (uint8_t *)malloc((size_t)tw * (size_t)th * 4u);
+		if (!lvl_rgba)
+		{
+			free(src_rgba);
+			return 0;
+		}
+		of_downsample_rgba_box(src_rgba, (int32_t)pw, (int32_t)ph, lvl_rgba, tw, th, k);
+		free(src_rgba);
+
+		for (lvl = 0; lvl <= out_mips; lvl++)
+		{
+			int32_t mw = (tw >> lvl) > 1 ? (tw >> lvl) : 1;
+			int32_t mh = (th >> lvl) > 1 ? (th >> lvl) : 1;
+			out_sz += (uint32_t)mw * (uint32_t)mh * (uint32_t)bpp;
+		}
+		out_pix = (uint8_t *)malloc(out_sz);
+		if (!out_pix)
+		{
+			free(lvl_rgba);
+			return 0;
+		}
+
+		for (lvl = 0; lvl <= out_mips; lvl++)
+		{
+			of_encode_rgba_to_ce_level(lvl_rgba, lw, lh, out_fm, out_pix + cursor);
+			cursor += (uint32_t)lw * (uint32_t)lh * (uint32_t)bpp;
+			if (lvl < out_mips)
+			{
+				int32_t nlw = (lw > 1) ? (lw >> 1) : 1;
+				int32_t nlh = (lh > 1) ? (lh >> 1) : 1;
+				uint8_t *next_rgba = (uint8_t *)malloc((size_t)nlw * (size_t)nlh * 4u);
+				int32_t y, x;
+				if (!next_rgba)
+				{
+					free(lvl_rgba);
+					free(out_pix);
+					return 0;
+				}
+				for (y = 0; y < nlh; y++)
+				{
+					int32_t sy0 = (lh > 1) ? (y * 2) : 0;
+					int32_t sy1 = (lh > 1) ? (sy0 + 1) : sy0;
+					uint8_t const *r0 = lvl_rgba + (size_t)sy0 * (size_t)lw * 4u;
+					uint8_t const *r1 = lvl_rgba + (size_t)sy1 * (size_t)lw * 4u;
+					for (x = 0; x < nlw; x++)
+					{
+						int32_t sx0 = (lw > 1) ? (x * 2) : 0;
+						int32_t sx1 = (lw > 1) ? (sx0 + 1) : sx0;
+						uint8_t *o = next_rgba + ((size_t)y * (size_t)nlw + (size_t)x) * 4u;
+						int c;
+						for (c = 0; c < 4; c++)
+						{
+							uint32_t sum = (uint32_t)r0[sx0 * 4 + c] + r0[sx1 * 4 + c] +
+								r1[sx0 * 4 + c] + r1[sx1 * 4 + c];
+							o[c] = (uint8_t)((sum + 2u) / 4u);
+						}
+					}
+				}
+				free(lvl_rgba);
+				lvl_rgba = next_rgba;
+				lw = nlw;
+				lh = nlh;
+			}
+		}
+		free(lvl_rgba);
+	}
+
+	rel = of_buf_alloc(&ctx->media_buf, out_sz, 32u);
+	if (rel == 0xFFFFFFFFu)
+	{
+		free(out_pix);
+		return 0;
+	}
+	memcpy(ctx->media_buf.data + rel, out_pix, out_sz);
+	free(out_pix);
+	if (!of_record_media_patch(ctx, d_base + 0x18u, rel))
+		return 0;
+
+	rx = r_s16(ctx->xb + s_base + 0x10u);
+	ry = r_s16(ctx->xb + s_base + 0x12u);
+	w_s16(ctx->tag_buf.data + d_base + 0x04u, tw);
+	w_s16(ctx->tag_buf.data + d_base + 0x06u, th);
+	w_s16(ctx->tag_buf.data + d_base + 0x0Cu, out_fm);
+	w_u16(ctx->tag_buf.data + d_base + 0x0Eu, 0x0081u); /* POT | cached */
+	w_s16(ctx->tag_buf.data + d_base + 0x10u, (int16_t)(rx * (int16_t)scale));
+	w_s16(ctx->tag_buf.data + d_base + 0x12u, (int16_t)(ry * (int16_t)scale));
+	w_s16(ctx->tag_buf.data + d_base + 0x14u, out_mips);
+	w_u32(ctx->tag_buf.data + d_base + 0x18u, 0u);
+	w_u32(ctx->tag_buf.data + d_base + 0x1Cu, out_sz);
+	w_u32(ctx->tag_buf.data + d_base + 0x20u, (uint32_t)ctx->xb_handle[tag_idx]);
+	w_u32(ctx->tag_buf.data + d_base + 0x24u, 0xFFFFFFFFu);
+	w_u32(ctx->tag_buf.data + d_base + 0x28u, 0u);
+	w_u32(ctx->tag_buf.data + d_base + 0x2Cu, 0u);
+	(void)tier;
+	return 1;
+}
+
+static int of_ce_va_to_off(struct of_transcode_ctx const *ctx, uint32_t va, uint32_t need, uint32_t *out_off)
+{
+	uint32_t rel;
+	if (va < OF_CE_TAG_BASE)
+		return 0;
+	rel = va - OF_CE_TAG_BASE;
+	if (rel > ctx->tag_buf.size || need > ctx->tag_buf.size - rel)
+		return 0;
+	*out_off = rel;
+	return 1;
+}
+
+static void of_scale_ce_hud_placement_for_bitm(
+	struct of_transcode_ctx *ctx,
+	uint32_t pl_off,
+	uint32_t bitm_ref_off)
+{
+	uint32_t bh;
+	uint32_t b_idx;
+	float inv;
+	uint16_t sfl;
+
+	if (!ctx->hires_tag_tier || !ctx->hires_tag_scale)
+		return;
+	if (pl_off + 0x24u > ctx->tag_buf.size || bitm_ref_off + 16u > ctx->tag_buf.size)
+		return;
+
+	bh = r_u32(ctx->tag_buf.data + bitm_ref_off + 12u);
+	if (bh == 0xFFFFFFFFu)
+		return;
+	b_idx = bh & 0xFFFFu;
+	if (b_idx >= (uint32_t)ctx->tag_count || ctx->xb_handle[b_idx] != bh || ctx->xb_group[b_idx] != 'bitm')
+		return;
+	if (ctx->hires_tag_tier[b_idx] != 1 || ctx->hires_tag_scale[b_idx] <= 1)
+		return;
+
+	inv = 1.0f / (float)ctx->hires_tag_scale[b_idx];
+	w_f32(ctx->tag_buf.data + pl_off + 0x04u, r_f32(ctx->tag_buf.data + pl_off + 0x04u) * inv);
+	w_f32(ctx->tag_buf.data + pl_off + 0x08u, r_f32(ctx->tag_buf.data + pl_off + 0x08u) * inv);
+	sfl = r_u16(ctx->tag_buf.data + pl_off + 0x0Cu);
+	w_u16(ctx->tag_buf.data + pl_off + 0x0Cu, (uint16_t)(sfl & ~(1u << 2)));
+}
+
+static void of_patch_hires_hud_tags(struct of_transcode_ctx *ctx)
+{
+	int32_t i;
+
+	if (!ctx->hires_tag_tier)
+		return;
+
+	for (i = 0; i < ctx->tag_count; i++)
+	{
+		uint32_t grp = ctx->xb_group[i];
+		uint32_t tag_va = r_u32(ctx->tag_buf.data + 0x28u + (uint32_t)i * 32u + 0x14u);
+		uint32_t tag_off;
+
+		if (!tag_va)
+			continue;
+
+		if (grp == 'bitm' && ctx->hires_tag_tier[i] == 2)
+		{
+			if (of_ce_va_to_off(ctx, tag_va, (uint32_t)sizeof(struct bitmap_group), &tag_off))
+			{
+				uint16_t gfl = r_u16(ctx->tag_buf.data + tag_off + 0x06u);
+				w_u16(ctx->tag_buf.data + tag_off + 0x06u, (uint16_t)(gfl | 0x0010u)); /* _bitmap_group_half_hud_scale_bit */
+			}
+		}
+		else if (grp == 'unhi')
+		{
+			static uint32_t const fixed_pls[7] = { 0x24u, 0x8Cu, 0xF4u, 0x17Cu, 0x1E4u, 0x26Cu, 0x2D4u };
+			size_t k;
+			int32_t cnt, j;
+			uint32_t va, blk_off;
+
+			if (!of_ce_va_to_off(ctx, tag_va, 0x56Cu, &tag_off))
+				continue;
+			for (k = 0; k < 7; k++)
+				of_scale_ce_hud_placement_for_bitm(ctx, tag_off + fixed_pls[k], tag_off + fixed_pls[k] + 0x24u);
+
+			cnt = r_s32(ctx->tag_buf.data + tag_off + 0x3A4u);
+			va  = r_u32(ctx->tag_buf.data + tag_off + 0x3A8u);
+			if (cnt > 0 && of_ce_va_to_off(ctx, va, (uint32_t)cnt * 0x84u, &blk_off))
+			{
+				for (j = 0; j < cnt; j++)
+				{
+					uint32_t eo = blk_off + (uint32_t)j * 0x84u;
+					of_scale_ce_hud_placement_for_bitm(ctx, eo + 0x00u, eo + 0x24u);
+				}
+			}
+
+			cnt = r_s32(ctx->tag_buf.data + tag_off + 0x3CCu);
+			va  = r_u32(ctx->tag_buf.data + tag_off + 0x3D0u);
+			if (cnt > 0 && of_ce_va_to_off(ctx, va, (uint32_t)cnt * 0x144u, &blk_off))
+			{
+				for (j = 0; j < cnt; j++)
+				{
+					uint32_t eo = blk_off + (uint32_t)j * 0x144u;
+					of_scale_ce_hud_placement_for_bitm(ctx, eo + 0x14u, eo + 0x38u);
+					of_scale_ce_hud_placement_for_bitm(ctx, eo + 0x7Cu, eo + 0xA0u);
+				}
+			}
+		}
+		else if (grp == 'wphi')
+		{
+			static uint32_t const elem_blks[2] = { 0x60u, 0x6Cu };
+			static uint32_t const item_blks[2][2] = { { 0x84u, 0x6Cu }, { 0x90u, 0x88u } };
+			size_t b;
+			int32_t cnt, j, ic, mi;
+			uint32_t va, blk_off, iva, ioff;
+
+			if (!of_ce_va_to_off(ctx, tag_va, 0x17Cu, &tag_off))
+				continue;
+			for (b = 0; b < 2; b++)
+			{
+				cnt = r_s32(ctx->tag_buf.data + tag_off + elem_blks[b] + 0u);
+				va  = r_u32(ctx->tag_buf.data + tag_off + elem_blks[b] + 4u);
+				if (cnt > 0 && of_ce_va_to_off(ctx, va, (uint32_t)cnt * 0xB4u, &blk_off))
+				{
+					for (j = 0; j < cnt; j++)
+					{
+						uint32_t eo = blk_off + (uint32_t)j * 0xB4u;
+						of_scale_ce_hud_placement_for_bitm(ctx, eo + 0x24u, eo + 0x48u);
+					}
+				}
+			}
+			for (b = 0; b < 2; b++)
+			{
+				cnt = r_s32(ctx->tag_buf.data + tag_off + item_blks[b][0] + 0u);
+				va  = r_u32(ctx->tag_buf.data + tag_off + item_blks[b][0] + 4u);
+				if (cnt > 0 && of_ce_va_to_off(ctx, va, (uint32_t)cnt * 0x68u, &blk_off))
+				{
+					for (j = 0; j < cnt; j++)
+					{
+						uint32_t eo = blk_off + (uint32_t)j * 0x68u;
+						ic  = r_s32(ctx->tag_buf.data + eo + 0x34u);
+						iva = r_u32(ctx->tag_buf.data + eo + 0x38u);
+						if (ic > 0 && of_ce_va_to_off(ctx, iva, (uint32_t)ic * item_blks[b][1], &ioff))
+						{
+							for (mi = 0; mi < ic; mi++)
+								of_scale_ce_hud_placement_for_bitm(ctx, ioff + (uint32_t)mi * item_blks[b][1], eo + 0x24u);
+						}
+					}
+				}
+			}
+		}
+		else if (grp == 'grhi')
+		{
+			int32_t ic, mi;
+			uint32_t iva, ioff;
+
+			if (!of_ce_va_to_off(ctx, tag_va, 0x1F8u, &tag_off))
+				continue;
+			of_scale_ce_hud_placement_for_bitm(ctx, tag_off + 0x24u, tag_off + 0x48u);
+			of_scale_ce_hud_placement_for_bitm(ctx, tag_off + 0x8Cu, tag_off + 0xB0u);
+			ic  = r_s32(ctx->tag_buf.data + tag_off + 0x15Cu);
+			iva = r_u32(ctx->tag_buf.data + tag_off + 0x160u);
+			if (ic > 0 && of_ce_va_to_off(ctx, iva, (uint32_t)ic * 0x88u, &ioff))
+			{
+				for (mi = 0; mi < ic; mi++)
+					of_scale_ce_hud_placement_for_bitm(ctx, ioff + (uint32_t)mi * 0x88u, tag_off + 0x14Cu);
+			}
+		}
+	}
+}
+
 /* ---------- Xbox sbsp -> CE sbsp transcoder */
 
 static void of_bsp_relocate_schema(
@@ -1608,53 +2439,62 @@ static int of_repack_schema(
 			int16_t mips = r_s16(ctx->xb + s_base + 0x14u);
 			uint32_t pix_off = r_u32(ctx->xb + s_base + 0x18u);
 			uint32_t pix_sz = r_u32(ctx->xb + s_base + 0x1Cu);
-			uint32_t ce_pix_sz = 0;
-			uint8_t *ce_pix = NULL;
+			int32_t b_tag_idx = (int32_t)(tag_handle & 0xFFFFu);
 
-			if (pix_sz > 0 && pix_off >= OF_HEADER_SIZE && (uint64_t)pix_off + pix_sz <= ctx->xb_size)
+			if (of_build_hires_hud_bitmap(ctx, b_tag_idx, elem, s_base, d_base, w, h, fm, fl, mips, pix_off, pix_sz))
 			{
-				ce_pix = openforge_unpack_xbox_bitmap_to_ce(
-					ctx->xb + pix_off, pix_sz, w, h, d, tp, fm, fl, mips, &ce_pix_sz);
-			}
-			if (ce_pix && ce_pix_sz > 0)
-			{
-				uint8_t chan_mode = of_get_bitmap_channel_mode(ctx, (int32_t)(tag_handle & 0xFFFFu), elem);
-				uint32_t rel;
-				if (chan_mode != _of_chan_none)
-				{
-					int16_t orig_fm = fm;
-					of_convert_xbox_bitmap_channels_for_ce(chan_mode, &ce_pix, &ce_pix_sz, &fm);
-					if (fm != orig_fm)
-						w_s16(ctx->tag_buf.data + d_base + 0x0Cu, fm);
-				}
-				rel = of_buf_alloc(&ctx->media_buf, ce_pix_sz, 32u);
-				if (rel == 0xFFFFFFFFu)
-				{
-					free(ce_pix);
-					return 0;
-				}
-				memcpy(ctx->media_buf.data + rel, ce_pix, ce_pix_sz);
-				free(ce_pix);
-				if (!of_record_media_patch(ctx, d_base + 0x18u, rel))
-					return 0;
-				w_u32(ctx->tag_buf.data + d_base + 0x18u, 0u);
-				w_u32(ctx->tag_buf.data + d_base + 0x1Cu, ce_pix_sz);
+				continue;
 			}
 			else
 			{
-				if (ce_pix)
+				uint32_t ce_pix_sz = 0;
+				uint8_t *ce_pix = NULL;
+
+				if (pix_sz > 0 && pix_off >= OF_HEADER_SIZE && (uint64_t)pix_off + pix_sz <= ctx->xb_size)
+				{
+					ce_pix = openforge_unpack_xbox_bitmap_to_ce(
+						ctx->xb + pix_off, pix_sz, w, h, d, tp, fm, fl, mips, &ce_pix_sz);
+				}
+				if (ce_pix && ce_pix_sz > 0)
+				{
+					uint8_t chan_mode = of_get_bitmap_channel_mode(ctx, b_tag_idx, elem);
+					uint32_t rel;
+					if (chan_mode != _of_chan_none)
+					{
+						int16_t orig_fm = fm;
+						of_convert_xbox_bitmap_channels_for_ce(chan_mode, &ce_pix, &ce_pix_sz, &fm);
+						if (fm != orig_fm)
+							w_s16(ctx->tag_buf.data + d_base + 0x0Cu, fm);
+					}
+					rel = of_buf_alloc(&ctx->media_buf, ce_pix_sz, 32u);
+					if (rel == 0xFFFFFFFFu)
+					{
+						free(ce_pix);
+						return 0;
+					}
+					memcpy(ctx->media_buf.data + rel, ce_pix, ce_pix_sz);
 					free(ce_pix);
-				w_u32(ctx->tag_buf.data + d_base + 0x18u, 0u);
-				w_u32(ctx->tag_buf.data + d_base + 0x1Cu, 0u);
+					if (!of_record_media_patch(ctx, d_base + 0x18u, rel))
+						return 0;
+					w_u32(ctx->tag_buf.data + d_base + 0x18u, 0u);
+					w_u32(ctx->tag_buf.data + d_base + 0x1Cu, ce_pix_sz);
+				}
+				else
+				{
+					if (ce_pix)
+						free(ce_pix);
+					w_u32(ctx->tag_buf.data + d_base + 0x18u, 0u);
+					w_u32(ctx->tag_buf.data + d_base + 0x1Cu, 0u);
+				}
+				fl &= (uint16_t)~(0x0008u | 0x0100u);
+				if (tp == 0 && fm < 14 && (!of_power_of_two((uint16_t)w) || !of_power_of_two((uint16_t)h)))
+					fl = (uint16_t)((fl | 0x0010u) & ~0x0001u);
+				w_u16(ctx->tag_buf.data + d_base + 0x0Eu, fl);
+				w_u32(ctx->tag_buf.data + d_base + 0x20u, tag_handle);
+				w_u32(ctx->tag_buf.data + d_base + 0x24u, 0xFFFFFFFFu);
+				w_u32(ctx->tag_buf.data + d_base + 0x28u, 0u);
+				w_u32(ctx->tag_buf.data + d_base + 0x2Cu, 0u);
 			}
-			fl &= (uint16_t)~(0x0008u | 0x0100u);
-			if (tp == 0 && fm < 14 && (!of_power_of_two((uint16_t)w) || !of_power_of_two((uint16_t)h)))
-				fl = (uint16_t)((fl | 0x0010u) & ~0x0001u);
-			w_u16(ctx->tag_buf.data + d_base + 0x0Eu, fl);
-			w_u32(ctx->tag_buf.data + d_base + 0x20u, tag_handle);
-			w_u32(ctx->tag_buf.data + d_base + 0x24u, 0xFFFFFFFFu);
-			w_u32(ctx->tag_buf.data + d_base + 0x28u, 0u);
-			w_u32(ctx->tag_buf.data + d_base + 0x2Cu, 0u);
 		}
 		else if (root_group == 'snd!' && def == ctx->snd_perm_def)
 		{
@@ -1916,7 +2756,8 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 	ctx.ce_name_va = (uint32_t *)calloc((size_t)tag_count, sizeof(uint32_t));
 	ctx.xb_group = (uint32_t *)calloc((size_t)tag_count, sizeof(uint32_t));
 	ctx.xb_handle = (uint32_t *)calloc((size_t)tag_count, sizeof(uint32_t));
-	if (!ctx.ce_name_va || !ctx.xb_group || !ctx.xb_handle)
+	ctx.xb_name = (char const **)calloc((size_t)tag_count, sizeof(char const *));
+	if (!ctx.ce_name_va || !ctx.xb_group || !ctx.xb_handle || !ctx.xb_name)
 	{
 		snprintf(err_buf, err_buf_sz, "out of memory for tag metadata tables");
 		goto cleanup;
@@ -1985,6 +2826,7 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 				nm = (char const *)(ctx.xb + name_off);
 		}
 		slen = (uint32_t)strlen(nm) + 1u;
+		ctx.xb_name[i] = nm;
 		dst_nm_off = of_buf_alloc(&ctx.tag_buf, slen, 1u);
 		if (dst_nm_off == 0xFFFFFFFFu)
 			goto cleanup;
@@ -2036,8 +2878,9 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 			ctx.lowest_bsp_va = ctx.bsps[i].ce_va;
 	}
 
-	/* Scan HUD meter & multipurpose bitmap usages before repacking */
+	/* Scan HUD meter & multipurpose bitmap usages and high-res HUD upgrades before repacking */
 	of_scan_xbox_reordered_bitmaps(&ctx);
+	of_scan_xbox_hires_hud_bitmaps(&ctx);
 
 	/* Repack every non-BSP tag into CE tag heap */
 	for (i = 0; i < tag_count; i++)
@@ -2114,6 +2957,9 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 			scnr_ce_foff = dst_tag_off;
 		}
 	}
+
+	/* Rescale Tier-1 HUD placements and mark Tier-2 HUD digits with half_hud_scale */
+	of_patch_hires_hud_tags(&ctx);
 
 	/* Ensure tag heap fits cleanly below lowest BSP address inside CE 23 MB cache */
 	if (ctx.tag_buf.size > ctx.lowest_bsp_va - OF_CE_TAG_BASE)
@@ -2214,10 +3060,16 @@ cleanup:
 		if (ctx.bsps[i].data)
 			free(ctx.bsps[i].data);
 	if (ctx.reordered_bitmaps) free(ctx.reordered_bitmaps);
+	if (ctx.hires_bmp_plans) free(ctx.hires_bmp_plans);
+	if (ctx.hires_tag_tier) free(ctx.hires_tag_tier);
+	if (ctx.hires_tag_scale) free(ctx.hires_tag_scale);
+	if (ctx.hires_tag_bmp_base) free(ctx.hires_tag_bmp_base);
+	if (ctx.hires_tag_bmp_count) free(ctx.hires_tag_bmp_count);
 	if (ctx.media_patches) free(ctx.media_patches);
 	if (ctx.ce_name_va) free(ctx.ce_name_va);
 	if (ctx.xb_group) free(ctx.xb_group);
 	if (ctx.xb_handle) free(ctx.xb_handle);
+	if (ctx.xb_name) free((void *)ctx.xb_name);
 	of_buf_free(&ctx.tag_buf);
 	of_buf_free(&ctx.media_buf);
 	of_buf_free(&ctx.model_verts);

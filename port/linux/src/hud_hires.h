@@ -108,4 +108,13 @@ long hud_hires_upscale_at(unsigned long address, long width, long height);
 unsigned int hud_hires_upscale_texture(const unsigned char *bgra, unsigned long width,
 	unsigned long height, long kind, unsigned long *levels);
 
+/* Pure-CPU (OpenGL-free) asset lookup, PNG decode, and Catmull-Rom 4x upscale
+ * helpers used when baking self-contained maps. */
+long hud_hires_find_xbox_asset(const char *tag, int bitmap, unsigned int xbox_width,
+	unsigned int xbox_height, unsigned int xbox_crc);
+unsigned char *hud_hires_decode_asset_rgba(long asset, unsigned long *out_width,
+	unsigned long *out_height, int *out_coverage, int *out_point_threshold);
+unsigned char *hud_hires_upscale_xbox_bgra_4x(const unsigned char *bgra,
+	unsigned long width, unsigned long height, long kind);
+
 #endif
