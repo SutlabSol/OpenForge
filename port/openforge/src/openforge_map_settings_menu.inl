@@ -85,6 +85,8 @@ enum
 	_map_settings_row_monitor_speed,
 	/* (a campaign level's alone, of more than one section) */
 	_map_settings_row_section,
+	/* World & Environment Studio shortcut */
+	_map_settings_row_env_studio,
 	/* (DELETE ALL's page) */
 	_map_settings_row_delete_menu,
 	/* (the undo history's, forge_3d_history_step: anyone's) */
@@ -592,6 +594,15 @@ static void map_settings_row_act(int row, int dir, int enter)
 			map_settings_page_open(row == _map_settings_row_fog_menu ? _map_settings_page_fog : _map_settings_page_bipeds);
 		return;
 	}
+	if (row == _map_settings_row_env_studio)
+	{
+		if (enter)
+		{
+			extern void openforge_env_menu_open(void);
+			openforge_env_menu_open();
+		}
+		return;
+	}
 	if (enter && row >= _map_settings_row_team_red && row <= _map_settings_row_team_ffa)
 	{
 		s_map_settings_menu.team_slot = row - _map_settings_row_team_red;
@@ -1072,6 +1083,10 @@ static void map_settings_row_text(int row, char *label, size_t label_size, char 
 	case _map_settings_row_delete_menu:
 		snprintf(label, label_size, "DELETE ALL");
 		snprintf(value, value_size, "%d OBJECTS", map_settings_delete_count(_map_delete_everything));
+		break;
+	case _map_settings_row_env_studio:
+		snprintf(label, label_size, "WORLD & ENV STUDIO");
+		snprintf(value, value_size, "[F7]");
 		break;
 	case _map_settings_row_undo:
 	case _map_settings_row_redo:

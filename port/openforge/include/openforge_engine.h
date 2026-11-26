@@ -153,7 +153,10 @@ enum forge_ui_modal
 	_forge_modal_save_copy_as,
 	/* the map's general settings (the palette's button held:
 	forge_map_settings_menu.inl) */
-	_forge_modal_map_settings
+	_forge_modal_map_settings,
+	_forge_modal_env_studio,
+	_forge_modal_mission_studio,
+	_forge_modal_ui_builder
 };
 
 enum forge_palette_category

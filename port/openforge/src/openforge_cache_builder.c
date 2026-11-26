@@ -18,6 +18,7 @@ scenario exporter (.map, 140x114 .bmp, .txt).
 #include "openforge_ai_routes.h"
 #include "openforge_slim_map.h"
 #include "openforge_sections.h"
+#include "openforge_env_studio.h"
 #include "cache_file_formats.h"
 #include "tag_schema.h"
 #include "math/real_math.h"
@@ -1153,6 +1154,14 @@ static void cb_alloc_deferred_media(uint8_t const *bytes, uint32_t size, uint32_
 	s_cb_media_patches[s_cb_media_patch_count].field_foff = field_foff;
 	s_cb_media_patches[s_cb_media_patch_count].media_rel_off = rel_off;
 	s_cb_media_patch_count++;
+}
+
+int openforge_cb_queue_raw_media(uint32_t field_foff, uint8_t const *bytes, uint32_t byte_count, uint32_t alignment)
+{
+	if (!bytes || byte_count == 0 || s_cb_media_patch_count >= 4096)
+		return 0;
+	cb_alloc_deferred_media(bytes, byte_count, alignment ? alignment : 32u, field_foff);
+	return 1;
 }
 
 static float cb_clamp_unit_float(float v)
@@ -5074,6 +5083,154 @@ static int32_t out_map_bake_xbox_tag_closure(
 	return root_baked_idx;
 }
 
+void openforge_cb_ensure_tag_names_relocated(struct forge_byte_buf *out, uint32_t tag_data_offset)
+{
+	int32_t tag_count, i;
+	static int32_t s_relocated_tag_cnt = -1;
+	static uint8_t const *s_relocated_ptr = NULL;
+
+	if (!out || !out->data)
+		return;
+	tag_count = read_s32(out->data + tag_data_offset + 0x0Cu);
+	if (s_relocated_ptr == out->data && s_relocated_tag_cnt >= tag_count)
+		return;
+	for (i = 0; i < tag_count; i++)
+	{
+		uint32_t io = tag_data_offset + 0x28u + (uint32_t)i * 32u;
+		uint32_t naddr;
+		if (io + 32u > out->size)
+			break;
+		naddr = read_u32(out->data + io + 0x10u);
+		if (naddr >= CE_TAG_BASE_ADDR && tag_data_offset + (naddr - CE_TAG_BASE_ADDR) < out->size)
+		{
+			char const *nm = (char const *)(out->data + tag_data_offset + (naddr - CE_TAG_BASE_ADDR));
+			size_t nlen = strlen(nm);
+			/* Only relocate if name sits inside tag_instance table area or right next to scnr */
+			if (naddr < CE_TAG_BASE_ADDR + 0x28u + (uint32_t)tag_count * 32u + 4096u)
+			{
+				uint32_t new_nfoff = buf_alloc(out, (uint32_t)nlen + 1u, 1);
+				if (new_nfoff && out->data)
+				{
+					memcpy(out->data + new_nfoff, out->data + tag_data_offset + (naddr - CE_TAG_BASE_ADDR), nlen + 1u);
+					write_u32(out->data + io + 0x10u, CE_TAG_BASE_ADDR + (new_nfoff - tag_data_offset));
+				}
+			}
+		}
+	}
+	s_relocated_ptr = out->data;
+	s_relocated_tag_cnt = tag_count;
+}
+
+int32_t openforge_cb_out_find_tag(
+	struct forge_byte_buf const *out,
+	uint32_t tag_data_offset,
+	uint32_t group_tag,
+	char const *tag_path)
+{
+	return out_map_find_tag(out, tag_data_offset, group_tag, tag_path);
+}
+
+int32_t openforge_cb_alloc_custom_tag(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_off,
+	uint32_t g0,
+	uint32_t g1,
+	uint32_t g2,
+	char const *tag_name,
+	uint32_t def_foff,
+	uint32_t *out_handle,
+	uint32_t *out_name_addr)
+{
+	openforge_cb_ensure_tag_names_relocated(out, tag_data_offset);
+	return out_map_alloc_tag_instance(out, tag_data_offset, scnr_off, g0, g1, g2, tag_name, def_foff, 0u, out_handle, out_name_addr);
+}
+
+uint32_t openforge_cb_buf_alloc(struct forge_byte_buf *buf, uint32_t size, uint32_t align)
+{
+	return buf_alloc(buf, size, align);
+}
+
+int16_t openforge_cb_ensure_palette(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_foff,
+	uint32_t pal_off,
+	int32_t tag_idx)
+{
+	return inplace_ensure_scenario_palette_entry(out, NULL, tag_data_offset, scnr_foff, pal_off, 48u, tag_idx);
+}
+
+uint32_t openforge_cb_append_element(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_foff,
+	uint32_t blk_off,
+	uint32_t elem_sz)
+{
+	return inplace_append_scenario_element(out, tag_data_offset, scnr_foff, blk_off, elem_sz);
+}
+
+void openforge_cb_replace_block_array(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_foff,
+	uint32_t blk_off,
+	uint32_t count,
+	uint32_t elem_sz,
+	uint32_t *out_arr_foff)
+{
+	if (out_arr_foff) *out_arr_foff = 0;
+	if (!out || !out->data || scnr_foff + blk_off + 12u > out->size)
+		return;
+	if (count == 0 || elem_sz == 0)
+	{
+		write_s32(out->data + scnr_foff + blk_off + 0u, 0);
+		write_u32(out->data + scnr_foff + blk_off + 4u, 0u);
+		write_u32(out->data + scnr_foff + blk_off + 8u, 0u);
+		return;
+	}
+	{
+		uint32_t arr_foff = buf_alloc(out, count * elem_sz, 4u);
+		if (!arr_foff || !out->data)
+			return;
+		memset(out->data + arr_foff, 0, count * elem_sz);
+		write_s32(out->data + scnr_foff + blk_off + 0u, (int32_t)count);
+		write_u32(out->data + scnr_foff + blk_off + 4u, CE_TAG_BASE_ADDR + (arr_foff - tag_data_offset));
+		write_u32(out->data + scnr_foff + blk_off + 8u, 0u);
+		if (out_arr_foff) *out_arr_foff = arr_foff;
+	}
+}
+
+int32_t openforge_cb_import_donor_tag(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_off,
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *donor_map_path_or_null)
+{
+	struct forge_pending_bake_obj pobj;
+	int32_t existing;
+	if (!out || !out->data || !tag_path || !tag_path[0])
+		return -1;
+	existing = out_map_find_tag(out, tag_data_offset, group_tag, tag_path);
+	if (existing >= 0)
+		return existing;
+	openforge_cb_ensure_tag_names_relocated(out, tag_data_offset);
+	memset(&pobj, 0, sizeof(pobj));
+	pobj.group_tag = group_tag;
+	snprintf(pobj.tag_path, sizeof(pobj.tag_path), "%s", tag_path);
+	pobj.vault_profile_idx = -1;
+	pobj.vault_tag_idx = -1;
+	pobj.baked_tag_idx = -1;
+	if (donor_map_path_or_null && donor_map_path_or_null[0])
+		snprintf(pobj.xbox_map_path, sizeof(pobj.xbox_map_path), "%s", donor_map_path_or_null);
+	else if (!cb_find_xbox_donor_map_for_tag(group_tag, tag_path, pobj.xbox_map_path, sizeof(pobj.xbox_map_path)))
+		return -1;
+	return out_map_bake_xbox_tag_closure(out, tag_data_offset, scnr_off, 0u, 0u, &pobj);
+}
+
 int32_t openforge_cb_clone_tag(
 	uint8_t **io_buf,
 	uint32_t *io_size,
@@ -7183,6 +7340,10 @@ int openforge_ce_bake_from_buffer(
 			}
 		}
 	}
+
+	/* Phase 3: Bake World & Environment Studio edits (sky, fog, lighting, lightmaps, sound, weather) */
+	openforge_env_bake_into_ce(&out, tag_data_offset, scnr_off, base_map_path);
+	scnr_foff = tag_data_offset + scnr_off;
 
 	/* Build internal [OpenForge Map] + [ForgeState] text, menu description text, and 140x114 BMP preview in memory,
 	 * and embed them inside custom_maps/<output_map_name>.map (recording their offsets at 0x1E4..0x1F8 in the header)

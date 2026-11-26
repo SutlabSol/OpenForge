@@ -58,6 +58,7 @@
 #include "openforge_map_settings.h"
 #include "openforge_volumes.h"
 #include "openforge_sections.h"
+#include "openforge_env_studio.h"
 #include "openforge_ai_routes.h"
 
 #undef fopen
@@ -8746,6 +8747,34 @@ static void draw_volume_line(float const *from, float const *to, int color, int 
 		color == VOLUME_LINE_COLOR_PURSUIT ? 0.75f : highlighted ? 2.5f : 1.25f);
 }
 
+void openforge_draw_world_line(float const from[3], float const to[3], int color_id, float thickness)
+{
+	union real_point3d p0, p1;
+	p0.x = from[0]; p0.y = from[1]; p0.z = from[2];
+	p1.x = to[0]; p1.y = to[1]; p1.z = to[2];
+	draw_translucent_beam_3d(&p0, &p1, s_volume_line_colors[color_id >= 0 && color_id < 8 ? color_id : 0], thickness > 0.1f ? thickness : 1.25f);
+}
+
+void openforge_draw_world_diamond(float const center[3], float radius, int color_id)
+{
+	float r = radius > 0.05f ? radius : 0.3f;
+	float top[3] = { center[0], center[1], center[2] + r };
+	float bot[3] = { center[0], center[1], center[2] - r };
+	float e[4][3] = {
+		{ center[0] + r, center[1], center[2] },
+		{ center[0], center[1] + r, center[2] },
+		{ center[0] - r, center[1], center[2] },
+		{ center[0], center[1] - r, center[2] }
+	};
+	int k;
+	for (k = 0; k < 4; k++)
+	{
+		openforge_draw_world_line(top, e[k], color_id, 1.5f);
+		openforge_draw_world_line(bot, e[k], color_id, 1.5f);
+		openforge_draw_world_line(e[k], e[(k + 1) & 3], color_id, 1.5f);
+	}
+}
+
 /* a volume's face, faintly tinted in its edges' color */
 static void draw_volume_face(float const *corner, float const *side_a, float const *side_b, int color, int highlighted)
 {
@@ -8928,6 +8957,7 @@ static void render_world_objective_and_spawn_markers(void)
 	forge_volumes_render(draw_volume_line, draw_volume_face);
 	forge_ai_routes_render(draw_ai_route_line);
 	forge_ai_goal_links_render(draw_ai_goal_link);
+	openforge_env_render_3d();
 
 	/* An AI spawn's other units, where they will start: models, not objects, so
 	nothing can pick them up and they cost none of the level's objects */

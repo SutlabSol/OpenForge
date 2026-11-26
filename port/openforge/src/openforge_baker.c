@@ -21,6 +21,7 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_cache_builder.h"
 #include "openforge_xbox_to_ce.h"
 #include "openforge_baker.h"
+#include "openforge_env_studio.h"
 #include "openforge_engine.h"
 
 #include <ctype.h>
@@ -243,6 +244,7 @@ static void of_write_ofproj(
 			v->scale, v->health_mult, v->shield_mult, v->speed_mult, v->damage_mult,
 			(int)v->respawn_seconds, (unsigned)v->color_perm, (unsigned)v->physics_mode);
 	}
+	openforge_env_write_ofproj(f);
 	fclose(f);
 }
 
@@ -600,6 +602,7 @@ int openforge_baker_cli_maybe_run(void)
 	int v_idx = -1;
 
 	/* Parse Windows command line safely with CommandLineToArgvA fallback */
+	int mode = 0; /* 1=bake-test, 2=env-test */
 	{
 		char const *cmd = openforge_host_command_line();
 		char *copy = _strdup(cmd ? cmd : "");
@@ -628,12 +631,20 @@ int openforge_baker_cli_maybe_run(void)
 		{
 			if (strcmp(argv[i], "--openforge-bake-test") == 0)
 			{
+				mode = 1;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
+			if (strcmp(argv[i], "--openforge-env-test") == 0)
+			{
+				mode = 2;
 				src_path = argv[i + 1];
 				dst_path = argv[i + 2];
 				break;
 			}
 		}
-		if (!src_path || !dst_path)
+		if (!mode || !src_path || !dst_path)
 		{
 			free(copy);
 			return 0;
@@ -658,8 +669,24 @@ int openforge_baker_cli_maybe_run(void)
 		exit(2);
 	}
 
-	/* Populate deterministic edit state: 1 stock object + 1 cloned Heavy Warthog variant */
+	/* Populate deterministic edit state */
 	openforge_variants_clear();
+	openforge_env_level_reset();
+	if (mode == 2)
+	{
+		struct openforge_env_state *es = openforge_env_get_mut();
+		openforge_env_apply_twilight_preset();
+		es->rebake.active = 1;
+		es->rebake.blend = 0.65f;
+		es->lights[0].active = 1;
+		es->lights[0].type = OPENFORGE_LIGHT_POINT;
+		es->lights[0].pos[0] = 40.0f; es->lights[0].pos[1] = -95.0f; es->lights[0].pos[2] = 6.0f;
+		es->lights[0].color[0] = 1.0f; es->lights[0].color[1] = 0.45f; es->lights[0].color[2] = 0.25f;
+		es->lights[0].intensity = 1.5f;
+		es->lights[0].radius = 28.0f;
+		es->lights[0].cast_shadows = 1;
+	}
+	else
 	{
 		char const *src_vehi = "vehicles\\warthog\\warthog";
 		char const *src_scen = "scenery\\rocks\\boulder\\boulder";
@@ -743,7 +770,7 @@ int openforge_baker_cli_maybe_run(void)
 					found_variant_tag = 1;
 			}
 		}
-		printf("OPENFORGE BAKE TEST PASS:\n");
+		printf("OPENFORGE %s PASS:\n", mode == 2 ? "ENV TEST" : "BAKE TEST");
 		printf("  src=%s\n", src_path);
 		printf("  dst=%s\n", dst_path);
 		printf("  version=%ld file_length=%lu tag_off=0x%lX tag_size=%lu (%.2f MB) tag_count=%ld\n",
@@ -751,9 +778,10 @@ int openforge_baker_cli_maybe_run(void)
 			(double)tsz / (1024.0 * 1024.0), (long)tcnt);
 		printf("  checksum=0x%08lX flg1_sig=0x%08lX (expected 0) variant_tag=%d\n",
 			(unsigned long)chk, (unsigned long)flg1, found_variant_tag);
-		if (flg1 == 0x464C4731u || ver != 609 || tsz > OPENFORGE_CE_TAG_BUDGET_BYTES || !found_variant_tag)
+		if (flg1 == 0x464C4731u || ver != 609 || tsz > OPENFORGE_CE_TAG_BUDGET_BYTES ||
+			(mode == 1 && !found_variant_tag))
 		{
-			fprintf(stderr, "OPENFORGE BAKE TEST CONTRACT VIOLATION\n");
+			fprintf(stderr, "OPENFORGE %s CONTRACT VIOLATION\n", mode == 2 ? "ENV TEST" : "BAKE TEST");
 			free(out_bytes);
 			exit(1);
 		}

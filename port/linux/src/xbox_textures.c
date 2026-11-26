@@ -1738,3 +1738,22 @@ void xgpu_texture_cache_begin_frame(void)
 		}
 	}
 }
+
+void xgpu_texture_cache_invalidate_address(void const *address)
+{
+	unsigned long index;
+	unsigned long target_addr = (unsigned long)(uintptr_t)address;
+
+	for (index = 0; index < TEXTURE_BUCKET_COUNT; index++)
+	{
+		struct texture_entry *entry;
+
+		for (entry = texture_buckets[index]; entry; entry = entry->next)
+		{
+			if (!address || entry->address == target_addr)
+				entry->generation = 0;
+		}
+	}
+	memset(recent_textures, 0, sizeof(recent_textures));
+	xgpu_gl_state_invalidate();
+}
