@@ -11479,16 +11479,37 @@ void openforge_draw_test_mode_badge(
 	short window_y1,
 	long font_index)
 {
-	short px0 = (short)(window_x1 - 220);
-	short py0 = (short)(window_y0 + 52);
+	char const *label = "TEST MODE (VANILLA)  [F6] EDITOR";
+	long small_font = get_small_forge_font(font_index);
+	struct font_header *fhdr = (small_font != NONE) ? font_definition_get(small_font) : NULL;
+	short text_w = measure_ce_menu_str_pixels(0, font_index, label);
+	short text_h = (fhdr && (fhdr->ascending_height + fhdr->descending_height) > 0)
+		? (short)(fhdr->ascending_height + fhdr->descending_height)
+		: 16;
+	short max_w = (short)(window_x1 - window_x0 - 24);
+	short box_w = (short)(text_w + 36);
+	short box_h = (short)(text_h + 18);
 	short px1 = (short)(window_x1 - 12);
-	short py1 = (short)(py0 + 32);
-	(void)window_x0;
+	short px0;
+	short py0 = (short)(window_y0 + 52);
+	short py1;
+	short text_y;
 	(void)window_y1;
+	if (box_w < 240)
+		box_w = 240;
+	if (max_w > 64 && box_w > max_w)
+		box_w = max_w;
+	if (box_h < 36)
+		box_h = 36;
+	px0 = (short)(px1 - box_w);
+	py1 = (short)(py0 + box_h);
+	text_y = (short)(py0 + (box_h - text_h) / 2);
+	if (text_y < (short)(py0 + 6))
+		text_y = (short)(py0 + 6);
 	set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)px1, (float)py0);
-	draw_ce_pause_box(px0, py0, (short)(px1 - px0), (short)(py1 - py0), 0);
-	draw_ce_menu_str_box(0, font_index, (short)(px0 + 10), (short)(py0 + 6), (short)(px1 - 10), (short)(py1 - 6), 2,
-		"TEST MODE (VANILLA)  [F6] EDITOR", 0xFF6EC6FFu);
+	draw_ce_pause_box(px0, py0, box_w, box_h, 0);
+	draw_ce_menu_str_box(0, font_index, (short)(px0 + 14), text_y, (short)(px1 - 14), (short)(py1 - 4), 2,
+		label, 0xFF6EC6FFu);
 	set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f);
 }
 
