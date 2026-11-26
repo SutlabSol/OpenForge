@@ -26,7 +26,7 @@ def read_version() -> str:
         for line in VERSION_H.read_text(encoding="utf-8").splitlines():
             if "#define OPENFORGE_VERSION_STRING" in line:
                 return line.split('"')[1]
-    return "0.5.0"
+    return "0.6.0"
 
 
 def _fit_cap_font(target_cap_px: int = 78) -> ImageFont.FreeTypeFont:
@@ -319,17 +319,38 @@ def build_xml(version: str) -> str:
 \t\t<child widget="main_menu/openforge/test_map_bar" y="414"/>
 \t</widget>
 
-\t<!-- UI.Map Scene Builder Placeholder Screen (Phase 5) -->
+\t<!-- UI.Map Scene Builder Screen (Phase 5) -->
 \t<widget name="main_menu/openforge/header_uimap_builder" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_uimap_builder">
 \t</widget>
-\t<widget name="main_menu/openforge/uimap_builder_body" type="text" controller="1" left="68" top="110" width="504" height="220" text="UI.MAP SCENE &amp; MENU BUILDER\\n\\nCustomize the Halo CE main menu backdrop, flythrough camera spline, sky, lighting, and scenery, then export a vanilla ui.map.\\n\\nScheduled for Phase 5." font="ui\\large_ui" color="#FF6EC6FF">
+\t<widget name="main_menu/openforge/uimap_builder_body" type="text" controller="1" left="68" top="88" width="504" height="96" text="UI.MAP SCENE &amp; MENU BUILDER (XBOX V5)\\nCustomize the Halo CE 3D main menu backdrop, camera spline, sky fog, scenery, and music. Apply automatically creates a protected maps\\ui.map.stock.bak backup." font="ui\\small_ui" color="#FF6EC6FF">
+\t</widget>
+\t<widget name="main_menu/openforge/uimap_launch_item" type="text" width="320" height="33" bitmap="openforge/menu_uimap_launch">
+\t\t<on event="a" run="openforge uimap launch"/>
+\t\t<on event="start" run="openforge uimap launch"/>
+\t\t<on event="left_mouse" run="mouse emit accept event"/>
+\t</widget>
+\t<widget name="main_menu/openforge/uimap_apply_item" type="text" width="320" height="33" bitmap="openforge/menu_uimap_apply">
+\t\t<on event="a" run="openforge uimap apply"/>
+\t\t<on event="start" run="openforge uimap apply"/>
+\t\t<on event="left_mouse" run="mouse emit accept event"/>
+\t</widget>
+\t<widget name="main_menu/openforge/uimap_restore_item" type="text" width="320" height="33" bitmap="openforge/menu_uimap_restore">
+\t\t<on event="a" run="openforge uimap restore"/>
+\t\t<on event="start" run="openforge uimap restore"/>
+\t\t<on event="left_mouse" run="mouse emit accept event"/>
+\t</widget>
+\t<widget name="main_menu/openforge/uimap_builder_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+\t\t<child widget="main_menu/openforge/uimap_launch_item" x="160" y="206"/>
+\t\t<child widget="main_menu/openforge/uimap_apply_item" x="160" y="244"/>
+\t\t<child widget="main_menu/openforge/uimap_restore_item" x="160" y="282"/>
+\t\t<child widget="main_menu/openforge/test_map_bar" y="414"/>
 \t</widget>
 \t<widget name="main_menu/openforge/uimap_builder_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 \t\t<on event="b" back="true"/>
 \t\t<on event="back" back="true"/>
 \t\t<child widget="main_menu/openforge/header_uimap_builder"/>
 \t\t<child widget="main_menu/openforge/uimap_builder_body"/>
-\t\t<child widget="main_menu/openforge/test_map_bar" y="414"/>
+\t\t<child widget="main_menu/openforge/uimap_builder_list"/>
 \t</widget>
 </menus>
 '''
@@ -348,6 +369,9 @@ def main() -> None:
     generated += render_menu_button("SOLO TEST", "menu_test_solo")
     generated += render_menu_button("CO-OP HOST (VANILLA)", "menu_test_coop")
     generated += render_menu_button("MULTIPLAYER TEST", "menu_test_mp")
+    generated += render_menu_button("LAUNCH SCENE BUILDER", "menu_uimap_launch")
+    generated += render_menu_button("APPLY CUSTOM UI.MAP", "menu_uimap_apply")
+    generated += render_menu_button("RESTORE STOCK UI.MAP", "menu_uimap_restore")
     generated.append(render_header("EDIT MAP", "header_edit_map.png"))
     generated.append(render_header("CO-OP FORGE", "header_coop_forge.png"))
     generated.append(render_header("TEST MAP", "header_test_map.png"))

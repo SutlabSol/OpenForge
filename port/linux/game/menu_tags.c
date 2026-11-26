@@ -413,6 +413,7 @@ static char const *const port_function_names[] =
 #ifdef OPENFORGE_BUILD
 	"openforge edit mode select", "openforge coop select", "openforge test mode select",
 	"openforge test solo", "openforge test coop", "openforge test mp",
+	"openforge uimap launch", "openforge uimap apply", "openforge uimap restore",
 	"openforge menu noop",
 #endif
 };

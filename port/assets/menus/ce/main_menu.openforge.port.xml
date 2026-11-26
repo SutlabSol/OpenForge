@@ -59,7 +59,7 @@
 	</bitmap>
 
 	<!-- Main Menu Root -->
-	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v0.5.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
+	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v0.6.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
 	</widget>
 	<widget name="main_menu/openforge_main_menu" width="640" height="480" flags="pass_unhandled_to_focused_child">
 		<on event="created" run="main menu intialize" label="ring_loop"/>
@@ -206,16 +206,37 @@
 		<child widget="main_menu/openforge/test_map_bar" y="414"/>
 	</widget>
 
-	<!-- UI.Map Scene Builder Placeholder Screen (Phase 5) -->
+	<!-- UI.Map Scene Builder Screen (Phase 5) -->
 	<widget name="main_menu/openforge/header_uimap_builder" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_uimap_builder">
 	</widget>
-	<widget name="main_menu/openforge/uimap_builder_body" type="text" controller="1" left="68" top="110" width="504" height="220" text="UI.MAP SCENE &amp; MENU BUILDER\n\nCustomize the Halo CE main menu backdrop, flythrough camera spline, sky, lighting, and scenery, then export a vanilla ui.map.\n\nScheduled for Phase 5." font="ui\large_ui" color="#FF6EC6FF">
+	<widget name="main_menu/openforge/uimap_builder_body" type="text" controller="1" left="68" top="88" width="504" height="96" text="UI.MAP SCENE &amp; MENU BUILDER (XBOX V5)\nCustomize the Halo CE 3D main menu backdrop, camera spline, sky fog, scenery, and music. Apply automatically creates a protected maps\ui.map.stock.bak backup." font="ui\small_ui" color="#FF6EC6FF">
+	</widget>
+	<widget name="main_menu/openforge/uimap_launch_item" type="text" width="320" height="33" bitmap="openforge/menu_uimap_launch">
+		<on event="a" run="openforge uimap launch"/>
+		<on event="start" run="openforge uimap launch"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/openforge/uimap_apply_item" type="text" width="320" height="33" bitmap="openforge/menu_uimap_apply">
+		<on event="a" run="openforge uimap apply"/>
+		<on event="start" run="openforge uimap apply"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/openforge/uimap_restore_item" type="text" width="320" height="33" bitmap="openforge/menu_uimap_restore">
+		<on event="a" run="openforge uimap restore"/>
+		<on event="start" run="openforge uimap restore"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/openforge/uimap_builder_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+		<child widget="main_menu/openforge/uimap_launch_item" x="160" y="206"/>
+		<child widget="main_menu/openforge/uimap_apply_item" x="160" y="244"/>
+		<child widget="main_menu/openforge/uimap_restore_item" x="160" y="282"/>
+		<child widget="main_menu/openforge/test_map_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/openforge/uimap_builder_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 		<on event="b" back="true"/>
 		<on event="back" back="true"/>
 		<child widget="main_menu/openforge/header_uimap_builder"/>
 		<child widget="main_menu/openforge/uimap_builder_body"/>
-		<child widget="main_menu/openforge/test_map_bar" y="414"/>
+		<child widget="main_menu/openforge/uimap_builder_list"/>
 	</widget>
 </menus>

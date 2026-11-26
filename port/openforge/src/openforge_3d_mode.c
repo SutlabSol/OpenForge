@@ -60,6 +60,7 @@ extern unsigned char skulls_effect_no_objects;
 #include "openforge_volumes.h"
 #include "openforge_env_studio.h"
 #include "openforge_mission.h"
+#include "openforge_ui_builder.h"
 #include "openforge_sections.h"
 #include "networking/network_game_globals.h"
 #include "openforge_ai_routes.h"
@@ -8187,7 +8188,7 @@ static int s_map_settings_back;
 
 void forge_3d_update(float dt)
 {
-	static int prev_f1, prev_f2, prev_f4, prev_f5, prev_f7, prev_f8, prev_b, prev_esc, prev_x, prev_bk, prev_lmb;
+	static int prev_f1, prev_f2, prev_f3, prev_f4, prev_f5, prev_f7, prev_f8, prev_f9, prev_b, prev_esc, prev_x, prev_bk, prev_lmb;
 	static int prev_up, prev_down, prev_left, prev_right, prev_enter, prev_g, prev_z, prev_f, prev_rot, prev_q, prev_e;
 	static int prev_copy, prev_look_settings;
 	static uint32_t s_del_hold_start_ms = 0;
@@ -8201,7 +8202,7 @@ void forge_3d_update(float dt)
 	static uint32_t s_last_stick_nav_ms = 0;
 	static int s_prev_modal = 0;
 	struct scenario *scen;
-	int cur_f1, cur_f2, cur_f4, cur_f5, cur_f7, cur_f8, cur_b, cur_esc, cur_x, cur_bk, cur_lmb, cur_rot;
+	int cur_f1, cur_f2, cur_f3, cur_f4, cur_f5, cur_f7, cur_f8, cur_f9, cur_b, cur_esc, cur_x, cur_bk, cur_lmb, cur_rot;
 	int cur_up, cur_down, cur_left, cur_right, cur_enter, cur_g, cur_z, cur_f, cur_del, cur_copy, cur_look_settings;
 	int cur_q, cur_e;
 	float gp_lx = 0.0f, gp_ly = 0.0f, gp_rx = 0.0f, gp_ry = 0.0f, gp_lt = 0.0f, gp_rt = 0.0f;
@@ -8517,10 +8518,12 @@ void forge_3d_update(float dt)
 
 	cur_f1 = forge_action_down(FORGE_BIND_TOGGLE_MODE);
 	cur_f2 = forge_action_down(FORGE_BIND_PALETTE);
+	cur_f3 = (GetAsyncKeyState(0x72) & 0x8000) != 0; /* VK_F3 */
 	cur_f4 = forge_action_down(FORGE_BIND_THIRD_PERSON);
 	cur_f5 = forge_action_down(FORGE_BIND_QUICK_SAVE);
 	cur_f7 = (GetAsyncKeyState(0x76) & 0x8000) != 0; /* VK_F7 */
 	cur_f8 = (GetAsyncKeyState(0x77) & 0x8000) != 0; /* VK_F8 */
+	cur_f9 = (GetAsyncKeyState(0x78) & 0x8000) != 0; /* VK_F9 */
 	cur_b  = (GetAsyncKeyState('B') & 0x8000) != 0;
 	cur_q = ((GetAsyncKeyState('Q') & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_LB);
 	cur_e = ((GetAsyncKeyState('E') & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_RB);
@@ -8582,6 +8585,24 @@ void forge_3d_update(float dt)
 				forge_cancel_or_release_held_item();
 			openforge_env_menu_open();
 		}
+	}
+	/* UI.Map Scene Builder hotkey [F9], plus [F3]/[F4] inside modal */
+	if (cur_f9 && !prev_f9 && g_forge.mode == _forge_mode_3d_monitor)
+	{
+		if (g_forge.active_modal == _forge_modal_ui_builder)
+			g_forge.active_modal = _forge_modal_none;
+		else
+		{
+			if (g_forge.grabbed_live_index >= 0)
+				forge_cancel_or_release_held_item();
+			openforge_ui_builder_get_mut();
+			g_forge.active_modal = _forge_modal_ui_builder;
+		}
+	}
+	if (g_forge.active_modal == _forge_modal_ui_builder)
+	{
+		if (cur_f3 && !prev_f3) openforge_ui_builder_toggle_safe_zones();
+		if (cur_f4 && !prev_f4) openforge_ui_builder_toggle_cam_preview();
 	}
 
 	{
@@ -8905,10 +8926,12 @@ void forge_3d_update(float dt)
 
 	prev_f1 = cur_f1;
 	prev_f2 = cur_f2;
+	prev_f3 = cur_f3;
 	prev_f4 = cur_f4;
 	prev_f5 = cur_f5;
 	prev_f7 = cur_f7;
 	prev_f8 = cur_f8;
+	prev_f9 = cur_f9;
 	prev_b  = cur_b;
 	prev_q = cur_q;
 	prev_e = cur_e;
@@ -9056,6 +9079,27 @@ void forge_3d_update(float dt)
 			cur_enter && !prev_enter,
 			env_back);
 		if (g_forge.active_modal != _forge_modal_env_studio)
+		{
+			prev_enter = 1;
+			prev_lmb = 1;
+		}
+		goto update_prev_keys;
+	}
+
+	/* UI.MAP SCENE BUILDER (Phase 5, [F9] or Map Settings) */
+	if (g_forge.active_modal == _forge_modal_ui_builder)
+	{
+		int ui_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
+		openforge_ui_builder_input(
+			cur_up && !prev_up,
+			cur_down && !prev_down,
+			cur_left && !prev_left,
+			cur_right && !prev_right,
+			cur_q && !prev_q,
+			cur_e && !prev_e,
+			cur_enter && !prev_enter,
+			ui_back);
+		if (g_forge.active_modal != _forge_modal_ui_builder)
 		{
 			prev_enter = 1;
 			prev_lmb = 1;
@@ -12449,6 +12493,15 @@ void forge_3d_draw_hud(
 			short cy = (short)((window_y0 + window_y1) / 2);
 			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
 			openforge_env_draw_panel(window_x0, window_y0, window_x1, window_y1, font_index);
+		}
+
+		/* UI.MAP SCENE BUILDER ([F9]) */
+		if (g_forge.active_modal == _forge_modal_ui_builder)
+		{
+			short cx = (short)((window_x0 + window_x1) / 2);
+			short cy = (short)((window_y0 + window_y1) / 2);
+			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
+			openforge_ui_builder_draw(window_x0, window_y0, window_x1, window_y1, font_index);
 		}
 
 		/* ========================================================================

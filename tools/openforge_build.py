@@ -46,6 +46,9 @@ OPENFORGE_OBJCOPY_REDEFINES: Dict[str, List[str]] = {
     "source/hs/hs.c": [
         "--redefine-sym", "_hs_compile_and_evaluate=_orig_hs_compile_and_evaluate",
     ],
+    "source/interface/interface.c": [
+        "--redefine-sym", "_interface_draw_screen=_orig_interface_draw_screen",
+    ],
     "source/hs/hs_runtime.c": [
         "--redefine-sym", "_hs_runtime_update=_orig_hs_runtime_update",
     ],

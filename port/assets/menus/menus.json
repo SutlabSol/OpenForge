@@ -282,6 +282,12 @@
   "ce/port/openforge/menu_settings__0.png",
   "ce/port/openforge/menu_settings__1.png",
   "ce/port/openforge/menu_quit__0.png",
-  "ce/port/openforge/menu_quit__1.png"
+  "ce/port/openforge/menu_quit__1.png",
+  "ce/port/openforge/menu_uimap_launch__0.png",
+  "ce/port/openforge/menu_uimap_launch__1.png",
+  "ce/port/openforge/menu_uimap_apply__0.png",
+  "ce/port/openforge/menu_uimap_apply__1.png",
+  "ce/port/openforge/menu_uimap_restore__0.png",
+  "ce/port/openforge/menu_uimap_restore__1.png"
  ]
 }

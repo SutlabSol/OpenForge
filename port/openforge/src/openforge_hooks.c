@@ -35,6 +35,7 @@
 #include "openforge_test_mode.h"
 #include "openforge_mission.h"
 #include "openforge_audio_import.h"
+#include "openforge_ui_builder.h"
 
 #undef fopen
 #undef fclose
@@ -119,6 +120,9 @@ extern long orig_game_engine_remap_object_definition(long definition_index);
 extern void orig_game_engine_post_rasterize_objects(void);
 extern void rasterizer_models_begin(boolean sky);
 extern void rasterizer_models_end(void);
+extern void orig_interface_draw_screen(void);
+extern void rasterizer_hud_begin(void);
+extern void rasterizer_hud_end(void);
 extern void orig_menu_tags_loaded(char const *map_name);
 extern void orig_menu_tags_unloaded(void);
 extern boolean orig_pc_menu_event_function_invoke(
@@ -1466,6 +1470,42 @@ int openforge_handle_menu_event(char const *name)
 		g_forge_session_enabled = 0;
 		return 1;
 	}
+	if (!strcmp(name, "openforge uimap launch"))
+	{
+		openforge_ui_builder_enter();
+		return 1;
+	}
+	if (!strcmp(name, "openforge uimap apply") || !strcmp(name, "openforge uimap restore"))
+	{
+		char err[256] = "";
+		char msg[320] = "";
+		static wchar_t wmsg[320];
+		size_t c;
+		int is_restore = (!strcmp(name, "openforge uimap restore"));
+		int ok = is_restore
+			? openforge_ui_builder_restore_stock(NULL, err, sizeof(err))
+			: openforge_ui_builder_apply_to_maps_dir(NULL, err, sizeof(err));
+		if (ok)
+		{
+			ui_play_audio_feedback_sound(2);
+			snprintf(msg, sizeof(msg), "%s",
+				is_restore
+					? "\rRestored Stock ui.map\rmaps\\ui.map restored from ui.map.stock.bak."
+					: "\rCustom Xbox v5 ui.map Applied!\rStock backup preserved in maps\\ui.map.stock.bak.\rRestart OpenForge to reload the menu backdrop.");
+		}
+		else
+		{
+			ui_play_audio_feedback_sound(1);
+			snprintf(msg, sizeof(msg), "\rUI.map %s Failed\r%s",
+				is_restore ? "Restore" : "Apply",
+				err[0] ? err : "Operation failed");
+		}
+		for (c = 0; msg[c] && c + 1 < sizeof(wmsg) / sizeof(wmsg[0]); c++)
+			wmsg[c] = (wchar_t)(unsigned char)msg[c];
+		wmsg[c] = 0;
+		display_error_text_deferred(wmsg, 0);
+		return 1;
+	}
 	if (!strcmp(name, "openforge menu noop"))
 		return 1;
 	return 0;
@@ -2315,6 +2355,18 @@ void network_chat_update(void)
 			display_error_text_deferred(msg, 0);
 		}
 
+		if (openforge_ui_builder_active())
+		{
+			float ui_dt = 0.016f;
+			if (g_last_forge_frame_ms != 0)
+			{
+				unsigned long d = now - g_last_forge_frame_ms;
+				if (d > 0 && d < 250) ui_dt = (float)d / 1000.0f;
+			}
+			g_last_forge_frame_ms = now;
+			openforge_ui_builder_update(ui_dt);
+			return;
+		}
 		g_last_forge_map_name[0] = 0;
 		g_forge.active_modal = _forge_modal_none;
 		g_forge.mode = _forge_mode_play;
@@ -2480,6 +2532,13 @@ struct observer_result const *render_interpolation_camera(
 	{
 		forge_render_begin_monitor_visibility();
 	}
+	if (base && local_player_index == 0 && openforge_ui_builder_active())
+	{
+		static struct observer_result s_ui_obs;
+		s_ui_obs = *base;
+		if (openforge_ui_builder_override_camera(&s_ui_obs))
+			return &s_ui_obs;
+	}
 	if (base && g_forge_session_enabled && g_forge.initialized &&
 		!forge_is_main_menu_active() && local_player_index == 0 &&
 		g_forge.mode == _forge_mode_3d_monitor)
@@ -2493,6 +2552,19 @@ struct observer_result const *render_interpolation_camera(
 		}
 	}
 	return base;
+}
+
+void interface_draw_screen(void)
+{
+	orig_interface_draw_screen();
+	if (openforge_ui_builder_active() && forge_is_main_menu_active())
+	{
+		rectangle2d window = render.camera.window_bounds;
+		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
+		rasterizer_hud_begin();
+		openforge_ui_builder_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
+		rasterizer_hud_end();
+	}
 }
 
 void first_person_weapon_draw(void)

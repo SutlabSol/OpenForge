@@ -89,6 +89,8 @@ enum
 	_map_settings_row_env_studio,
 	/* Campaign & Mission Studio shortcut */
 	_map_settings_row_mission_studio,
+	/* UI.Map Scene Builder shortcut */
+	_map_settings_row_ui_builder,
 	/* (DELETE ALL's page) */
 	_map_settings_row_delete_menu,
 	/* (the undo history's, forge_3d_history_step: anyone's) */
@@ -614,6 +616,14 @@ static void map_settings_row_act(int row, int dir, int enter)
 		}
 		return;
 	}
+	if (row == _map_settings_row_ui_builder)
+	{
+		if (enter)
+		{
+			g_forge.active_modal = _forge_modal_ui_builder;
+		}
+		return;
+	}
 	if (enter && row >= _map_settings_row_team_red && row <= _map_settings_row_team_ffa)
 	{
 		s_map_settings_menu.team_slot = row - _map_settings_row_team_red;
@@ -1102,6 +1112,10 @@ static void map_settings_row_text(int row, char *label, size_t label_size, char 
 	case _map_settings_row_mission_studio:
 		snprintf(label, label_size, "MISSION & AI STUDIO");
 		snprintf(value, value_size, "[F8]");
+		break;
+	case _map_settings_row_ui_builder:
+		snprintf(label, label_size, "UI.MAP SCENE BUILDER");
+		snprintf(value, value_size, "[F9]");
 		break;
 	case _map_settings_row_undo:
 	case _map_settings_row_redo:

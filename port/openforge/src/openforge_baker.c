@@ -27,11 +27,13 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_mission.h"
 #include "openforge_hs_gen.h"
 #include "openforge_audio_import.h"
+#include "openforge_ui_builder.h"
 #include "openforge_engine.h"
 
 #include <math.h>
 
 #include <ctype.h>
+#include <direct.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +47,8 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #undef fclose
 #undef remove
 #undef rename
+#undef _mkdir
+#undef _rmdir
 #undef malloc
 #undef calloc
 #undef realloc
@@ -659,6 +663,13 @@ int openforge_baker_cli_maybe_run(void)
 				dst_path = argv[i + 2];
 				break;
 			}
+			if (strcmp(argv[i], "--openforge-uimap-test") == 0)
+			{
+				mode = 4;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
 		}
 		if (!mode || !src_path || !dst_path)
 		{
@@ -686,6 +697,133 @@ int openforge_baker_cli_maybe_run(void)
 	}
 
 	/* Populate deterministic edit state */
+	if (mode == 4)
+	{
+		uint8_t *orig_bytes = NULL, *bak_bytes = NULL, *rebuilt_bytes = NULL;
+		uint32_t orig_sz = 0, bak_sz = 0, rebuilt_sz = 0;
+		uint32_t orig_crc = 0, bak1_crc = 0, bak2_crc = 0, rest_crc = 0;
+		struct openforge_ui_builder_state *us;
+		char const *tmp_dir = "_tmp_uimap_backup_test";
+		char tmp_ui[128], tmp_bak[128];
+
+		free(edits);
+		openforge_ui_builder_reset();
+		openforge_ui_builder_apply_preset(OF_UI_PRESET_SUNSET_ORBIT);
+		us = openforge_ui_builder_get_mut();
+		us->cams[0].overridden = 1;
+		us->cams[0].pos[0] = 2.5f; us->cams[0].pos[1] = -1.25f; us->cams[0].pos[2] = 0.75f;
+		us->cams[0].rot[0] = 0.25f; us->cams[0].rot[1] = -0.10f; us->cams[0].rot[2] = 0.0f;
+		us->cams[0].fov_deg = 75.0f;
+		us->ring_override = 1;
+		us->ring_rot[2] = -0.35f;
+		us->music_override = 1;
+		us->music_gain = 0.85f;
+
+		err_buf[0] = '\0';
+		if (!openforge_ui_builder_export_xbox_v5(src_path, dst_path, err_buf, sizeof(err_buf)) ||
+			!openforge_ui_builder_validate_xbox_v5(dst_path, err_buf, sizeof(err_buf)))
+		{
+			fprintf(stderr, "OPENFORGE UIMAP TEST FAIL: %s\n", err_buf);
+			exit(1);
+		}
+
+		/* Isolated Backup/Apply #1/Apply #2/Restore CRC integrity verification */
+		_mkdir(tmp_dir);
+		snprintf(tmp_ui, sizeof(tmp_ui), "%s\\ui.map", tmp_dir);
+		snprintf(tmp_bak, sizeof(tmp_bak), "%s\\ui.map.stock.bak", tmp_dir);
+		if (!of_read_entire_file(src_path, &orig_bytes, &orig_sz))
+		{
+			fprintf(stderr, "OPENFORGE UIMAP TEST FAIL: cannot read %s\n", src_path);
+			exit(1);
+		}
+		{
+			FILE *f = fopen(tmp_ui, "wb");
+			if (!f || fwrite(orig_bytes, 1, orig_sz, f) != orig_sz)
+			{
+				if (f) fclose(f);
+				free(orig_bytes);
+				fprintf(stderr, "OPENFORGE UIMAP TEST FAIL: cannot seed temp dir\n");
+				exit(1);
+			}
+			fclose(f);
+		}
+		orig_crc = 0xFFFFFFFFUL;
+		{
+			uint32_t k;
+			/* Simple FNV/CRC check over entire file */
+			for (k = 0; k < orig_sz; k++)
+				orig_crc = (orig_crc ^ orig_bytes[k]) * 16777619u;
+		}
+		free(orig_bytes);
+
+		if (!openforge_ui_builder_apply_to_maps_dir(tmp_dir, err_buf, sizeof(err_buf)))
+		{
+			fprintf(stderr, "OPENFORGE UIMAP TEST FAIL: Apply #1: %s\n", err_buf);
+			exit(1);
+		}
+		if (!of_read_entire_file(tmp_bak, &bak_bytes, &bak_sz))
+		{
+			fprintf(stderr, "OPENFORGE UIMAP TEST FAIL: stock backup missing\n");
+			exit(1);
+		}
+		bak1_crc = 0xFFFFFFFFUL;
+		{
+			uint32_t k;
+			for (k = 0; k < bak_sz; k++) bak1_crc = (bak1_crc ^ bak_bytes[k]) * 16777619u;
+		}
+		free(bak_bytes);
+
+		/* Mutate preset again and Apply #2: ui.map.stock.bak MUST NOT be overwritten! */
+		openforge_ui_builder_apply_preset(OF_UI_PRESET_FLOOD_ECLIPSE);
+		if (!openforge_ui_builder_apply_to_maps_dir(tmp_dir, err_buf, sizeof(err_buf)))
+		{
+			fprintf(stderr, "OPENFORGE UIMAP TEST FAIL: Apply #2: %s\n", err_buf);
+			exit(1);
+		}
+		if (!of_read_entire_file(tmp_bak, &bak_bytes, &bak_sz))
+		{
+			fprintf(stderr, "OPENFORGE UIMAP TEST FAIL: stock backup vanished\n");
+			exit(1);
+		}
+		bak2_crc = 0xFFFFFFFFUL;
+		{
+			uint32_t k;
+			for (k = 0; k < bak_sz; k++) bak2_crc = (bak2_crc ^ bak_bytes[k]) * 16777619u;
+		}
+		free(bak_bytes);
+
+		if (!openforge_ui_builder_restore_stock(tmp_dir, err_buf, sizeof(err_buf)) ||
+			!of_read_entire_file(tmp_ui, &rebuilt_bytes, &rebuilt_sz))
+		{
+			fprintf(stderr, "OPENFORGE UIMAP TEST FAIL: Restore: %s\n", err_buf);
+			exit(1);
+		}
+		rest_crc = 0xFFFFFFFFUL;
+		{
+			uint32_t k;
+			for (k = 0; k < rebuilt_sz; k++) rest_crc = (rest_crc ^ rebuilt_bytes[k]) * 16777619u;
+		}
+		free(rebuilt_bytes);
+
+		/* Clean temp backup dir */
+		remove(tmp_ui);
+		remove(tmp_bak);
+		_rmdir(tmp_dir);
+
+		printf("OPENFORGE UIMAP TEST PASS:\n");
+		printf("  src=%s\n  dst=%s\n", src_path, dst_path);
+		printf("  inflated=%lu (<= 0x%08lX) orig_hash=0x%08lX bak1=0x%08lX bak2=0x%08lX restored=0x%08lX\n",
+			(unsigned long)us->last_inflated_bytes, (unsigned long)OPENFORGE_UIMAP_MAX_SIZE_BYTES,
+			(unsigned long)orig_crc, (unsigned long)bak1_crc, (unsigned long)bak2_crc, (unsigned long)rest_crc);
+
+		if (bak1_crc != orig_crc || bak2_crc != orig_crc || rest_crc != orig_crc ||
+			us->last_inflated_bytes > OPENFORGE_UIMAP_MAX_SIZE_BYTES)
+		{
+			fprintf(stderr, "OPENFORGE UIMAP TEST CONTRACT VIOLATION\n");
+			exit(1);
+		}
+		exit(0);
+	}
 	openforge_variants_clear();
 	openforge_env_level_reset();
 	openforge_mission_level_reset();
