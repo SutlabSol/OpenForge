@@ -479,6 +479,11 @@ static boolean decals_unlock_permanent_count_reported = FALSE;
 static boolean decal_delete_locked_reported = FALSE;
 static boolean decal_delete_permanent_reported = FALSE;
 static boolean decal_collision_edge_vertices_reported = FALSE;
+#ifdef OPENFORGE_BUILD
+static long *decal_capture_indices = NULL; /* port: openforge */
+static short decal_capture_maximum = 0;
+static short decal_capture_count = 0;
+#endif
 
 struct decal_wrap_parameters const decal_wrap_parameters[NUMBER_OF_DECAL_TYPES] =
 {
@@ -1711,6 +1716,24 @@ void decal_new_from_collision(
 				cross_product3d(&collision->plane.n, &tangent, &bitangent);
 			}
 
+			/* port: openforge - allow forced decal heading on wall/floor placement */
+			if (decal_forced_forward)
+			{
+				real along = dot_product3d(decal_forced_forward, &collision->plane.n);
+				real_vector3d flat;
+
+				flat.i = decal_forced_forward->i - collision->plane.n.i * along;
+				flat.j = decal_forced_forward->j - collision->plane.n.j * along;
+				flat.k = decal_forced_forward->k - collision->plane.n.k * along;
+				if (normalize3d(&flat) > 0.0f)
+				{
+					bitangent = flat;
+					cross_product3d(&bitangent, &collision->plane.n, &tangent);
+					cosine = 1.0f;
+					sine = 0.0f;
+				}
+			}
+
 			normalize3d(&tangent);
 			normalize3d(&bitangent);
 
@@ -2553,6 +2576,10 @@ static long decal_insert(
 	{
 		error(_error_silent, "### ERROR failed to insert decal");
 	}
+#ifdef OPENFORGE_BUILD
+	if (decal_index != NONE && decal_capture_indices && decal_capture_count < decal_capture_maximum)
+		decal_capture_indices[decal_capture_count++] = decal_index;
+#endif
 
 	return decal_index;
 }
@@ -2597,5 +2624,49 @@ static boolean decal_collision_edge_vertices_valid(
 
 	return FALSE;
 }
+
+real_vector3d const *decal_forced_forward = NULL; /* port: openforge */
+
+#ifdef OPENFORGE_BUILD
+void decal_capture_begin(long *indices, short maximum)
+{
+	decal_capture_indices = indices;
+	decal_capture_maximum = maximum;
+	decal_capture_count = 0;
+}
+
+short decal_capture_end(void)
+{
+	short count = decal_capture_count;
+
+	decal_capture_indices = NULL;
+	decal_capture_maximum = 0;
+	decal_capture_count = 0;
+	return count;
+}
+
+boolean decal_exists(long decal_index)
+{
+	return decal_index != NONE && global_decal_data && global_decal_data->valid &&
+		datum_try_and_get(global_decal_data, decal_index) != NULL;
+}
+
+void decal_delete_made(long decal_index)
+{
+	struct decal_datum *decal;
+
+	if (!decal_exists(decal_index))
+		return;
+	decal = DECAL_GET(decal_index);
+	if (TEST_FLAG(decal->flags, _decal_locked_bit))
+		return;
+	if (TEST_FLAG(decal->flags, _decal_permanent_bit))
+	{
+		SET_FLAG(decal->flags, _decal_permanent_bit, FALSE);
+		decal_globals->permanent_count -= 1;
+	}
+	rasterizer_decal_vertices_delete(decal_index);
+}
+#endif
 
 /* ---------- end of file */

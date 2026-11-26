@@ -773,4 +773,5 @@ real game_engine_get_damage_multiplier(
 	long damaging_player_index,
 	long damaged_player_index);
 
+extern boolean game_engine_vehicle_always_spawn; /* port: openforge */
 #endif // __GAME_ENGINE_H

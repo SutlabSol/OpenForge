@@ -1751,3 +1751,28 @@ static short cached_map_files_find_map(
 
 	return NONE;
 }
+
+#ifdef OPENFORGE_BUILD
+/* port: openforge - reset cached map filenames so freshly baked maps are copied again */
+void cache_files_forget_cached_maps(
+	void)
+{
+	short map_file_index;
+
+	for (map_file_index = 0;
+		map_file_index < NUMBER_OF_CACHED_MAP_FILES;
+		map_file_index++)
+	{
+		struct cached_map_file *map_file = cached_map_file_get(map_file_index);
+
+		if (map_file_index == cache_file_globals.open_map_file_index ||
+			(cache_file_globals.copy_in_progress &&
+				map_file_index == cache_file_globals.copying_to_map_file_index))
+		{
+			continue;
+		}
+		if (map_file && map_file->header.name[0])
+			memset(map_file->header.name, 0, sizeof(map_file->header.name));
+	}
+}
+#endif

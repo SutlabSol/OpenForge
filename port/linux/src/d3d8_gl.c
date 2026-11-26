@@ -2923,6 +2923,30 @@ int halo_ui_pointer_update(int menus_active, struct halo_ui_pointer *pointer)
 	return 1;
 }
 
+#ifdef OPENFORGE_BUILD
+int halo_forge_pointer_update(int wanted, struct halo_ui_pointer *pointer)
+{
+#ifdef HALO_ANDROID
+	(void)wanted;
+	(void)pointer;
+	return 0;
+#else
+	struct platform_ui_pointer state;
+
+	memset(pointer, 0, sizeof(*pointer));
+	if (!platform_forge_pointer(wanted != 0, &state) || !device.gl_ready)
+		return 0;
+	ui_point_from_window_on(state.x, state.y, FALSE, &pointer->x, &pointer->y);
+	ui_point_from_window_on(state.click_x, state.click_y, FALSE, &pointer->click_x, &pointer->click_y);
+	pointer->moved = state.moved != FALSE;
+	pointer->left_clicks = (unsigned char)(state.left_clicks < 255 ? state.left_clicks : 255);
+	pointer->right_clicks = (unsigned char)(state.right_clicks < 255 ? state.right_clicks : 255);
+	pointer->wheel_steps = (signed char)(state.wheel_steps < -8 ? -8 : state.wheel_steps > 8 ? 8 : state.wheel_steps);
+	return 1;
+#endif
+}
+#endif
+
 /* takes up the display's shape and resolution, or the window's, if they
 have changed; between frames, since the game's layout and the targets must
 agree for a whole frame. Returns the width the game draws. */
@@ -3091,6 +3115,13 @@ void WINAPI D3DDevice_SetRenderTarget(D3DSurface *render_target, D3DSurface *dep
 	}
 	viewport_update_constants();
 }
+
+#ifdef OPENFORGE_BUILD
+void WINAPI D3DDevice_GetViewport(D3DVIEWPORT8 *viewport)
+{
+	*viewport = device.viewport;
+}
+#endif
 
 void WINAPI D3DDevice_SetViewport(CONST D3DVIEWPORT8 *viewport)
 {

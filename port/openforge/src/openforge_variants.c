@@ -1,0 +1,148 @@
+/*
+OPENFORGE_VARIANTS.C
+
+In-memory Variant cloning registry and trait mutators for OpenForge.
+*/
+
+#include "openforge_variants.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static struct openforge_variant_entry s_variants[OPENFORGE_MAX_VARIANTS];
+static int s_variant_count = 0;
+
+void openforge_variants_clear(void)
+{
+	memset(s_variants, 0, sizeof(s_variants));
+	s_variant_count = 0;
+}
+
+int openforge_variants_count(void)
+{
+	return s_variant_count;
+}
+
+struct openforge_variant_entry const *openforge_variants_get(int index)
+{
+	if (index < 0 || index >= s_variant_count || !s_variants[index].active)
+		return NULL;
+	return &s_variants[index];
+}
+
+struct openforge_variant_entry *openforge_variants_get_mut(int index)
+{
+	if (index < 0 || index >= s_variant_count || !s_variants[index].active)
+		return NULL;
+	return &s_variants[index];
+}
+
+int openforge_variants_find_by_name(char const *name)
+{
+	int i;
+
+	if (!name || !name[0])
+		return -1;
+	for (i = 0; i < s_variant_count; i++)
+	{
+		if (s_variants[i].active && _stricmp(s_variants[i].name, name) == 0)
+			return i;
+	}
+	return -1;
+}
+
+static void build_default_variant_name(char const *tag_path, char *out_name, size_t out_sz)
+{
+	char const *leaf = tag_path ? strrchr(tag_path, '\\') : NULL;
+	char base[48];
+	int num = 1;
+
+	if (!leaf)
+		leaf = tag_path ? strrchr(tag_path, '/') : NULL;
+	leaf = leaf ? (leaf + 1) : (tag_path ? tag_path : "variant");
+	snprintf(base, sizeof(base), "%s", leaf);
+	for (;;)
+	{
+		snprintf(out_name, out_sz, "%s Variant %d", base, num);
+		if (openforge_variants_find_by_name(out_name) < 0 || num > 999)
+			break;
+		num++;
+	}
+}
+
+int openforge_variants_create_from_source(
+	char const *optional_name,
+	uint32_t group_tag,
+	char const *source_tag_path,
+	uint8_t source_cache_id,
+	float initial_scale,
+	int *out_index)
+{
+	struct openforge_variant_entry *v;
+	char name_buf[64];
+
+	if (!source_tag_path || !source_tag_path[0] || s_variant_count >= OPENFORGE_MAX_VARIANTS)
+		return 0;
+	if (optional_name && optional_name[0])
+		snprintf(name_buf, sizeof(name_buf), "%s", optional_name);
+	else
+		build_default_variant_name(source_tag_path, name_buf, sizeof(name_buf));
+
+	v = &s_variants[s_variant_count];
+	memset(v, 0, sizeof(*v));
+	v->active = 1;
+	snprintf(v->name, sizeof(v->name), "%s", name_buf);
+	v->source_group_tag = group_tag;
+	snprintf(v->source_tag_path, sizeof(v->source_tag_path), "%s", source_tag_path);
+	v->source_cache_id = source_cache_id;
+	v->scale = initial_scale > 0.05f ? initial_scale : 1.0f;
+	v->health_mult = 1.0f;
+	v->shield_mult = 1.0f;
+	v->speed_mult = 1.0f;
+	v->damage_mult = 1.0f;
+	v->respawn_seconds = -1;
+	v->color_perm = 0;
+	v->physics_mode = _openforge_phys_normal;
+
+	if (out_index)
+		*out_index = s_variant_count;
+	s_variant_count++;
+	return 1;
+}
+
+int openforge_variants_rename(int index, char const *new_name)
+{
+	struct openforge_variant_entry *v = openforge_variants_get_mut(index);
+
+	if (!v || !new_name || !new_name[0])
+		return 0;
+	snprintf(v->name, sizeof(v->name), "%s", new_name);
+	return 1;
+}
+
+static float step_clamped_mult(float val, int dir, float step, float lo, float hi)
+{
+	val += (float)dir * step;
+	if (val < lo) val = hi;
+	if (val > hi) val = lo;
+	return val;
+}
+
+void openforge_variants_cycle_trait(int index, int trait_id, int dir)
+{
+	struct openforge_variant_entry *v = openforge_variants_get_mut(index);
+
+	if (!v || dir == 0)
+		return;
+	switch (trait_id)
+	{
+	case 0: v->scale = step_clamped_mult(v->scale, dir, 0.25f, 0.25f, 4.0f); break;
+	case 1: v->health_mult = step_clamped_mult(v->health_mult, dir, 0.5f, 0.5f, 5.0f); break;
+	case 2: v->shield_mult = step_clamped_mult(v->shield_mult, dir, 0.5f, 0.5f, 5.0f); break;
+	case 3: v->speed_mult = step_clamped_mult(v->speed_mult, dir, 0.25f, 0.5f, 2.5f); break;
+	case 4: v->damage_mult = step_clamped_mult(v->damage_mult, dir, 0.25f, 0.5f, 4.0f); break;
+	case 5: v->physics_mode = (uint8_t)((v->physics_mode + (dir > 0 ? 1 : 2)) % 3); break;
+	default: break;
+	}
+}

@@ -69,6 +69,7 @@ pixel32 real_a_rgb_color_to_pixel32(
 
 extern boolean decals_enabled;
 extern boolean debug_decals;
+extern union real_vector3d const *decal_forced_forward; /* port: openforge */
 
 /* ---------- public code */
 

@@ -30,8 +30,8 @@ from .linux_build import (LINUX_PROFILE, MINIUPNPC_DIR, OPTIMISATION, STB_VORBIS
 from .embed_assets import hud_assets_build, hud_configure_inputs, server_ui_build
 from .ninja_syntax import Writer
 from .openforge_build import (OPENFORGE_DIR, OPENFORGE_NET_OVERRIDE, OPENFORGE_NET_OVERRIDE_SOURCES,
-                              OPENFORGE_OBJCOPY_REDEFINES, openforge_cflags, openforge_configure_inputs,
-                              openforge_sources)
+                              OPENFORGE_OBJCOPY_REDEFINES, OPENFORGE_RELEASE_SOURCES, openforge_cflags,
+                              openforge_configure_inputs, openforge_sources)
 from .windows_cross_build import cross_toolchain_prefix
 
 LINUX_DIR = Path("port/linux")
@@ -421,6 +421,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             redefines = OPENFORGE_OBJCOPY_REDEFINES.get(source.as_posix())
             if source.as_posix() in OPENFORGE_NET_OVERRIDE_SOURCES:
                 cflags = f"{cflags} -include {OPENFORGE_NET_OVERRIDE}"
+            if source.as_posix() in OPENFORGE_RELEASE_SOURCES:
+                cflags = f"{cflags} -DHALO_RELEASE"
             obj = obj_dir / source.with_suffix(".o")
             raw_obj = obj_dir / source.with_suffix(".raw.o") if redefines else obj
             objects.append(obj)

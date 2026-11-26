@@ -45,6 +45,10 @@ void halo_input_shown_name(const char *binding, char *shown, size_t size);
 
 /* whether a menu is up (halo_ui_pointer_update, every frame) */
 void platform_menus_set_active(BOOL active);
+#ifdef OPENFORGE_BUILD
+struct platform_ui_pointer;
+BOOL platform_forge_pointer(BOOL wanted, struct platform_ui_pointer *pointer);
+#endif
 /* rebinding a control (Settings > Controls Setup): from now the next key,
 mouse button or wheel turn is taken, and none reaches the game or the
 menus; nor does the keyboard after, until every key and button is up */

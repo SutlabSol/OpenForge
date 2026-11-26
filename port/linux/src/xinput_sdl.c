@@ -1659,6 +1659,11 @@ int halo_linux_debug_camera_input(int *middle, int *up, int *down, float *wheel)
 and touchscreen are merged into the first gamepad's; runs on the game's main
 thread (touch_input_gamepad relies on it); returns ERROR_SUCCESS or
 ERROR_DEVICE_NOT_CONNECTED for an unknown port */
+#ifdef OPENFORGE_BUILD
+static XINPUT_GAMEPAD openforge_unmapped_pad, openforge_remapped_pad;
+static BOOL openforge_pad_remapped;
+#endif
+
 DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 {
 	int port = controller_port(device);
@@ -1692,7 +1697,19 @@ DWORD WINAPI XInputGetState(HANDLE device, PXINPUT_STATE state)
 		abs(physical.sThumbLX) > 12000 || abs(physical.sThumbLY) > 12000 ||
 		abs(physical.sThumbRX) > 12000 || abs(physical.sThumbRY) > 12000,
 		port_gamepad(gamepads, count, port) != NULL);
+#ifdef OPENFORGE_BUILD
+	if (port == 0)
+		openforge_unmapped_pad = physical;
+#endif
 	captured = controller_remap_input((short)port, &physical, port_gamepad(gamepads, count, port) != NULL);
+#ifdef OPENFORGE_BUILD
+	if (port == 0)
+	{
+		openforge_remapped_pad = physical;
+		openforge_pad_remapped = !captured && port_gamepad(gamepads, count, 0) != NULL &&
+			memcmp(&openforge_unmapped_pad, &openforge_remapped_pad, sizeof(openforge_remapped_pad)) != 0;
+	}
+#endif
 	if (port == 0)
 	{
 		struct platform_input_state input;
@@ -1840,3 +1857,35 @@ DWORD WINAPI XInputDebugGetKeystroke(PXINPUT_DEBUG_KEYSTROKE keystroke)
 	}
 	return ERROR_HANDLE_EOF;
 }
+
+#ifdef OPENFORGE_BUILD
+int xinput_device_port(HANDLE device)
+{
+	return controller_port(device);
+}
+
+int xinput_menu_buttons_swapped(void)
+{
+	return 0;
+}
+
+void xinput_forge_unmapped(XINPUT_GAMEPAD *pad)
+{
+	int index;
+
+	if (!openforge_pad_remapped || !pad)
+		return;
+	pad->wButtons = (WORD)((pad->wButtons & ~openforge_remapped_pad.wButtons) |
+		openforge_unmapped_pad.wButtons);
+	for (index = 0; index < 8; index++)
+	{
+		BYTE value = pad->bAnalogButtons[index];
+
+		if (openforge_remapped_pad.bAnalogButtons[index] && value <= openforge_remapped_pad.bAnalogButtons[index])
+			value = 0;
+		if (openforge_unmapped_pad.bAnalogButtons[index] > value)
+			value = openforge_unmapped_pad.bAnalogButtons[index];
+		pad->bAnalogButtons[index] = value;
+	}
+}
+#endif

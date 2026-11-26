@@ -4779,6 +4779,21 @@ static void object_connect_lights(
 	return;
 }
 
+#ifdef OPENFORGE_BUILD
+/* port: openforge */
+void object_attached_lights_moved(
+	long object_index)
+{
+	struct object_datum *object = object_get(object_index);
+
+	if (!TEST_FLAG(object->object.flags, _object_invisible_bit) ||
+		object_definition_get(object->definition_index)->object.model.index == NONE)
+	{
+		object_connect_lights(object_index, TRUE, TRUE);
+	}
+}
+#endif
+
 static void object_name_list_allocate(
 	void)
 {
