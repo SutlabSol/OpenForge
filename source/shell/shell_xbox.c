@@ -104,6 +104,10 @@ shell_idle(
 int main(
 	void)
 {
+#ifdef OPENFORGE_BUILD
+	extern int openforge_baker_cli_maybe_run(void);
+	openforge_baker_cli_maybe_run();
+#endif
 	/* port: the command line's --version, --keygen..., and a dedicated
 	server's checks of its game data and settings, before anything is
 	allocated or bound (port/linux/src/server_mode.c) */

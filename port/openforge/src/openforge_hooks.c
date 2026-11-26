@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include "openforge_engine.h"
+#include "openforge_test_mode.h"
 
 #undef fopen
 #undef fclose
@@ -1454,7 +1455,10 @@ int openforge_handle_menu_event(char const *name)
 		forge_runtime_init();
 		return 1;
 	}
-	if (!strcmp(name, "openforge test mode select"))
+	if (!strcmp(name, "openforge test mode select") ||
+		!strcmp(name, "openforge test solo") ||
+		!strcmp(name, "openforge test coop") ||
+		!strcmp(name, "openforge test mp"))
 	{
 		openforge_set_test_mode(1);
 		g_forge_session_enabled = 0;
@@ -1645,6 +1649,19 @@ boolean pc_menu_event_function_invoke(
 			return FALSE; /* Returning FALSE prevents XML handler from opening gametype_select_screen_wrapper */
 		}
 		return res;
+	}
+
+	if (function_index == 0x7778 ||
+		function_index == (0x7778 - 256) ||
+		function_index == (0x7778 - 102) ||
+		(w_name && strcmp(w_name, "test_forge_button") == 0))
+	{
+		ui_widgets_close_all();
+		if (widget_deleted)
+			*widget_deleted = TRUE;
+		ui_play_audio_feedback_sound(2);
+		openforge_test_mode_toggle();
+		return TRUE;
 	}
 
 	/* In-Game Escape Pause Menu -> "SAVE MAP.." button handler
@@ -2344,8 +2361,20 @@ void network_chat_draw(short local_player_index)
 	orig_network_chat_draw(local_player_index);
 
 	/* Never draw Forge HUD overlay on the main menu (levels\ui\ui) or outside a Forge session */
-	if (!g_forge_session_enabled || forge_is_main_menu_active())
+	if (forge_is_main_menu_active())
 		return;
+	if (!g_forge_session_enabled)
+	{
+		if (openforge_test_mode_from_editor_active() && local_player_index == 0)
+		{
+			extern void openforge_draw_test_mode_badge(short x0, short y0, short x1, short y1, long font_index);
+			font_index = hud_get_font_index();
+			window = render.camera.window_bounds;
+			offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
+			openforge_draw_test_mode_badge(window.x0, window.y0, window.x1, window.y1, font_index);
+		}
+		return;
+	}
 
 	font_index = hud_get_font_index();
 	if (font_index != NONE)
@@ -2478,6 +2507,7 @@ extern void rasterizer_set_frustum_z(real z_near, real z_far);
 
 void game_engine_post_rasterize_objects(void)
 {
+	openforge_test_mode_tick();
 	if (g_forge_session_enabled && g_forge.initialized && !forge_is_main_menu_active())
 	{
 		forge_render_end_monitor_visibility();
@@ -2854,15 +2884,14 @@ void menu_tags_loaded(char const *map_name)
 		mcc_pause_forge(g_forge_session_enabled && map_name && strcmp(map_name, "ui") != 0);
 	}
 
-	/* Patch "SAVE FORGE MAP" button into the in-game Escape Pause Menu when in a Forge session
-	(not a campaign level's: menu_tags.c's pause_campaign_forge_rows gave its list SAVE MAP.. in
-	place of its checkpoints' rows) */
-	if (g_forge_session_enabled && map_name && strcmp(map_name, "ui") != 0)
+	/* Patch "SAVE MAP.." and "TEST MAP" (or "RETURN TO EDITOR") buttons into the in-game Escape Pause Menu */
+	if ((g_forge_session_enabled || openforge_test_mode_from_editor_active()) && map_name && strcmp(map_name, "ui") != 0)
 	{
 		long settings_btn_tag = tag_loaded('DeLa', "pc\\pause\\save_forge_button") != NONE ? NONE :
 			tag_loaded('DeLa', "pc\\pause\\settings_button");
 
-		forge_runtime_markers_preload();
+		if (g_forge_session_enabled)
+			forge_runtime_markers_preload();
 		long existing_count = 0;
 		struct forge_pause_tag_instance *instances =
 			(struct forge_pause_tag_instance *)cache_files_tag_instances(&existing_count);
@@ -2879,7 +2908,9 @@ void menu_tags_loaded(char const *map_name)
 
 			if (grown && btn_def && ustr_def && ustr_entry && wtext && settings_def)
 			{
-				static char const *const label = "SAVE MAP..";
+				char const *label = openforge_test_mode_from_editor_active() ? "RETURN TO EDITOR" : "SAVE MAP..";
+				short handler_fn = openforge_test_mode_from_editor_active() ? 0x7778 : 0x7777;
+				char const *btn_name = openforge_test_mode_from_editor_active() ? "test_forge_button" : "save_forge_button";
 				long max_salt = 0xE174;
 				long i, ustr_tag, btn_tag;
 				int32_t h_count;
@@ -2907,7 +2938,8 @@ void menu_tags_loaded(char const *map_name)
 
 				ustr_tag = ((max_salt + 1) << 16) | (existing_count & 0xFFFF);
 				btn_tag = ((max_salt + 2) << 16) | ((existing_count + 1) & 0xFFFF);
-				s_save_forge_btn_tag = btn_tag;
+				if (!openforge_test_mode_from_editor_active())
+					s_save_forge_btn_tag = btn_tag;
 
 				memset(&grown[existing_count], 0, sizeof(grown[0]));
 				grown[existing_count].group_tag = 'ustr';
@@ -2918,14 +2950,14 @@ void menu_tags_loaded(char const *map_name)
 				grown[existing_count].base_address = ustr_def;
 
 				memcpy(btn_def, settings_def, 0x3EC);
-				snprintf((char *)(btn_def + 0x04), 32, "save_forge_button");
+				snprintf((char *)(btn_def + 0x04), 32, "%s", btn_name);
 				/* Set text_label_string_list at offset 0xEC to our ustr_tag */
 				*(int32_t *)(btn_def + 0xEC + 0x00) = 'ustr';
 				*(char const **)(btn_def + 0xEC + 0x04) = "pc\\pause\\save_forge_button text";
 				*(int32_t *)(btn_def + 0xEC + 0x08) = 0;
 				*(int32_t *)(btn_def + 0xEC + 0x0C) = ustr_tag;
 
-				/* Clone event_handlers at offset 0x54 -> run function 0x7777 & close all pause widgets */
+				/* Clone event_handlers at offset 0x54 -> run function & close all pause widgets */
 				h_count = *(int32_t const *)(settings_def + 0x54);
 				h_src = *(uint8_t const *const *)(settings_def + 0x58);
 				if (h_count > 0 && h_count <= 16 && h_src)
@@ -2940,7 +2972,7 @@ void menu_tags_loaded(char const *map_name)
 							uint8_t *hp = h_dst + (size_t)h * 0x48u;
 							/* _event_handler_run_function_bit (bit 7) | _event_handler_close_all_widgets_bit (bit 2) */
 							*(int32_t *)(hp + 0x00) = (1 << 7) | (1 << 2);
-							*(int16_t *)(hp + 0x06) = 0x7777;
+							*(int16_t *)(hp + 0x06) = handler_fn;
 							*(int32_t *)(hp + 0x08) = 'DeLa';
 							*(void **)(hp + 0x0C) = NULL;
 							*(int32_t *)(hp + 0x10) = 0;

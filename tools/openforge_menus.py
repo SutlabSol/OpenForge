@@ -114,6 +114,18 @@ def build_xml(version: str) -> str:
 \t\t<frame png="ce/port/openforge/menu_uimap_builder__0.png" width="320" height="64"/>
 \t\t<frame png="ce/port/openforge/menu_uimap_builder__1.png" width="320" height="64"/>
 \t</bitmap>
+\t<bitmap name="openforge/menu_test_solo">
+\t\t<frame png="ce/port/openforge/menu_test_solo__0.png" width="320" height="64"/>
+\t\t<frame png="ce/port/openforge/menu_test_solo__1.png" width="320" height="64"/>
+\t</bitmap>
+\t<bitmap name="openforge/menu_test_coop">
+\t\t<frame png="ce/port/openforge/menu_test_coop__0.png" width="320" height="64"/>
+\t\t<frame png="ce/port/openforge/menu_test_coop__1.png" width="320" height="64"/>
+\t</bitmap>
+\t<bitmap name="openforge/menu_test_mp">
+\t\t<frame png="ce/port/openforge/menu_test_mp__0.png" width="320" height="64"/>
+\t\t<frame png="ce/port/openforge/menu_test_mp__1.png" width="320" height="64"/>
+\t</bitmap>
 \t<bitmap name="openforge/header_edit_map">
 \t\t<frame png="ce/port/openforge/header_edit_map.png" width="512" height="64"/>
 \t</bitmap>
@@ -208,20 +220,50 @@ def build_xml(version: str) -> str:
 \t\t<child widget="main_menu/blueline" x="64" y="222"/>
 \t</widget>
 
-\t<!-- Test Map Screen (Phase 0 placeholder; Phase 2 connects live Vanilla Test Runner) -->
+\t<!-- Test Map Screen (Vanilla OpenCE Protocol Launcher) -->
 \t<widget name="main_menu/openforge/header_test_map" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_test_map">
 \t</widget>
-\t<widget name="main_menu/openforge/test_map_body" type="text" controller="1" left="68" top="110" width="504" height="220" text="TEST MAP LAUNCHER (VANILLA PROTOCOL)\\n\\nLaunches your baked OpenForge map under standard OpenCE networking so friends running vanilla halo.exe can join directly via Solo, Co-Op Invite, or Multiplayer Gametypes.\\n\\nFull launcher wires in Phase 2." font="ui\\large_ui" color="#FF6EC6FF">
+\t<widget name="main_menu/openforge/test_map_body" type="text" controller="1" left="68" top="92" width="504" height="90" text="TEST MAP LAUNCHER (VANILLA PROTOCOL)\\nRuns your baked OpenForge map under standard OpenCE networking so friends on vanilla halo.exe can join Solo, Co-Op Invite, or Multiplayer." font="ui\\small_ui" color="#FF6EC6FF">
+\t</widget>
+\t<widget name="main_menu/openforge/test_solo_item" type="text" width="320" height="33" bitmap="openforge/menu_test_solo">
+\t\t<on event="a" run="openforge test solo"/>
+\t\t<on event="a" run="new game if no plyr profiles" open="main_menu/solo_level_select/solo_level_select_screen" branch="true"/>
+\t\t<on event="start" run="openforge test solo"/>
+\t\t<on event="start" run="new game if no plyr profiles" open="main_menu/solo_level_select/solo_level_select_screen" branch="true"/>
+\t\t<on event="left_mouse" run="mouse emit accept event"/>
+\t\t<conditional widget="main_menu/new_campaign_creating_profile" if_failed="true"/>
+\t</widget>
+\t<widget name="main_menu/openforge/test_coop_item" type="text" width="320" height="33" bitmap="openforge/menu_test_coop">
+\t\t<on event="a" run="openforge test coop"/>
+\t\t<on event="a" run="port coop begin" open="main_menu/multiplayer_type_select/coop/player_2_profile_screen" branch="true"/>
+\t\t<on event="start" run="openforge test coop"/>
+\t\t<on event="start" run="port coop begin" open="main_menu/multiplayer_type_select/coop/player_2_profile_screen" branch="true"/>
+\t\t<on event="left_mouse" run="mouse emit accept event"/>
+\t\t<conditional widget="main_menu/profile_manager/multiplayer_creating_profile" if_failed="true"/>
+\t</widget>
+\t<widget name="main_menu/openforge/test_mp_item" type="text" width="320" height="33" bitmap="openforge/menu_test_mp">
+\t\t<on event="a" run="openforge test mp"/>
+\t\t<on event="a" run="new game if no plyr profiles" open="main_menu/multiplayer_type_select/multiplayer_type_select_screen" branch="true"/>
+\t\t<on event="start" run="openforge test mp"/>
+\t\t<on event="start" run="new game if no plyr profiles" open="main_menu/multiplayer_type_select/multiplayer_type_select_screen" branch="true"/>
+\t\t<on event="left_mouse" run="mouse emit accept event"/>
+\t\t<conditional widget="main_menu/profile_manager/multiplayer_creating_profile" if_failed="true"/>
 \t</widget>
 \t<widget name="main_menu/openforge/test_map_bar" type="column_list" width="640" height="28" flags="pass_unhandled_to_focused_child left_right_tabs_items">
 \t\t<child widget="common_button_back" x="510" y="1"/>
+\t</widget>
+\t<widget name="main_menu/openforge/test_map_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+\t\t<child widget="main_menu/openforge/test_solo_item" x="160" y="210"/>
+\t\t<child widget="main_menu/openforge/test_coop_item" x="160" y="250"/>
+\t\t<child widget="main_menu/openforge/test_mp_item" x="160" y="290"/>
+\t\t<child widget="main_menu/openforge/test_map_bar" y="414"/>
 \t</widget>
 \t<widget name="main_menu/openforge/test_map_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 \t\t<on event="b" run="openforge edit mode select" back="true"/>
 \t\t<on event="back" run="openforge edit mode select" back="true"/>
 \t\t<child widget="main_menu/openforge/header_test_map"/>
 \t\t<child widget="main_menu/openforge/test_map_body"/>
-\t\t<child widget="main_menu/openforge/test_map_bar" y="414"/>
+\t\t<child widget="main_menu/openforge/test_map_list"/>
 \t</widget>
 
 \t<!-- Asset Packs Placeholder Screen (Phase 6) -->
@@ -261,6 +303,9 @@ def main() -> None:
     generated += render_menu_button("TEST MAP", "menu_test_map")
     generated += render_menu_button("ASSET PACKS", "menu_asset_packs")
     generated += render_menu_button("UI.MAP BUILDER", "menu_uimap_builder")
+    generated += render_menu_button("SOLO TEST", "menu_test_solo")
+    generated += render_menu_button("CO-OP HOST (VANILLA)", "menu_test_coop")
+    generated += render_menu_button("MULTIPLAYER TEST", "menu_test_mp")
     generated.append(render_header("EDIT MAP", "header_edit_map.png"))
     generated.append(render_header("CO-OP FORGE", "header_coop_forge.png"))
     generated.append(render_header("TEST MAP", "header_test_map.png"))

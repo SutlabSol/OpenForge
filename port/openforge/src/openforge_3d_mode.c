@@ -43,6 +43,8 @@ extern unsigned char skulls_effect_no_objects;
 #include "rasterizer/rasterizer.h"
 #include "render/render.h"
 #include "render/render_cameras.h"
+#include "openforge_baker.h"
+#include "openforge_test_mode.h"
 #include "text/draw_string.h"
 #include "text/font_group.h"
 #include "items/items.h"
@@ -11470,6 +11472,26 @@ static void draw_teleporter_and_objective_markers(
 	set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f);
 }
 
+void openforge_draw_test_mode_badge(
+	short window_x0,
+	short window_y0,
+	short window_x1,
+	short window_y1,
+	long font_index)
+{
+	short px0 = (short)(window_x1 - 220);
+	short py0 = (short)(window_y0 + 52);
+	short px1 = (short)(window_x1 - 12);
+	short py1 = (short)(py0 + 32);
+	(void)window_x0;
+	(void)window_y1;
+	set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)px1, (float)py0);
+	draw_ce_pause_box(px0, py0, (short)(px1 - px0), (short)(py1 - py0), 0);
+	draw_ce_menu_str_box(0, font_index, (short)(px0 + 10), (short)(py0 + 6), (short)(px1 - 10), (short)(py1 - 6), 2,
+		"TEST MODE (VANILLA)  [F6] EDITOR", 0xFF6EC6FFu);
+	set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f);
+}
+
 void forge_3d_draw_hud(
 	short local_player_index,
 	short window_x0,
@@ -11604,23 +11626,44 @@ void forge_3d_draw_hud(
 
 			/* Top-Right Forge Mode Status & Budget Box (positioned right below the health/shield HUD,
 			 * scaled down an additional 50% and styled with 9-slice rounded Halo CE box & UI fonts) */
-			px0 = (short)(window_x1 - 236);
-			py0 = (short)(window_y0 + 52);
-			px1 = (short)(window_x1 - 12);
-			py1 = (short)(py0 + 54);
-			set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)px1, (float)py0);
-			draw_ce_pause_box(px0, py0, (short)(px1 - px0), (short)(py1 - py0), 0);
+			{
+				struct openforge_budget_info budget;
+				float used_mb, lim_mb, pct;
+				uint32_t budget_col = 0xFF2896FFu;
 
-			draw_ce_menu_str(1, font_index, (short)(px0 + 14), (short)(py0 + 6), "FORGE", 0xFFFFFFFFu);
-			snprintf(buf, sizeof(buf), "%d / %d",
-				count_active_live_instances(), FORGE_MAX_LIVE_INSTANCES);
-			draw_ce_menu_str_box(1, font_index, (short)(px0 + 84), (short)(py0 + 6), (short)(px1 - 14), (short)(py0 + 30), 1 /* right */,
-				buf, 0xFFFFFFFFu);
+				openforge_baker_get_budget(&budget);
+				used_mb = (float)budget.tag_used_bytes / (1024.0f * 1024.0f);
+				lim_mb = (float)budget.tag_limit_bytes / (1024.0f * 1024.0f);
+				pct = (lim_mb > 0.0f) ? (used_mb / lim_mb) : 0.0f;
+				if (pct >= 0.95f)
+					budget_col = 0xFFFF4545u;
+				else if (pct >= 0.80f)
+					budget_col = 0xFFFFB020u;
 
-			snprintf(buf, sizeof(buf), "%s SNAP: %s",
-				p_snap, snap_names[g_forge.snap_mode]);
-			draw_ce_menu_str_box(0, font_index, (short)(px0 + 14), (short)(py0 + 28), (short)(px1 - 14), (short)(py1 - 6), 0,
-				buf, 0xFF2896FFu);
+				px0 = (short)(window_x1 - 248);
+				py0 = (short)(window_y0 + 52);
+				px1 = (short)(window_x1 - 12);
+				py1 = (short)(py0 + 72);
+				set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)px1, (float)py0);
+				draw_ce_pause_box(px0, py0, (short)(px1 - px0), (short)(py1 - py0), 0);
+
+				snprintf(buf, sizeof(buf), "OPENFORGE [%s]", budget.format_label);
+				draw_ce_menu_str(1, font_index, (short)(px0 + 12), (short)(py0 + 5), buf, 0xFFFFFFFFu);
+				snprintf(buf, sizeof(buf), "%d / %d",
+					count_active_live_instances(), FORGE_MAX_LIVE_INSTANCES);
+				draw_ce_menu_str_box(1, font_index, (short)(px0 + 116), (short)(py0 + 5), (short)(px1 - 12), (short)(py0 + 28), 1 /* right */,
+					buf, 0xFFFFFFFFu);
+
+				snprintf(buf, sizeof(buf), "CACHE: %.1f / %.1f MB  VAR:%d",
+					used_mb, lim_mb, (int)budget.variant_count);
+				draw_ce_menu_str_box(0, font_index, (short)(px0 + 12), (short)(py0 + 27), (short)(px1 - 12), (short)(py0 + 47), 0,
+					buf, budget_col);
+
+				snprintf(buf, sizeof(buf), "%s SNAP: %s  [F6] TEST",
+					p_snap, snap_names[g_forge.snap_mode]);
+				draw_ce_menu_str_box(0, font_index, (short)(px0 + 12), (short)(py0 + 47), (short)(px1 - 12), (short)(py1 - 5), 0,
+					buf, 0xFF6EC6FFu);
+			}
 
 			/* Bottom Control Strip dynamically sized to fit exact pixel width (and 2 lines when holding an item) */
 			if (g_forge.active_modal == _forge_modal_none)

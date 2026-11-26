@@ -1,0 +1,731 @@
+/*
+OPENFORGE_BAKER.C
+
+Format-preserving vanilla map baker, variant tag cloner, live budget
+telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
+--openforge-bake-test verifier.
+*/
+
+#include "cseries.h"
+#include "errors.h"
+#include "tag_files/tag_groups.h"
+#include "objects/object_definitions.h"
+#include "objects/damage_resistances.h"
+#include "physics/collision_model_definitions.h"
+#include "scenario/scenario_definitions.h"
+#include "cache/cache_files.h"
+#include "cache_file_formats.h"
+#include "custom_edition_cache.h"
+#include "openforge_version.h"
+#include "openforge_variants.h"
+#include "openforge_cache_builder.h"
+#include "openforge_xbox_to_ce.h"
+#include "openforge_baker.h"
+#include "openforge_engine.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <xtl.h>
+
+#undef fopen
+#undef fread
+#undef fwrite
+#undef fseek
+#undef ftell
+#undef fclose
+#undef remove
+#undef rename
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+
+#define OF_CE_TAG_BASE 0x40440000UL
+
+/* Exported by openforge_cache_builder.c */
+extern int32_t openforge_cb_clone_tag(
+	uint8_t **io_buf,
+	uint32_t *io_size,
+	uint32_t tag_data_offset,
+	uint32_t scnr_off,
+	uint32_t group_tag,
+	char const *source_tag_path,
+	char const *new_tag_name,
+	uint32_t *out_def_foff,
+	uint32_t *out_handle,
+	uint32_t *out_name_addr);
+
+extern char const *mcc_cache_level_name(void);
+extern char const *openforge_host_command_line(void);
+extern int g_forge_session_enabled;
+
+/* ---------- little-endian helpers */
+
+static uint16_t b_r16(void const *p)
+{
+	uint8_t const *b = (uint8_t const *)p;
+	return (uint16_t)(b[0] | ((uint16_t)b[1] << 8));
+}
+
+static uint32_t b_r32(void const *p)
+{
+	uint8_t const *b = (uint8_t const *)p;
+	return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
+}
+
+static int32_t b_rs32(void const *p)
+{
+	return (int32_t)b_r32(p);
+}
+
+static float b_rf32(void const *p)
+{
+	uint32_t u = b_r32(p);
+	float f;
+	memcpy(&f, &u, sizeof(f));
+	return f;
+}
+
+static void b_w16(void *p, uint16_t v)
+{
+	uint8_t *b = (uint8_t *)p;
+	b[0] = (uint8_t)(v & 0xFFu);
+	b[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static void b_w32(void *p, uint32_t v)
+{
+	uint8_t *b = (uint8_t *)p;
+	b[0] = (uint8_t)(v & 0xFFu);
+	b[1] = (uint8_t)((v >> 8) & 0xFFu);
+	b[2] = (uint8_t)((v >> 16) & 0xFFu);
+	b[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void b_wf32(void *p, float v)
+{
+	uint32_t u;
+	memcpy(&u, &v, sizeof(u));
+	b_w32(p, u);
+}
+
+/* ---------- file utilities */
+
+static int of_read_entire_file(char const *path, uint8_t **out_data, uint32_t *out_size)
+{
+	FILE *f;
+	long sz;
+	uint8_t *buf;
+
+	*out_data = NULL;
+	*out_size = 0;
+	if (!path || !path[0])
+		return 0;
+	f = fopen(path, "rb");
+	if (!f)
+		return 0;
+	if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) < 0x800L || fseek(f, 0, SEEK_SET) != 0)
+	{
+		fclose(f);
+		return 0;
+	}
+	buf = (uint8_t *)malloc((size_t)sz);
+	if (!buf)
+	{
+		fclose(f);
+		return 0;
+	}
+	if (fread(buf, 1, (size_t)sz, f) != (size_t)sz)
+	{
+		free(buf);
+		fclose(f);
+		return 0;
+	}
+	fclose(f);
+	*out_data = buf;
+	*out_size = (uint32_t)sz;
+	return 1;
+}
+
+static void of_rotate_backups(char const *dst_path)
+{
+	char b1[560], b2[560], b3[560];
+	snprintf(b1, sizeof(b1), "%s.bak1", dst_path);
+	snprintf(b2, sizeof(b2), "%s.bak2", dst_path);
+	snprintf(b3, sizeof(b3), "%s.bak3", dst_path);
+	remove(b3);
+	rename(b2, b3);
+	rename(b1, b2);
+	rename(dst_path, b1);
+}
+
+static int of_atomic_write_with_backups(char const *dst_path, uint8_t const *data, uint32_t size)
+{
+	char tmp_path[560];
+	FILE *f;
+
+	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
+	f = fopen(tmp_path, "wb");
+	if (!f)
+		return 0;
+	if (fwrite(data, 1, size, f) != size)
+	{
+		fclose(f);
+		remove(tmp_path);
+		return 0;
+	}
+	fclose(f);
+
+	of_rotate_backups(dst_path);
+	if (rename(tmp_path, dst_path) != 0)
+	{
+		remove(tmp_path);
+		return 0;
+	}
+	return 1;
+}
+
+static void of_write_ofproj(
+	char const *dst_map_path,
+	char const *src_map_path,
+	char const *output_map_name,
+	struct forge_scenario_edit_state const *edits)
+{
+	char proj_path[560];
+	char *dot;
+	FILE *f;
+	int32_t i;
+
+	snprintf(proj_path, sizeof(proj_path), "%s", dst_map_path);
+	dot = strrchr(proj_path, '.');
+	if (dot)
+		snprintf(dot, sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
+	else
+		strncat(proj_path, ".ofproj", sizeof(proj_path) - strlen(proj_path) - 1);
+
+	f = fopen(proj_path, "wb");
+	if (!f)
+		return;
+	fprintf(f, "[OpenForge Project]\nversion=%s\nmap=%s\nbase=%s\nplaced=%d\nvariants=%d\n",
+		OPENFORGE_VERSION_STRING,
+		output_map_name ? output_map_name : "",
+		src_map_path ? src_map_path : "",
+		edits ? (int)edits->placed_object_count : 0,
+		openforge_variants_count());
+	if (edits)
+	{
+		for (i = 0; i < edits->placed_object_count; i++)
+		{
+			struct forge_placed_object_entry const *po = &edits->placed_objects[i];
+			if (!po->active && !po->tag_path[0])
+				continue;
+			fprintf(f, "OBJECT|0x%08lX|%s|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%d\n",
+				(unsigned long)po->group_tag, po->tag_path,
+				po->x, po->y, po->z, po->yaw, po->pitch, po->roll, (int)po->team_index);
+		}
+	}
+	for (i = 0; i < openforge_variants_count(); i++)
+	{
+		struct openforge_variant_entry const *v = openforge_variants_get((int)i);
+		if (!v || !v->active)
+			continue;
+		fprintf(f, "VARIANT|%s|0x%08lX|%s|%.3f|%.3f|%.3f|%.3f|%.3f|%d|%u|%u\n",
+			v->name, (unsigned long)v->source_group_tag, v->source_tag_path,
+			v->scale, v->health_mult, v->shield_mult, v->speed_mult, v->damage_mult,
+			(int)v->respawn_seconds, (unsigned)v->color_perm, (unsigned)v->physics_mode);
+	}
+	fclose(f);
+}
+
+/* ---------- slug helper & variant cloning */
+
+static void of_slugify(char const *in, char *out, size_t out_sz)
+{
+	size_t w = 0;
+	size_t i;
+	if (!out || out_sz == 0)
+		return;
+	for (i = 0; in && in[i] && w + 1 < out_sz; i++)
+	{
+		unsigned char c = (unsigned char)in[i];
+		if (isalnum(c))
+			out[w++] = (char)tolower(c);
+		else if (w > 0 && out[w - 1] != '_')
+			out[w++] = '_';
+	}
+	while (w > 0 && out[w - 1] == '_')
+		w--;
+	out[w] = '\0';
+	if (w == 0)
+		snprintf(out, out_sz, "variant");
+}
+
+int openforge_baker_apply_variants_to_ce(
+	uint8_t **io_ce_buf,
+	uint32_t *io_ce_size,
+	uint32_t tag_data_offset,
+	uint32_t scnr_off,
+	struct forge_scenario_edit_state *io_edits_copy,
+	int32_t *out_variants_baked)
+{
+	int count = openforge_variants_count();
+	int i;
+	int32_t baked = 0;
+
+	if (out_variants_baked)
+		*out_variants_baked = 0;
+	if (!io_ce_buf || !*io_ce_buf || !io_ce_size || count <= 0)
+		return 1;
+
+	for (i = 0; i < count; i++)
+	{
+		struct openforge_variant_entry const *v = openforge_variants_get(i);
+		char slug[64];
+		char var_tag_name[256];
+		char coll_tag_name[256];
+		uint32_t var_foff = 0, var_handle = 0xFFFFFFFFu, var_name_addr = 0;
+		int32_t var_idx;
+		int32_t k;
+
+		if (!v || !v->active || !v->source_tag_path[0])
+			continue;
+
+		of_slugify(v->name, slug, sizeof(slug));
+		snprintf(var_tag_name, sizeof(var_tag_name), "openforge\\variants\\%s", slug);
+
+		var_idx = openforge_cb_clone_tag(
+			io_ce_buf, io_ce_size, tag_data_offset, scnr_off,
+			v->source_group_tag, v->source_tag_path, var_tag_name,
+			&var_foff, &var_handle, &var_name_addr);
+		if (var_idx < 0 || !var_foff || var_foff + sizeof(struct _object_definition) > *io_ce_size)
+			continue;
+
+		/* Scale bounding radii & shader permutation */
+		if (v->scale > 0.05f && v->scale != 1.0f)
+		{
+			uint32_t br_off = var_foff + (uint32_t)offsetof(struct _object_definition, bounding_radius);
+			uint32_t rbr_off = var_foff + (uint32_t)offsetof(struct _object_definition, render_bounding_radius);
+			b_wf32(*io_ce_buf + br_off, b_rf32(*io_ce_buf + br_off) * v->scale);
+			b_wf32(*io_ce_buf + rbr_off, b_rf32(*io_ce_buf + rbr_off) * v->scale);
+		}
+		if (v->color_perm != 0)
+		{
+			uint32_t fp_off = var_foff + (uint32_t)offsetof(struct _object_definition, forced_shader_permutation_index);
+			b_w16(*io_ce_buf + fp_off, (uint16_t)(int16_t)v->color_perm);
+		}
+
+		/* Clone collision_model & apply health/shield multipliers */
+		if (v->health_mult != 1.0f || v->shield_mult != 1.0f)
+		{
+			uint32_t coll_ref_off = var_foff + (uint32_t)offsetof(struct _object_definition, collision_model);
+			uint32_t coll_naddr = b_r32(*io_ce_buf + coll_ref_off + 0x04u);
+			if (coll_naddr >= OF_CE_TAG_BASE)
+			{
+				uint32_t coll_nfoff = tag_data_offset + (coll_naddr - OF_CE_TAG_BASE);
+				if (coll_nfoff < *io_ce_size)
+				{
+					char const *coll_src_name = (char const *)(*io_ce_buf + coll_nfoff);
+					char coll_src_copy[256];
+					uint32_t c_foff = 0, c_handle = 0xFFFFFFFFu, c_naddr = 0;
+					int32_t c_idx;
+					snprintf(coll_src_copy, sizeof(coll_src_copy), "%s", coll_src_name);
+					snprintf(coll_tag_name, sizeof(coll_tag_name), "openforge\\variants\\%s_coll", slug);
+					c_idx = openforge_cb_clone_tag(
+						io_ce_buf, io_ce_size, tag_data_offset, scnr_off,
+						'coll', coll_src_copy, coll_tag_name,
+						&c_foff, &c_handle, &c_naddr);
+					if (c_idx >= 0 && c_foff && c_foff + sizeof(struct collision_model) <= *io_ce_size)
+					{
+						uint32_t hp_off = c_foff + (uint32_t)offsetof(struct collision_model, resistance.maximum_body_vitality);
+						uint32_t sp_off = c_foff + (uint32_t)offsetof(struct collision_model, resistance.maximum_shield_vitality);
+						b_wf32(*io_ce_buf + hp_off, b_rf32(*io_ce_buf + hp_off) * v->health_mult);
+						b_wf32(*io_ce_buf + sp_off, b_rf32(*io_ce_buf + sp_off) * v->shield_mult);
+						/* Re-read coll_ref_off safely after potential realloc inside io_ce_buf */
+						b_w32(*io_ce_buf + coll_ref_off + 0x04u, c_naddr);
+						b_w32(*io_ce_buf + coll_ref_off + 0x0Cu, c_handle);
+					}
+				}
+			}
+		}
+
+		/* Apply vehicle speed multiplier natively to vehicle_definition floats (+0x2F8..+0x304) */
+		if (v->source_group_tag == 'vehi' && v->speed_mult != 1.0f && var_foff + 0x308u <= *io_ce_size)
+		{
+			uint32_t s_off;
+			for (s_off = 0x2F8u; s_off <= 0x304u; s_off += 4u)
+				b_wf32(*io_ce_buf + var_foff + s_off, b_rf32(*io_ce_buf + var_foff + s_off) * v->speed_mult);
+		}
+
+		/* Remap any placed objects referencing the variant display name or tag path */
+		if (io_edits_copy)
+		{
+			for (k = 0; k < io_edits_copy->placed_object_count; k++)
+			{
+				struct forge_placed_object_entry *po = &io_edits_copy->placed_objects[k];
+				if (_stricmp(po->tag_path, v->name) == 0 ||
+					_stricmp(po->tag_path, var_tag_name) == 0)
+				{
+					snprintf(po->tag_path, sizeof(po->tag_path), "%s", var_tag_name);
+				}
+			}
+		}
+		baked++;
+	}
+
+	if (out_variants_baked)
+		*out_variants_baked = baked;
+	return 1;
+}
+
+/* ---------- live budget telemetry */
+
+void openforge_baker_get_budget(struct openforge_budget_info *out)
+{
+	long count = 0;
+	void const *instances;
+	char const *ce_path;
+
+	if (!out)
+		return;
+	memset(out, 0, sizeof(*out));
+	if (mcc_cache_level_name())
+	{
+		out->is_mcc = 1;
+		out->tag_limit_bytes = OPENFORGE_MCC_TAG_BUDGET_BYTES;
+		snprintf(out->format_label, sizeof(out->format_label), "MCC v13");
+	}
+	else
+	{
+		out->is_mcc = 0;
+		out->tag_limit_bytes = OPENFORGE_CE_TAG_BUDGET_BYTES;
+		ce_path = custom_edition_cache_loaded_path();
+		snprintf(out->format_label, sizeof(out->format_label),
+			(ce_path && ce_path[0]) ? "CE v609" : "Xbox->CE");
+	}
+
+	instances = cache_files_tag_instances(&count);
+	/* Approximate live tag heap usage + cloned variants */
+	out->tag_used_bytes = (uint32_t)(count > 0 ? (uint32_t)count * 2048u : 0u) +
+		(uint32_t)openforge_variants_count() * 8192u;
+	if (out->tag_used_bytes > out->tag_limit_bytes)
+		out->tag_used_bytes = out->tag_limit_bytes;
+	out->placed_objects = g_forge.edit_state.placed_object_count;
+	out->variant_count = (int32_t)openforge_variants_count();
+	out->hs_nodes = 0;
+}
+
+/* ---------- format-preserving bake driver */
+
+int openforge_baker_bake_file(
+	char const *src_map_path,
+	struct forge_scenario_edit_state const *edits,
+	char const *output_map_name,
+	char const *dst_map_path,
+	int write_ofproj,
+	char *err_buf,
+	size_t err_buf_sz)
+{
+	uint8_t *src_bytes = NULL;
+	uint32_t src_size = 0;
+	int32_t version;
+	uint8_t *ce_base = NULL;
+	uint32_t ce_base_size = 0;
+	int free_ce_base = 0;
+	uint8_t *baked_buf = NULL;
+	uint32_t baked_size = 0;
+	int ok = 0;
+
+	if (err_buf && err_buf_sz > 0)
+		err_buf[0] = '\0';
+	if (!src_map_path || !dst_map_path || !output_map_name)
+	{
+		snprintf(err_buf, err_buf_sz, "invalid baker arguments");
+		return 0;
+	}
+
+	if (!of_read_entire_file(src_map_path, &src_bytes, &src_size))
+	{
+		snprintf(err_buf, err_buf_sz, "cannot read source map %s", src_map_path);
+		return 0;
+	}
+	if (b_r32(src_bytes + 0x00u) != 0x68656164UL || b_r32(src_bytes + 0x7FCu) != 0x666F6F74UL)
+	{
+		free(src_bytes);
+		snprintf(err_buf, err_buf_sz, "invalid cache header/footer in %s", src_map_path);
+		return 0;
+	}
+	version = b_rs32(src_bytes + 0x04u);
+
+	if (version == 13)
+	{
+		/* Preserve MCC v13 format (never down-convert MCC to CE v609) */
+		char const *lvl = mcc_cache_level_name();
+		free(src_bytes);
+		if (!forge_export_mcc_scenario_map(
+				src_map_path,
+				(lvl && lvl[0]) ? lvl : output_map_name,
+				edits,
+				output_map_name,
+				dst_map_path))
+		{
+			snprintf(err_buf, err_buf_sz, "MCC v13 bake failed");
+			return 0;
+		}
+		if (write_ofproj)
+			of_write_ofproj(dst_map_path, src_map_path, output_map_name, edits);
+		return 1;
+	}
+
+	if (version == CACHE_FILE_VERSION_XBOX)
+	{
+		if (!openforge_transcode_xbox_v5_to_ce_v609(
+				src_bytes, src_size, &ce_base, &ce_base_size, err_buf, err_buf_sz))
+		{
+			free(src_bytes);
+			return 0;
+		}
+		free(src_bytes);
+		src_bytes = NULL;
+		free_ce_base = 1;
+	}
+	else if (version == CACHE_FILE_VERSION_CUSTOM_EDITION)
+	{
+		/* Strip any legacy FLG1 trailer from re-edited CE maps */
+		if (src_size >= 0x800u && b_r32(src_bytes + 0x1FCu) == 0x464C4731u)
+		{
+			uint32_t prev_st = b_r32(src_bytes + 0x1E4u);
+			uint32_t tag_end = b_r32(src_bytes + 0x10u) + b_r32(src_bytes + 0x14u);
+			if (prev_st >= tag_end && prev_st < src_size)
+				src_size = prev_st;
+		}
+		ce_base = src_bytes;
+		ce_base_size = src_size;
+		free_ce_base = 1;
+		src_bytes = NULL;
+	}
+	else
+	{
+		free(src_bytes);
+		snprintf(err_buf, err_buf_sz, "unsupported source cache version %ld", (long)version);
+		return 0;
+	}
+
+	ok = openforge_ce_bake_from_buffer(
+		ce_base,
+		ce_base_size,
+		src_map_path,
+		edits,
+		output_map_name,
+		0 /* ZERO FLG1 trailer for pure vanilla OpenCE compatibility */,
+		&baked_buf,
+		&baked_size);
+	if (free_ce_base && ce_base)
+		free(ce_base);
+	if (!ok || !baked_buf)
+	{
+		if (!err_buf[0])
+			snprintf(err_buf, err_buf_sz, "CE scenario bake failed");
+		return 0;
+	}
+
+	if (!openforge_validate_ce_map_buffer(baked_buf, baked_size, output_map_name, err_buf, err_buf_sz))
+	{
+		free(baked_buf);
+		return 0;
+	}
+
+	if (!of_atomic_write_with_backups(dst_map_path, baked_buf, baked_size))
+	{
+		free(baked_buf);
+		snprintf(err_buf, err_buf_sz, "atomic write failed for %s", dst_map_path);
+		return 0;
+	}
+	free(baked_buf);
+
+	if (write_ofproj)
+		of_write_ofproj(dst_map_path, src_map_path, output_map_name, edits);
+	return 1;
+}
+
+/* ---------- CLI self-test: --openforge-bake-test <src_map> <dst_map> */
+
+int openforge_baker_cli_maybe_run(void)
+{
+	int argc = 0;
+	char **argv = NULL;
+	char const *src_path = NULL;
+	char const *dst_path = NULL;
+	struct forge_scenario_edit_state *edits;
+	char err_buf[512];
+	char out_stem[64];
+	char const *slash;
+	int i, ok;
+	uint8_t *out_bytes = NULL;
+	uint32_t out_size = 0;
+	int v_idx = -1;
+
+	/* Parse Windows command line safely with CommandLineToArgvA fallback */
+	{
+		char const *cmd = openforge_host_command_line();
+		char *copy = _strdup(cmd ? cmd : "");
+		char *p = copy;
+		static char *arg_ptrs[64];
+		while (p && *p && argc < 64)
+		{
+			while (*p == ' ' || *p == '\t') p++;
+			if (!*p) break;
+			if (*p == '"')
+			{
+				p++;
+				arg_ptrs[argc++] = p;
+				while (*p && *p != '"') p++;
+				if (*p == '"') *p++ = '\0';
+			}
+			else
+			{
+				arg_ptrs[argc++] = p;
+				while (*p && *p != ' ' && *p != '\t') p++;
+				if (*p) *p++ = '\0';
+			}
+		}
+		argv = arg_ptrs;
+		for (i = 1; i + 2 < argc; i++)
+		{
+			if (strcmp(argv[i], "--openforge-bake-test") == 0)
+			{
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
+		}
+		if (!src_path || !dst_path)
+		{
+			free(copy);
+			return 0;
+		}
+	}
+
+	slash = strrchr(dst_path, '\\');
+	if (!slash || (strrchr(dst_path, '/') && strrchr(dst_path, '/') > slash))
+		slash = strrchr(dst_path, '/');
+	snprintf(out_stem, sizeof(out_stem), "%s", slash ? slash + 1 : dst_path);
+	{
+		char *dot = strrchr(out_stem, '.');
+		if (dot) *dot = '\0';
+	}
+	if (!out_stem[0])
+		snprintf(out_stem, sizeof(out_stem), "of_test_map");
+
+	edits = (struct forge_scenario_edit_state *)calloc(1, sizeof(*edits));
+	if (!edits)
+	{
+		fprintf(stderr, "OPENFORGE BAKE TEST FAIL: out of memory\n");
+		exit(2);
+	}
+
+	/* Populate deterministic edit state: 1 stock object + 1 cloned Heavy Warthog variant */
+	openforge_variants_clear();
+	{
+		char const *src_vehi = "vehicles\\warthog\\warthog";
+		char const *src_scen = "scenery\\rocks\\boulder\\boulder";
+		uint8_t *hdr_probe = NULL;
+		uint32_t hdr_sz = 0;
+		if (of_read_entire_file(src_path, &hdr_probe, &hdr_sz))
+		{
+			if (b_rs32(hdr_probe + 0x04u) == CACHE_FILE_VERSION_CUSTOM_EDITION)
+			{
+				src_vehi = "vehicles\\warthog\\mp_warthog";
+				src_scen = "scenery\\rocks\\boulder_red\\boulder_red";
+			}
+			free(hdr_probe);
+		}
+
+		openforge_variants_create_from_source(
+			"Heavy Warthog", 'vehi', src_vehi, 0, 1.15f, &v_idx);
+		if (v_idx >= 0)
+		{
+			struct openforge_variant_entry *ve = openforge_variants_get_mut(v_idx);
+			if (ve)
+			{
+				ve->health_mult = 2.0f;
+				ve->shield_mult = 1.5f;
+				ve->speed_mult = 1.25f;
+			}
+		}
+
+		edits->placed_object_count = 2;
+		edits->placed_objects[0].active = 1;
+		edits->placed_objects[0].category = _forge_object_scenery;
+		edits->placed_objects[0].group_tag = 'scen';
+		snprintf(edits->placed_objects[0].tag_path, FORGE_TAG_PATH_MAX, "%s", src_scen);
+		edits->placed_objects[0].x = 40.0f;
+		edits->placed_objects[0].y = -95.0f;
+		edits->placed_objects[0].z = 2.0f;
+		edits->placed_objects[0].scale = 1.0f;
+
+		edits->placed_objects[1].active = 1;
+		edits->placed_objects[1].category = _forge_object_vehicle;
+		edits->placed_objects[1].group_tag = 'vehi';
+		snprintf(edits->placed_objects[1].tag_path, FORGE_TAG_PATH_MAX, "Heavy Warthog");
+		edits->placed_objects[1].x = 44.0f;
+		edits->placed_objects[1].y = -92.0f;
+		edits->placed_objects[1].z = 2.2f;
+		edits->placed_objects[1].scale = 1.15f;
+	}
+
+	err_buf[0] = '\0';
+	ok = openforge_baker_bake_file(src_path, edits, out_stem, dst_path, 1, err_buf, sizeof(err_buf));
+	free(edits);
+	if (!ok)
+	{
+		fprintf(stderr, "OPENFORGE BAKE TEST FAIL: %s\n", err_buf[0] ? err_buf : "bake returned 0");
+		exit(1);
+	}
+
+	/* Read back from disk and run full strict validator + metadata printout */
+	if (!openforge_validate_ce_map_file(dst_path, err_buf, sizeof(err_buf)) ||
+		!of_read_entire_file(dst_path, &out_bytes, &out_size))
+	{
+		fprintf(stderr, "OPENFORGE BAKE TEST VALIDATION FAIL: %s\n", err_buf);
+		exit(1);
+	}
+	{
+		int32_t ver = b_rs32(out_bytes + 0x04u);
+		uint32_t flen = b_r32(out_bytes + 0x08u);
+		uint32_t toff = b_r32(out_bytes + 0x10u);
+		uint32_t tsz = b_r32(out_bytes + 0x14u);
+		uint32_t chk = b_r32(out_bytes + 0x64u);
+		uint32_t flg1 = b_r32(out_bytes + 0x1FCu);
+		int32_t tcnt = (toff + 0x28u <= out_size) ? b_rs32(out_bytes + toff + 0x0Cu) : 0;
+		int found_variant_tag = 0;
+		for (i = 0; i < tcnt && toff + 0x28u + (uint32_t)(i + 1) * 32u <= out_size; i++)
+		{
+			uint32_t naddr = b_r32(out_bytes + toff + 0x28u + (uint32_t)i * 32u + 0x10u);
+			if (naddr >= OF_CE_TAG_BASE)
+			{
+				uint32_t noff = toff + (naddr - OF_CE_TAG_BASE);
+				if (noff < out_size && _stricmp((char const *)(out_bytes + noff), "openforge\\variants\\heavy_warthog") == 0)
+					found_variant_tag = 1;
+			}
+		}
+		printf("OPENFORGE BAKE TEST PASS:\n");
+		printf("  src=%s\n", src_path);
+		printf("  dst=%s\n", dst_path);
+		printf("  version=%ld file_length=%lu tag_off=0x%lX tag_size=%lu (%.2f MB) tag_count=%ld\n",
+			(long)ver, (unsigned long)flen, (unsigned long)toff, (unsigned long)tsz,
+			(double)tsz / (1024.0 * 1024.0), (long)tcnt);
+		printf("  checksum=0x%08lX flg1_sig=0x%08lX (expected 0) variant_tag=%d\n",
+			(unsigned long)chk, (unsigned long)flg1, found_variant_tag);
+		if (flg1 == 0x464C4731u || ver != 609 || tsz > OPENFORGE_CE_TAG_BUDGET_BYTES || !found_variant_tag)
+		{
+			fprintf(stderr, "OPENFORGE BAKE TEST CONTRACT VIOLATION\n");
+			free(out_bytes);
+			exit(1);
+		}
+	}
+	free(out_bytes);
+	exit(0);
+	return 1;
+}

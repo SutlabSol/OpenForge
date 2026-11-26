@@ -272,6 +272,12 @@
   "ce/port/openforge/header_coop_forge.png",
   "ce/port/openforge/header_test_map.png",
   "ce/port/openforge/header_asset_packs.png",
-  "ce/port/openforge/header_uimap_builder.png"
+  "ce/port/openforge/header_uimap_builder.png",
+  "ce/port/openforge/menu_test_solo__0.png",
+  "ce/port/openforge/menu_test_solo__1.png",
+  "ce/port/openforge/menu_test_coop__0.png",
+  "ce/port/openforge/menu_test_coop__1.png",
+  "ce/port/openforge/menu_test_mp__0.png",
+  "ce/port/openforge/menu_test_mp__1.png"
  ]
 }

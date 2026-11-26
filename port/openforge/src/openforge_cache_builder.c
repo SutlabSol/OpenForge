@@ -294,6 +294,73 @@ static void forge_extract_basename(char const *path, char *out_name, size_t max_
 	snprintf(out_name, max_len, "%s", base);
 }
 
+static int forge_source_map_open_memory(
+	uint8_t const *mem_data,
+	uint32_t mem_size,
+	char const *path_hint,
+	struct forge_source_map *map)
+{
+	uint32_t tag_hdr_off;
+	uint32_t inst_addr;
+
+	memset(map, 0, sizeof(*map));
+	if (!mem_data || mem_size < 0x800u)
+		return 0;
+	if (path_hint && path_hint[0])
+	{
+		snprintf(map->path, sizeof(map->path), "%s", path_hint);
+		forge_extract_basename(path_hint, map->filename, sizeof(map->filename));
+	}
+	if (read_u32(mem_data) != CACHE_HEADER_SIGNATURE ||
+		read_u32(mem_data + 0x7FC) != CACHE_FOOTER_SIGNATURE)
+		return 0;
+	map->version = read_s32(mem_data + 0x04);
+	if (map->version != CACHE_VERSION_CE && map->version != CACHE_VERSION_PC)
+		return 0;
+	map->tag_data_offset = read_u32(mem_data + 0x10);
+	map->tag_data_size = read_u32(mem_data + 0x14);
+	memcpy(map->map_name, mem_data + 0x20, 32);
+	map->map_name[31] = 0;
+	map->scenario_type = read_s16(mem_data + 0x60);
+	map->file_size = mem_size;
+	map->data = (uint8_t *)malloc(mem_size);
+	if (!map->data)
+		return 0;
+	memcpy(map->data, mem_data, mem_size);
+
+	if (map->tag_data_offset < 0x800u || map->tag_data_size < 0x28u ||
+		map->tag_data_offset + map->tag_data_size > map->file_size)
+	{
+		free(map->data);
+		map->data = NULL;
+		return 0;
+	}
+	tag_hdr_off = map->tag_data_offset;
+	if (read_u32(map->data + tag_hdr_off + 0x24) != TAG_INDEX_SIGNATURE)
+	{
+		free(map->data);
+		map->data = NULL;
+		return 0;
+	}
+	inst_addr = read_u32(map->data + tag_hdr_off + 0x00);
+	map->scenario_tag_index = read_s32(map->data + tag_hdr_off + 0x04) & 0xFFFF;
+	map->tag_count = read_s32(map->data + tag_hdr_off + 0x0C);
+	map->model_vertex_data_offset = read_u32(map->data + tag_hdr_off + 0x14);
+	map->model_index_data_offset = read_u32(map->data + tag_hdr_off + 0x1C);
+	map->model_data_size = read_u32(map->data + tag_hdr_off + 0x20);
+	map->tag_base_addr = CE_TAG_BASE_ADDR;
+	if (inst_addr < map->tag_base_addr ||
+		map->tag_count <= 0 || map->tag_count > 65535 ||
+		(inst_addr - map->tag_base_addr) + (uint32_t)map->tag_count * TAG_INSTANCE_SIZE > map->tag_data_size)
+	{
+		free(map->data);
+		map->data = NULL;
+		return 0;
+	}
+	map->instances_offset = inst_addr - map->tag_base_addr;
+	return 1;
+}
+
 static int forge_source_map_open(char const *path, struct forge_source_map *map)
 {
 	FILE *f;
@@ -3473,7 +3540,15 @@ static real_vector3d cb_uncompress_int32_to_real_vector3d(uint32_t compressed)
 	return v;
 }
 
+#include "openforge_xbox_to_ce.h"
+#include "openforge_baker.h"
+
 static void cb_uncompress_xbox_model_vertex(uint8_t const *src32, uint8_t *dst68, int32_t node_limit)
+{
+	openforge_uncompress_xbox_model_vertex(src32, dst68, node_limit);
+}
+
+void openforge_uncompress_xbox_model_vertex(uint8_t const *src32, uint8_t *dst68, int32_t node_limit)
 {
 	real_vector3d v;
 	int16_t u_s16, v_s16, w_s16;
@@ -3971,6 +4046,23 @@ static void cb_compute_swizzle_masks(
 }
 
 static uint8_t *cb_unpack_xbox_bitmap_to_ce(
+	uint8_t const *xbox_pixels,
+	uint32_t xbox_pixel_bytes,
+	int16_t width,
+	int16_t height,
+	int16_t depth,
+	int16_t type,
+	int16_t format,
+	uint16_t flags,
+	int16_t mipmap_count,
+	uint32_t *out_ce_size)
+{
+	return openforge_unpack_xbox_bitmap_to_ce(
+		xbox_pixels, xbox_pixel_bytes, width, height, depth,
+		type, format, flags, mipmap_count, out_ce_size);
+}
+
+uint8_t *openforge_unpack_xbox_bitmap_to_ce(
 	uint8_t const *xbox_pixels,
 	uint32_t xbox_pixel_bytes,
 	int16_t width,
@@ -4982,6 +5074,90 @@ static int32_t out_map_bake_xbox_tag_closure(
 	return root_baked_idx;
 }
 
+int32_t openforge_cb_clone_tag(
+	uint8_t **io_buf,
+	uint32_t *io_size,
+	uint32_t tag_data_offset,
+	uint32_t scnr_off,
+	uint32_t group_tag,
+	char const *source_tag_path,
+	char const *new_tag_name,
+	uint32_t *out_def_foff,
+	uint32_t *out_handle,
+	uint32_t *out_name_addr)
+{
+	struct forge_byte_buf wrap;
+	int32_t tag_count, i, src_idx = -1, cloned_idx;
+	uint32_t io, g0, g1, g2, daddr, src_foff, new_foff;
+	struct tag_schema_group const *sgrp;
+	uint32_t root_sz;
+
+	if (out_def_foff) *out_def_foff = 0;
+	if (out_handle) *out_handle = 0xFFFFFFFFu;
+	if (out_name_addr) *out_name_addr = 0;
+	if (!io_buf || !*io_buf || !io_size || !source_tag_path || !new_tag_name)
+		return -1;
+
+	wrap.data = *io_buf;
+	wrap.size = *io_size;
+	wrap.capacity = *io_size;
+
+	tag_count = read_s32(wrap.data + tag_data_offset + 0x0Cu);
+	for (i = 0; i < tag_count; i++)
+	{
+		uint32_t eio = tag_data_offset + 0x28u + (uint32_t)i * 32u;
+		uint32_t eg = read_u32(wrap.data + eio + 0x00u);
+		uint32_t naddr = read_u32(wrap.data + eio + 0x10u);
+		char const *nm;
+		if (eio + 32u > wrap.size || !forge_groups_compatible(eg, group_tag) || naddr < CE_TAG_BASE_ADDR)
+			continue;
+		if (tag_data_offset + (naddr - CE_TAG_BASE_ADDR) >= wrap.size)
+			continue;
+		nm = (char const *)(wrap.data + tag_data_offset + (naddr - CE_TAG_BASE_ADDR));
+		if (_stricmp(nm, new_tag_name) == 0)
+		{
+			uint32_t d = read_u32(wrap.data + eio + 0x14u);
+			if (out_def_foff && d >= CE_TAG_BASE_ADDR)
+				*out_def_foff = tag_data_offset + (d - CE_TAG_BASE_ADDR);
+			if (out_handle) *out_handle = read_u32(wrap.data + eio + 0x0Cu);
+			if (out_name_addr) *out_name_addr = naddr;
+			return i;
+		}
+		if (src_idx < 0 && _stricmp(nm, source_tag_path) == 0)
+			src_idx = i;
+	}
+	if (src_idx < 0)
+		return -1;
+
+	io = tag_data_offset + 0x28u + (uint32_t)src_idx * 32u;
+	g0 = read_u32(wrap.data + io + 0x00u);
+	g1 = read_u32(wrap.data + io + 0x04u);
+	g2 = read_u32(wrap.data + io + 0x08u);
+	daddr = read_u32(wrap.data + io + 0x14u);
+	sgrp = forge_schema_group_get(g0);
+	if (!sgrp || !sgrp->definition || sgrp->definition->size <= 0 || daddr < CE_TAG_BASE_ADDR)
+		return -1;
+	root_sz = (uint32_t)sgrp->definition->size;
+	src_foff = tag_data_offset + (daddr - CE_TAG_BASE_ADDR);
+	if (src_foff + root_sz > wrap.size)
+		return -1;
+
+	new_foff = buf_alloc(&wrap, root_sz, 4);
+	if (!new_foff || !wrap.data)
+		return -1;
+	memcpy(wrap.data + new_foff, wrap.data + src_foff, root_sz);
+	out_map_clone_schema_blocks(&wrap, tag_data_offset, sgrp->definition, new_foff, 1);
+
+	cloned_idx = out_map_alloc_tag_instance(
+		&wrap, tag_data_offset, scnr_off, g0, g1, g2,
+		new_tag_name, new_foff, 0u, out_handle, out_name_addr);
+
+	*io_buf = wrap.data;
+	*io_size = wrap.size;
+	if (out_def_foff) *out_def_foff = new_foff;
+	return cloned_idx;
+}
+
 static int32_t out_map_clone_vehicle_tag_for_mp(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,
@@ -5353,6 +5529,7 @@ static int append_forge_map_metadata_and_preview_trailer(
 		uint32_t o = buf_alloc(&state_buf, (uint32_t)line_len, 1);
 		if (state_buf.data) memcpy(state_buf.data + o, line, (size_t)line_len);
 	}
+
 	if (edits)
 	{
 		for (i = 0; i < edits->default_edit_count; i++)
@@ -6226,10 +6403,15 @@ static void cb_undo_previous_flg1_edits(
 	}
 }
 
-int forge_export_scenario_map(
+int openforge_ce_bake_from_buffer(
+	uint8_t const *ce_base_data,
+	uint32_t ce_base_size,
 	char const *base_map_path,
 	struct forge_scenario_edit_state const *edits,
-	char const *output_map_name)
+	char const *output_map_name,
+	int append_flg1_trailer,
+	uint8_t **out_ce_buf,
+	uint32_t *out_ce_size)
 {
 	struct forge_source_map base_map;
 	struct forge_byte_buf out;
@@ -6237,7 +6419,6 @@ int forge_export_scenario_map(
 	struct forge_byte_buf extra_strips;
 	struct forge_pending_bake_obj *pending_objs = NULL;
 	int pending_count = 0;
-	char map_path[512];
 	uint8_t const *scnr_inst;
 	uint32_t scnr_addr, scnr_off, scnr_foff;
 	uint32_t orig_vtx_off, orig_vtx_size, orig_model_size, orig_idx_off, orig_idx_size;
@@ -6246,51 +6427,32 @@ int forge_export_scenario_map(
 	uint8_t *prev_media_buf = NULL;
 	uint32_t prev_media_size = 0;
 	char *prev_state_text = NULL;
+	struct forge_scenario_edit_state *edits_mut = NULL;
 	int32_t i, j;
-	FILE *f;
 
-	if (!base_map_path || !output_map_name)
+	if (out_ce_buf) *out_ce_buf = NULL;
+	if (out_ce_size) *out_ce_size = 0;
+	if (!ce_base_data || ce_base_size < 0x800u || !output_map_name || !out_ce_buf || !out_ce_size)
 		return 0;
 
-#undef _mkdir
-#undef mkdir
-	FORGE_MKDIR("d:\\custom_maps");
-	FORGE_MKDIR("custom_maps");
-
-	/* Ensure we open a Custom Edition (v609) base map container matching the current map (or fall back to OpenCE's Xbox v5 map) */
-	if (!forge_source_map_open(base_map_path, &base_map) || base_map.version != CACHE_VERSION_CE)
+	if (!forge_source_map_open_memory(ce_base_data, ce_base_size, base_map_path, &base_map))
+		return 0;
+	if (base_map.version != CACHE_VERSION_CE)
 	{
-		char want_file[128];
-		char h_xbox[160];
-		char cand_path[512];
-		forge_extract_basename(base_map_path, want_file, sizeof(want_file));
-		if (base_map.data)
-			forge_source_map_close(&base_map);
-		if (!want_file[0])
-			snprintf(want_file, sizeof(want_file), "bloodgulch.map");
+		forge_source_map_close(&base_map);
+		return 0;
+	}
 
-		snprintf(h_xbox, sizeof(h_xbox), "h:\\maps\\%s", want_file);
-		platform_translate_path(h_xbox, cand_path, sizeof(cand_path));
-		if (!forge_source_map_open(cand_path, &base_map) || base_map.version != CACHE_VERSION_CE)
+	if (edits)
+	{
+		edits_mut = (struct forge_scenario_edit_state *)malloc(sizeof(*edits_mut));
+		if (!edits_mut)
 		{
-			if (base_map.data) forge_source_map_close(&base_map);
-			snprintf(cand_path, sizeof(cand_path), "C:/Program Files (x86)/Microsoft Games/Halo Custom Edition/maps/%s", want_file);
-			if (!forge_source_map_open(cand_path, &base_map) || base_map.version != CACHE_VERSION_CE)
-			{
-				if (base_map.data) forge_source_map_close(&base_map);
-				snprintf(cand_path, sizeof(cand_path), "C:/Program Files/Microsoft Games/Halo Custom Edition/maps/%s", want_file);
-				if (!forge_source_map_open(cand_path, &base_map) || base_map.version != CACHE_VERSION_CE)
-				{
-					if (base_map.data) forge_source_map_close(&base_map);
-					snprintf(cand_path, sizeof(cand_path), "custom_maps/%s", want_file);
-					if (!forge_source_map_open(cand_path, &base_map) || base_map.version != CACHE_VERSION_CE)
-					{
-						if (base_map.data) forge_source_map_close(&base_map);
-						return forge_build_xbox_flg1_map(want_file, base_map_path, output_map_name, edits);
-					}
-				}
-			}
+			forge_source_map_close(&base_map);
+			return 0;
 		}
+		memcpy(edits_mut, edits, sizeof(*edits_mut));
+		edits = edits_mut;
 	}
 
 	scnr_inst = src_tag_instance(&base_map, base_map.scenario_tag_index);
@@ -6744,6 +6906,14 @@ int forge_export_scenario_map(
 		}
 	}
 
+	if (edits_mut)
+	{
+		int32_t variants_baked = 0;
+		openforge_baker_apply_variants_to_ce(
+			&out.data, &out.size, tag_data_offset, scnr_off, edits_mut, &variants_baked);
+		out.capacity = out.size;
+	}
+
 	if (edits)
 	{
 		/* 1. Apply edits/deletions to default scenario objects */
@@ -6924,6 +7094,8 @@ int forge_export_scenario_map(
 				}
 				if (tag_idx < 0)
 					tag_idx = src_map_find_tag_or_variant(&base_map, g, po->tag_path);
+				if (tag_idx < 0)
+					tag_idx = out_map_find_tag(&out, tag_data_offset, g, po->tag_path);
 				if (tag_idx >= 0)
 				{
 					int16_t pal;
@@ -7038,20 +7210,31 @@ int forge_export_scenario_map(
 		buf_free(&s_cb_raw_media);
 		s_cb_media_patch_count = 0;
 
-		if (!append_forge_map_metadata_and_preview_trailer(
-				&out,
-				output_map_name,
-				base_map.map_name,
-				base_map_path,
-				edits,
-				&base_map,
-				pending_objs,
-				pending_count,
-				0u))
+		if (append_flg1_trailer)
 		{
-			free(pending_objs);
-			forge_source_map_close(&base_map);
-			return 0;
+			if (!append_forge_map_metadata_and_preview_trailer(
+					&out,
+					output_map_name,
+					base_map.map_name,
+					base_map_path,
+					edits,
+					&base_map,
+					pending_objs,
+					pending_count,
+					0u))
+			{
+				if (edits_mut) free(edits_mut);
+				free(pending_objs);
+				buf_free(&out);
+				forge_source_map_close(&base_map);
+				return 0;
+			}
+		}
+		else
+		{
+			/* Pure vanilla CE v609: keep header [0x68..0x7FB] clean with zero FLG1 trailer */
+			if (out.size >= 0x800u)
+				memset(out.data + 0x68u, 0, 0x800u - 4u - 0x68u);
 		}
 
 		write_s32(out.data + 0x04u, CACHE_VERSION_CE);
@@ -7059,9 +7242,6 @@ int forge_export_scenario_map(
 		write_u32(out.data + 0x0Cu, 0);
 		write_u32(out.data + 0x10u, tag_data_offset);
 		write_u32(out.data + 0x14u, tag_data_end_foff - tag_data_offset);
-		write_s16(out.data + 0x60u, 1); /* _scenario_type_multiplayer */
-		if (scnr_foff + 4u <= out.size)
-			write_s16(out.data + scnr_foff + 0x00u, 1);
 		write_u32(out.data + 0x7FCu, CACHE_FOOTER_SIGNATURE);
 
 		/* Update Custom Edition CRC-32 checksum (+0x64) across BSPs + model data + tag data */
@@ -7077,6 +7257,7 @@ int forge_export_scenario_map(
 			memset(&verify_id, 0, sizeof(verify_id));
 			if (cache_file_identify(&mem_src, &verify_id) != _cache_file_status_ok)
 			{
+				if (edits_mut) free(edits_mut);
 				free(pending_objs);
 				buf_free(&out);
 				forge_source_map_close(&base_map);
@@ -7085,42 +7266,40 @@ int forge_export_scenario_map(
 		}
 	}
 
+	if (edits_mut) free(edits_mut);
 	free(pending_objs);
-
-	snprintf(map_path, sizeof(map_path), "custom_maps/%s.map", output_map_name);
-	/* Remove any legacy external .bmp / .txt / sidecar files for this map */
-	{
-		char legacy_path[512];
-		snprintf(legacy_path, sizeof(legacy_path), "custom_maps/%s.bmp", output_map_name);
-		remove(legacy_path);
-		snprintf(legacy_path, sizeof(legacy_path), "custom_maps/%s.txt", output_map_name);
-		remove(legacy_path);
-		snprintf(legacy_path, sizeof(legacy_path), "forge_maps/%s/%s.map", output_map_name, output_map_name);
-		remove(legacy_path);
-		snprintf(legacy_path, sizeof(legacy_path), "forge_maps/%s/%s.bmp", output_map_name, output_map_name);
-		remove(legacy_path);
-		snprintf(legacy_path, sizeof(legacy_path), "forge_maps/%s/%s.txt", output_map_name, output_map_name);
-		remove(legacy_path);
-	}
-
-	f = fopen(map_path, "wb");
-	if (!f)
-	{
-		buf_free(&out);
-		forge_source_map_close(&base_map);
-		return 0;
-	}
-	if (fwrite(out.data, 1, out.size, f) != out.size)
-	{
-		fclose(f);
-		buf_free(&out);
-		forge_source_map_close(&base_map);
-		return 0;
-	}
-	fclose(f);
-	buf_free(&out);
 	forge_source_map_close(&base_map);
+	*out_ce_buf = out.data;
+	*out_ce_size = out.size;
+	out.data = NULL;
 	return 1;
+}
+
+int forge_export_scenario_map(
+	char const *base_map_path,
+	struct forge_scenario_edit_state const *edits,
+	char const *output_map_name)
+{
+	char map_path[512];
+	char err_buf[256];
+
+	if (!base_map_path || !output_map_name)
+		return 0;
+
+#undef _mkdir
+#undef mkdir
+	FORGE_MKDIR("d:\\custom_maps");
+	FORGE_MKDIR("custom_maps");
+	snprintf(map_path, sizeof(map_path), "custom_maps/%s.map", output_map_name);
+	err_buf[0] = '\0';
+	return openforge_baker_bake_file(
+		base_map_path,
+		edits,
+		output_map_name,
+		map_path,
+		1,
+		err_buf,
+		sizeof(err_buf));
 }
 
 /* ---------- a map made on an MCC map

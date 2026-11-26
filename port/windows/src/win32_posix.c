@@ -608,3 +608,21 @@ int mprotect(void *address, size_t length, int protection)
 	}
 	return 0;
 }
+
+#ifdef OPENFORGE_BUILD
+char const *openforge_host_command_line(void)
+{
+	return GetCommandLineA();
+}
+
+void *openforge_host_valloc(void *addr, size_t size)
+{
+	return VirtualAlloc(addr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+}
+
+void openforge_host_vfree(void *addr)
+{
+	if (addr)
+		VirtualFree(addr, 0, MEM_RELEASE);
+}
+#endif

@@ -5693,6 +5693,14 @@ static int try_resolve_clean_ce_map_by_stem(char const *stem, char *out_path, si
 	return 0;
 }
 
+static void resolve_current_base_map_path(char *out_path, size_t out_sz);
+void openforge_resolve_current_base_map_path(char *out_path, size_t out_sz)
+{
+	if (out_path && out_sz > 0)
+		out_path[0] = '\0';
+	resolve_current_base_map_path(out_path, out_sz);
+}
+
 static void resolve_current_base_map_path(char *out_path, size_t out_sz)
 {
 	char const *ce_loaded = custom_edition_cache_loaded_path();

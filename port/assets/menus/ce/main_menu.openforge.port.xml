@@ -22,6 +22,18 @@
 		<frame png="ce/port/openforge/menu_uimap_builder__0.png" width="320" height="64"/>
 		<frame png="ce/port/openforge/menu_uimap_builder__1.png" width="320" height="64"/>
 	</bitmap>
+	<bitmap name="openforge/menu_test_solo">
+		<frame png="ce/port/openforge/menu_test_solo__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_test_solo__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_test_coop">
+		<frame png="ce/port/openforge/menu_test_coop__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_test_coop__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_test_mp">
+		<frame png="ce/port/openforge/menu_test_mp__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_test_mp__1.png" width="320" height="64"/>
+	</bitmap>
 	<bitmap name="openforge/header_edit_map">
 		<frame png="ce/port/openforge/header_edit_map.png" width="512" height="64"/>
 	</bitmap>
@@ -39,7 +51,7 @@
 	</bitmap>
 
 	<!-- Main Menu Root -->
-	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v0.2.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
+	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v0.3.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
 	</widget>
 	<widget name="main_menu/openforge_main_menu" width="640" height="480" flags="pass_unhandled_to_focused_child">
 		<on event="created" run="main menu intialize" label="ring_loop"/>
@@ -116,20 +128,50 @@
 		<child widget="main_menu/blueline" x="64" y="222"/>
 	</widget>
 
-	<!-- Test Map Screen (Phase 0 placeholder; Phase 2 connects live Vanilla Test Runner) -->
+	<!-- Test Map Screen (Vanilla OpenCE Protocol Launcher) -->
 	<widget name="main_menu/openforge/header_test_map" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_test_map">
 	</widget>
-	<widget name="main_menu/openforge/test_map_body" type="text" controller="1" left="68" top="110" width="504" height="220" text="TEST MAP LAUNCHER (VANILLA PROTOCOL)\n\nLaunches your baked OpenForge map under standard OpenCE networking so friends running vanilla halo.exe can join directly via Solo, Co-Op Invite, or Multiplayer Gametypes.\n\nFull launcher wires in Phase 2." font="ui\large_ui" color="#FF6EC6FF">
+	<widget name="main_menu/openforge/test_map_body" type="text" controller="1" left="68" top="92" width="504" height="90" text="TEST MAP LAUNCHER (VANILLA PROTOCOL)\nRuns your baked OpenForge map under standard OpenCE networking so friends on vanilla halo.exe can join Solo, Co-Op Invite, or Multiplayer." font="ui\small_ui" color="#FF6EC6FF">
+	</widget>
+	<widget name="main_menu/openforge/test_solo_item" type="text" width="320" height="33" bitmap="openforge/menu_test_solo">
+		<on event="a" run="openforge test solo"/>
+		<on event="a" run="new game if no plyr profiles" open="main_menu/solo_level_select/solo_level_select_screen" branch="true"/>
+		<on event="start" run="openforge test solo"/>
+		<on event="start" run="new game if no plyr profiles" open="main_menu/solo_level_select/solo_level_select_screen" branch="true"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+		<conditional widget="main_menu/new_campaign_creating_profile" if_failed="true"/>
+	</widget>
+	<widget name="main_menu/openforge/test_coop_item" type="text" width="320" height="33" bitmap="openforge/menu_test_coop">
+		<on event="a" run="openforge test coop"/>
+		<on event="a" run="port coop begin" open="main_menu/multiplayer_type_select/coop/player_2_profile_screen" branch="true"/>
+		<on event="start" run="openforge test coop"/>
+		<on event="start" run="port coop begin" open="main_menu/multiplayer_type_select/coop/player_2_profile_screen" branch="true"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+		<conditional widget="main_menu/profile_manager/multiplayer_creating_profile" if_failed="true"/>
+	</widget>
+	<widget name="main_menu/openforge/test_mp_item" type="text" width="320" height="33" bitmap="openforge/menu_test_mp">
+		<on event="a" run="openforge test mp"/>
+		<on event="a" run="new game if no plyr profiles" open="main_menu/multiplayer_type_select/multiplayer_type_select_screen" branch="true"/>
+		<on event="start" run="openforge test mp"/>
+		<on event="start" run="new game if no plyr profiles" open="main_menu/multiplayer_type_select/multiplayer_type_select_screen" branch="true"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+		<conditional widget="main_menu/profile_manager/multiplayer_creating_profile" if_failed="true"/>
 	</widget>
 	<widget name="main_menu/openforge/test_map_bar" type="column_list" width="640" height="28" flags="pass_unhandled_to_focused_child left_right_tabs_items">
 		<child widget="common_button_back" x="510" y="1"/>
+	</widget>
+	<widget name="main_menu/openforge/test_map_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+		<child widget="main_menu/openforge/test_solo_item" x="160" y="210"/>
+		<child widget="main_menu/openforge/test_coop_item" x="160" y="250"/>
+		<child widget="main_menu/openforge/test_mp_item" x="160" y="290"/>
+		<child widget="main_menu/openforge/test_map_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/openforge/test_map_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 		<on event="b" run="openforge edit mode select" back="true"/>
 		<on event="back" run="openforge edit mode select" back="true"/>
 		<child widget="main_menu/openforge/header_test_map"/>
 		<child widget="main_menu/openforge/test_map_body"/>
-		<child widget="main_menu/openforge/test_map_bar" y="414"/>
+		<child widget="main_menu/openforge/test_map_list"/>
 	</widget>
 
 	<!-- Asset Packs Placeholder Screen (Phase 6) -->
