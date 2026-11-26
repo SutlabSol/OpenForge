@@ -155,6 +155,26 @@ def build_xml(version: str) -> str:
 \t\t<frame png="ce/port/openforge/menu_test_mp__0.png" width="320" height="64"/>
 \t\t<frame png="ce/port/openforge/menu_test_mp__1.png" width="320" height="64"/>
 \t</bitmap>
+\t<bitmap name="openforge/menu_uimap_launch">
+\t\t<frame png="ce/port/openforge/menu_uimap_launch__0.png" width="320" height="64"/>
+\t\t<frame png="ce/port/openforge/menu_uimap_launch__1.png" width="320" height="64"/>
+\t</bitmap>
+\t<bitmap name="openforge/menu_uimap_apply">
+\t\t<frame png="ce/port/openforge/menu_uimap_apply__0.png" width="320" height="64"/>
+\t\t<frame png="ce/port/openforge/menu_uimap_apply__1.png" width="320" height="64"/>
+\t</bitmap>
+\t<bitmap name="openforge/menu_uimap_restore">
+\t\t<frame png="ce/port/openforge/menu_uimap_restore__0.png" width="320" height="64"/>
+\t\t<frame png="ce/port/openforge/menu_uimap_restore__1.png" width="320" height="64"/>
+\t</bitmap>
+\t<bitmap name="openforge/menu_packs_open">
+\t\t<frame png="ce/port/openforge/menu_packs_open__0.png" width="320" height="64"/>
+\t\t<frame png="ce/port/openforge/menu_packs_open__1.png" width="320" height="64"/>
+\t</bitmap>
+\t<bitmap name="openforge/menu_packs_rescan">
+\t\t<frame png="ce/port/openforge/menu_packs_rescan__0.png" width="320" height="64"/>
+\t\t<frame png="ce/port/openforge/menu_packs_rescan__1.png" width="320" height="64"/>
+\t</bitmap>
 \t<bitmap name="openforge/header_edit_map">
 \t\t<frame png="ce/port/openforge/header_edit_map.png" width="512" height="64"/>
 \t</bitmap>
@@ -306,17 +326,32 @@ def build_xml(version: str) -> str:
 \t\t<child widget="main_menu/openforge/test_map_list"/>
 \t</widget>
 
-\t<!-- Asset Packs Placeholder Screen (Phase 6) -->
+\t<!-- Asset Packs Screen (Phase 6) -->
 \t<widget name="main_menu/openforge/header_asset_packs" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_asset_packs">
 \t</widget>
-\t<widget name="main_menu/openforge/asset_packs_body" type="text" controller="1" left="68" top="110" width="504" height="220" text="COMMUNITY ASSET PACK VAULT\\n\\nBrowse, verify SHA-256 hashes, and install curated community asset packs from GitHub.\\n\\nScheduled for Phase 6." font="ui\\large_ui" color="#FF6EC6FF">
+\t<widget name="main_menu/openforge/asset_packs_body" type="text" controller="1" left="68" top="88" width="504" height="96" text="COMMUNITY ASSET PACK VAULT (.OFPACK)\\nManage Zstd deduplicated packs in OpenForge_data\\\\packs\\\\ and catalog.json. Shared tag chunks are stored once cleanly." font="ui\\small_ui" color="#FF6EC6FF">
+\t</widget>
+\t<widget name="main_menu/openforge/packs_open_item" type="text" width="320" height="33" bitmap="openforge/menu_packs_open">
+\t\t<on event="a" run="openforge packs open"/>
+\t\t<on event="start" run="openforge packs open"/>
+\t\t<on event="left_mouse" run="mouse emit accept event"/>
+\t</widget>
+\t<widget name="main_menu/openforge/packs_rescan_item" type="text" width="320" height="33" bitmap="openforge/menu_packs_rescan">
+\t\t<on event="a" run="openforge packs rescan"/>
+\t\t<on event="start" run="openforge packs rescan"/>
+\t\t<on event="left_mouse" run="mouse emit accept event"/>
+\t</widget>
+\t<widget name="main_menu/openforge/asset_packs_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+\t\t<child widget="main_menu/openforge/packs_open_item" x="160" y="210"/>
+\t\t<child widget="main_menu/openforge/packs_rescan_item" x="160" y="248"/>
+\t\t<child widget="main_menu/openforge/test_map_bar" y="414"/>
 \t</widget>
 \t<widget name="main_menu/openforge/asset_packs_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 \t\t<on event="b" back="true"/>
 \t\t<on event="back" back="true"/>
 \t\t<child widget="main_menu/openforge/header_asset_packs"/>
 \t\t<child widget="main_menu/openforge/asset_packs_body"/>
-\t\t<child widget="main_menu/openforge/test_map_bar" y="414"/>
+\t\t<child widget="main_menu/openforge/asset_packs_list"/>
 \t</widget>
 
 \t<!-- UI.Map Scene Builder Screen (Phase 5) -->
@@ -372,13 +407,26 @@ def main() -> None:
     generated += render_menu_button("LAUNCH SCENE BUILDER", "menu_uimap_launch")
     generated += render_menu_button("APPLY CUSTOM UI.MAP", "menu_uimap_apply")
     generated += render_menu_button("RESTORE STOCK UI.MAP", "menu_uimap_restore")
+    generated += render_menu_button("OPEN PACK VAULT", "menu_packs_open")
+    generated += render_menu_button("RESCAN PACKS", "menu_packs_rescan")
     generated.append(render_header("EDIT MAP", "header_edit_map.png"))
     generated.append(render_header("CO-OP FORGE", "header_coop_forge.png"))
     generated.append(render_header("TEST MAP", "header_test_map.png"))
     generated.append(render_header("ASSET PACKS", "header_asset_packs.png"))
     generated.append(render_header("UI.MAP BUILDER", "header_uimap_builder.png"))
 
-    XML_PATH.write_text(build_xml(read_version()), encoding="utf-8")
+    xml_text = build_xml(read_version())
+    import re as _re
+    declared_bitmaps = set(_re.findall(r'<bitmap name="(openforge/[^"]+)">', xml_text))
+    used_bitmaps = set(_re.findall(r'bitmap="(openforge/[^"]+)"', xml_text))
+    missing_bitmaps = sorted(used_bitmaps - declared_bitmaps)
+    if missing_bitmaps:
+        raise RuntimeError(f"XML references undeclared bitmaps: {missing_bitmaps}")
+    for png_rel in _re.findall(r'png="(ce/port/openforge/[^"]+)"', xml_text):
+        if not (MENUS_DIR / png_rel).is_file():
+            raise RuntimeError(f"XML references missing PNG: {MENUS_DIR / png_rel}")
+
+    XML_PATH.write_text(xml_text, encoding="utf-8")
 
     data = json.loads(MENUS_JSON.read_text(encoding="utf-8"))
     files = list(data["files"])

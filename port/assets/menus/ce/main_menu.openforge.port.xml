@@ -42,6 +42,26 @@
 		<frame png="ce/port/openforge/menu_test_mp__0.png" width="320" height="64"/>
 		<frame png="ce/port/openforge/menu_test_mp__1.png" width="320" height="64"/>
 	</bitmap>
+	<bitmap name="openforge/menu_uimap_launch">
+		<frame png="ce/port/openforge/menu_uimap_launch__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_uimap_launch__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_uimap_apply">
+		<frame png="ce/port/openforge/menu_uimap_apply__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_uimap_apply__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_uimap_restore">
+		<frame png="ce/port/openforge/menu_uimap_restore__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_uimap_restore__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_packs_open">
+		<frame png="ce/port/openforge/menu_packs_open__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_packs_open__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_packs_rescan">
+		<frame png="ce/port/openforge/menu_packs_rescan__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_packs_rescan__1.png" width="320" height="64"/>
+	</bitmap>
 	<bitmap name="openforge/header_edit_map">
 		<frame png="ce/port/openforge/header_edit_map.png" width="512" height="64"/>
 	</bitmap>
@@ -59,7 +79,7 @@
 	</bitmap>
 
 	<!-- Main Menu Root -->
-	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v0.6.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
+	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v0.7.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
 	</widget>
 	<widget name="main_menu/openforge_main_menu" width="640" height="480" flags="pass_unhandled_to_focused_child">
 		<on event="created" run="main menu intialize" label="ring_loop"/>
@@ -193,17 +213,32 @@
 		<child widget="main_menu/openforge/test_map_list"/>
 	</widget>
 
-	<!-- Asset Packs Placeholder Screen (Phase 6) -->
+	<!-- Asset Packs Screen (Phase 6) -->
 	<widget name="main_menu/openforge/header_asset_packs" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_asset_packs">
 	</widget>
-	<widget name="main_menu/openforge/asset_packs_body" type="text" controller="1" left="68" top="110" width="504" height="220" text="COMMUNITY ASSET PACK VAULT\n\nBrowse, verify SHA-256 hashes, and install curated community asset packs from GitHub.\n\nScheduled for Phase 6." font="ui\large_ui" color="#FF6EC6FF">
+	<widget name="main_menu/openforge/asset_packs_body" type="text" controller="1" left="68" top="88" width="504" height="96" text="COMMUNITY ASSET PACK VAULT (.OFPACK)\nManage Zstd deduplicated packs in OpenForge_data\\packs\\ and catalog.json. Shared tag chunks are stored once cleanly." font="ui\small_ui" color="#FF6EC6FF">
+	</widget>
+	<widget name="main_menu/openforge/packs_open_item" type="text" width="320" height="33" bitmap="openforge/menu_packs_open">
+		<on event="a" run="openforge packs open"/>
+		<on event="start" run="openforge packs open"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/openforge/packs_rescan_item" type="text" width="320" height="33" bitmap="openforge/menu_packs_rescan">
+		<on event="a" run="openforge packs rescan"/>
+		<on event="start" run="openforge packs rescan"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/openforge/asset_packs_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+		<child widget="main_menu/openforge/packs_open_item" x="160" y="210"/>
+		<child widget="main_menu/openforge/packs_rescan_item" x="160" y="248"/>
+		<child widget="main_menu/openforge/test_map_bar" y="414"/>
 	</widget>
 	<widget name="main_menu/openforge/asset_packs_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
 		<on event="b" back="true"/>
 		<on event="back" back="true"/>
 		<child widget="main_menu/openforge/header_asset_packs"/>
 		<child widget="main_menu/openforge/asset_packs_body"/>
-		<child widget="main_menu/openforge/test_map_bar" y="414"/>
+		<child widget="main_menu/openforge/asset_packs_list"/>
 	</widget>
 
 	<!-- UI.Map Scene Builder Screen (Phase 5) -->

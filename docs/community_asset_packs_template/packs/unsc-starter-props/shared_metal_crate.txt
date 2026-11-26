@@ -1,0 +1,4 @@
+OPENFORGE_SHARED_DETAIL_SHADER_BLOCK_V1
+This shared asset chunk intentionally appears in both starter packs to verify FNV1a-64 + CRC32 cross-pack deduplication inside OpenForge_data/cache/shared.oftp.
+detail_scale=4.0;bump_strength=0.85;material=metal_titanium_a;
+OPENFORGE_SHARED_DETAIL_SHADER_BLOCK_V1

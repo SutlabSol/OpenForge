@@ -113,6 +113,7 @@ int openforge_ui_builder_override_camera(void *out_observer_result);
 /* Xbox v5 Validator, Exporter & Non-Destructive Backup/Apply/Restore */
 int openforge_ui_builder_validate_xbox_v5(char const *ui_path, char *err_buf, size_t err_sz);
 int openforge_ui_builder_export_xbox_v5(char const *src_ui_path, char const *dst_ui_path, char *err_buf, size_t err_sz);
+int openforge_ui_builder_export_mod(char const *mod_name_opt, char *err_buf, size_t err_sz);
 int openforge_ui_builder_apply_to_maps_dir(char const *maps_dir_opt, char *err_buf, size_t err_sz);
 int openforge_ui_builder_restore_stock(char const *maps_dir_opt, char *err_buf, size_t err_sz);
 int openforge_ui_builder_has_stock_backup(char const *maps_dir_opt);

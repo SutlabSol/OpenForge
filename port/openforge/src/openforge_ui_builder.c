@@ -390,7 +390,7 @@ static int ui_tab_row_count(int tab)
 	case OF_UI_TAB_CAMERA:    return 10;
 	case OF_UI_TAB_SCENERY:   return 8;
 	case OF_UI_TAB_AUDIO:     return 3;
-	case OF_UI_TAB_EXPORT:    return 4;
+	case OF_UI_TAB_EXPORT:    return 5;
 	default:                  return 1;
 	}
 }
@@ -577,6 +577,14 @@ void openforge_ui_builder_input(int up, int down, int left, int right, int tab_p
 				snprintf(s_ui.status, sizeof(s_ui.status), "Restored Stock ui.map from ui.map.stock.bak!");
 			else
 				snprintf(s_ui.status, sizeof(s_ui.status), "Restore Failed: %s", err[0] ? err : "error");
+		}
+		else if (*cur == 4 && enter)
+		{
+			char err[256] = "";
+			if (openforge_ui_builder_export_mod("OpenForge_CustomUI", err, sizeof(err)))
+				snprintf(s_ui.status, sizeof(s_ui.status), "Exported mods/OpenForge_CustomUI & OpenForge_data/exports/ui!");
+			else
+				snprintf(s_ui.status, sizeof(s_ui.status), "Mod Export Failed: %s", err[0] ? err : "error");
 		}
 	}
 }
@@ -810,6 +818,7 @@ void openforge_ui_builder_draw(short win_x0, short win_y0, short win_x1, short w
 			case 1: snprintf(lbl, sizeof(lbl), "INFLATED BUDGET (35MB CAP):"); snprintf(val, sizeof(val), "%.2f / 35.00 MB", (double)est_bytes / (1024.0 * 1024.0)); break;
 			case 2: snprintf(lbl, sizeof(lbl), "EXPORT & APPLY TO maps/ui.map [ENTER]"); break;
 			case 3: snprintf(lbl, sizeof(lbl), "RESTORE STOCK ui.map [ENTER]"); break;
+			case 4: snprintf(lbl, sizeof(lbl), "EXPORT NON-DESTRUCTIVE MOD [ENTER]"); snprintf(val, sizeof(val), "mods/OpenForge_CustomUI"); break;
 			}
 		}
 
@@ -1380,4 +1389,64 @@ int openforge_ui_builder_restore_stock(char const *maps_dir_opt, char *err_buf, 
 	ok = ui_write_file_atomic(ui_path, bak_bytes, bak_sz, err_buf, err_sz);
 	free(bak_bytes);
 	return ok;
+}
+
+int openforge_ui_builder_export_mod(char const *mod_name_opt, char *err_buf, size_t err_sz)
+{
+	char const *mod_name = (mod_name_opt && mod_name_opt[0]) ? mod_name_opt : "OpenForge_CustomUI";
+	char maps_dir[512], src_ui[540], bak_ui[540];
+	char exp_dir[540], exp_ui[540], mod_dir[540], toml_path[540], scene_path[540];
+	FILE *f;
+
+	if (err_buf && err_sz > 0) err_buf[0] = '\0';
+	ui_ensure_init();
+	ui_resolve_maps_dir(NULL, maps_dir, sizeof(maps_dir));
+	snprintf(bak_ui, sizeof(bak_ui), "%s\\ui.map.stock.bak", maps_dir);
+	snprintf(src_ui, sizeof(src_ui), "%s\\ui.map", maps_dir);
+	if (openforge_ui_builder_has_stock_backup(maps_dir))
+		snprintf(src_ui, sizeof(src_ui), "%s", bak_ui);
+
+	CreateDirectoryA("OpenForge_data", NULL);
+	CreateDirectoryA("OpenForge_data\\exports", NULL);
+	CreateDirectoryA("OpenForge_data\\exports\\ui", NULL);
+	snprintf(exp_dir, sizeof(exp_dir), "OpenForge_data\\exports\\ui\\%s", mod_name);
+	CreateDirectoryA(exp_dir, NULL);
+	snprintf(exp_ui, sizeof(exp_ui), "%s\\ui.map", exp_dir);
+
+	if (!openforge_ui_builder_export_xbox_v5(src_ui, exp_ui, err_buf, err_sz))
+		return 0;
+
+	CreateDirectoryA("mods", NULL);
+	snprintf(mod_dir, sizeof(mod_dir), "mods\\%s", mod_name);
+	CreateDirectoryA(mod_dir, NULL);
+
+	snprintf(toml_path, sizeof(toml_path), "%s\\mod.toml", mod_dir);
+	f = fopen(toml_path, "wb");
+	if (!f)
+	{
+		if (err_buf) snprintf(err_buf, err_sz, "cannot write %s", toml_path);
+		return 0;
+	}
+	fprintf(f,
+		"name = \"%s\"\n"
+		"author = \"OpenForge Studio\"\n"
+		"version = \"%s\"\n"
+		"description = \"Non-destructive custom ui.map backdrop (%s)\"\n",
+		mod_name, OPENFORGE_VERSION_STRING, s_preset_names[s_ui.preset % OF_UI_PRESET_COUNT]);
+	fclose(f);
+
+	snprintf(scene_path, sizeof(scene_path), "%s\\openforge_ui_scene.txt", mod_dir);
+	f = fopen(scene_path, "wb");
+	if (f)
+	{
+		fprintf(f, "preset=%s\nsky_override=%d\nfog_rgb=%.3f,%.3f,%.3f\nfog_density=%.3f\nring_pos=%.3f,%.3f,%.3f\nmusic_gain=%.3f\nexported_ui=%s\n",
+			s_preset_names[s_ui.preset % OF_UI_PRESET_COUNT],
+			s_ui.sky_override,
+			s_ui.fog_color[0], s_ui.fog_color[1], s_ui.fog_color[2], s_ui.fog_density,
+			s_ui.ring_pos[0], s_ui.ring_pos[1], s_ui.ring_pos[2],
+			s_ui.music_muted ? 0.0f : s_ui.music_gain,
+			exp_ui);
+		fclose(f);
+	}
+	return 1;
 }

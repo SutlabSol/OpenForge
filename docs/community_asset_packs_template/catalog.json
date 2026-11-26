@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "packs": [
+    {
+      "id": "forerunner-starter",
+      "name": "Forerunner Starter Architecture",
+      "version": "1.0.0",
+      "author": "OpenForge Community",
+      "license": "MIT",
+      "category": "Scenery",
+      "file": "forerunner-starter-v1.0.0.ofpack",
+      "sha256": "e27be80f74589cf664651a3c9ec8ec8b94f15c053b3e34c4a32d60517529baad",
+      "size_bytes": 2093,
+      "entry_count": 2,
+      "chunk_count": 2,
+      "total_raw_bytes": 407,
+      "total_stored_bytes": 341,
+      "internal_dedup_hits": 0
+    },
+    {
+      "id": "unsc-starter-props",
+      "name": "UNSC Starter Props",
+      "version": "1.0.0",
+      "author": "OpenForge Community",
+      "license": "MIT",
+      "category": "Scenery",
+      "file": "unsc-starter-props-v1.0.0.ofpack",
+      "sha256": "f07dcd98b6a816939874f112f1fa3ee682c407e55e25900cf4f8e691f12b0546",
+      "size_bytes": 2085,
+      "entry_count": 2,
+      "chunk_count": 2,
+      "total_raw_bytes": 403,
+      "total_stored_bytes": 337,
+      "internal_dedup_hits": 0
+    }
+  ]
+}

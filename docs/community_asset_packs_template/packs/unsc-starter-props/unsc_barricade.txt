@@ -1,0 +1,2 @@
+UNSC_BARRICADE_PROP_METADATA_V1
+collision_class=heavy_cover;color_perm=0;bake_mode=ce_v609_inline;

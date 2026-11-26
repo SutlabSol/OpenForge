@@ -414,6 +414,7 @@ static char const *const port_function_names[] =
 	"openforge edit mode select", "openforge coop select", "openforge test mode select",
 	"openforge test solo", "openforge test coop", "openforge test mp",
 	"openforge uimap launch", "openforge uimap apply", "openforge uimap restore",
+	"openforge packs open", "openforge packs rescan",
 	"openforge menu noop",
 #endif
 };

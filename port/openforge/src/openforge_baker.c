@@ -28,6 +28,9 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_hs_gen.h"
 #include "openforge_audio_import.h"
 #include "openforge_ui_builder.h"
+#include "openforge_packs.h"
+#include "openforge_tools.h"
+#include "openforge_preflight.h"
 #include "openforge_engine.h"
 
 #include <math.h>
@@ -554,6 +557,8 @@ int openforge_baker_bake_file(
 		return 0;
 	}
 
+	openforge_packs_register_placed_variants(edits);
+
 	ok = openforge_ce_bake_from_buffer(
 		ce_base,
 		ce_base_size,
@@ -604,6 +609,8 @@ int openforge_baker_cli_maybe_run(void)
 	char **argv = NULL;
 	char const *src_path = NULL;
 	char const *dst_path = NULL;
+	char const *pack_a = NULL;
+	char const *pack_b = NULL;
 	struct forge_scenario_edit_state *edits;
 	char err_buf[512];
 	char out_stem[64];
@@ -614,7 +621,7 @@ int openforge_baker_cli_maybe_run(void)
 	int v_idx = -1;
 
 	/* Parse Windows command line safely with CommandLineToArgvA fallback */
-	int mode = 0; /* 1=bake-test, 2=env-test, 3=mission-test */
+	int mode = 0; /* 1=bake-test, 2=env-test, 3=mission-test, 4=uimap-test, 5=phase6-test */
 	char test_clip_tag[256] = "";
 	{
 		char const *cmd = openforge_host_command_line();
@@ -668,6 +675,15 @@ int openforge_baker_cli_maybe_run(void)
 				mode = 4;
 				src_path = argv[i + 1];
 				dst_path = argv[i + 2];
+				break;
+			}
+			if (strcmp(argv[i], "--openforge-phase6-test") == 0 && i + 4 < argc)
+			{
+				mode = 5;
+				src_path = argv[i + 1];
+				pack_a = argv[i + 2];
+				pack_b = argv[i + 3];
+				dst_path = argv[i + 4];
 				break;
 			}
 		}
@@ -828,7 +844,82 @@ int openforge_baker_cli_maybe_run(void)
 	openforge_env_level_reset();
 	openforge_mission_level_reset();
 	openforge_audio_level_reset();
-	if (mode == 3)
+	if (mode == 5)
+	{
+		char const *tmp_cache = "_tmp_p6_cache";
+		char const *tmp_tpl = "_tmp_p6_test.oftpl";
+		char p_ofti[128], p_oftp[128], err2[256] = "";
+		struct openforge_pack_vault_stats st;
+		struct openforge_sym_transform mir;
+		float piv[3] = { 0.0f, 0.0f, 0.0f };
+		struct openforge_prefab_item pit[2];
+		struct openforge_prefab loaded_pf;
+		struct openforge_pack_entry const *pe0;
+
+		if (!openforge_packs_install_file(pack_a, tmp_cache, err2, sizeof(err2)) ||
+			!openforge_packs_install_file(pack_b, tmp_cache, err2, sizeof(err2)))
+		{
+			fprintf(stderr, "OPENFORGE PHASE6 TEST FAIL: pack install: %s\n", err2);
+			free(edits);
+			exit(1);
+		}
+		openforge_packs_get_stats(&st);
+		if (st.pack_count < 2 || st.total_dedup_hits < 1 || st.total_dedup_bytes_saved == 0)
+		{
+			fprintf(stderr, "OPENFORGE PHASE6 TEST FAIL: expected dedup hits >= 1 (got packs=%d hits=%lu saved=%llu)\n",
+				st.pack_count, (unsigned long)st.total_dedup_hits, (unsigned long long)st.total_dedup_bytes_saved);
+			free(edits);
+			exit(1);
+		}
+
+		openforge_tools_compute_mirror(OF_SYM_MIRROR_X, piv, 1, 12.0f, -5.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0, &mir);
+		if (mir.x > -11.9f || mir.x < -12.1f || mir.team != 1)
+		{
+			fprintf(stderr, "OPENFORGE PHASE6 TEST FAIL: symmetry mirror check failed\n");
+			free(edits);
+			exit(1);
+		}
+
+		memset(pit, 0, sizeof(pit));
+		pit[0].group_tag = 'scen'; snprintf(pit[0].tag_path, sizeof(pit[0].tag_path), "scenery\\rocks\\boulder_crouch\\boulder_crouch"); pit[0].dx = -1.5f; pit[0].scale = 1.0f;
+		pit[1].group_tag = 'scen'; snprintf(pit[1].tag_path, sizeof(pit[1].tag_path), "scenery\\rocks\\boulder\\boulder"); pit[1].dx = 1.5f; pit[1].scale = 1.25f;
+		if (!openforge_tools_save_prefab_to_file("test_bunker", tmp_tpl, pit, 2, NULL, 0, err2, sizeof(err2)) ||
+			!openforge_tools_load_prefab_file(tmp_tpl, &loaded_pf, err2, sizeof(err2)) ||
+			loaded_pf.item_count != 2)
+		{
+			fprintf(stderr, "OPENFORGE PHASE6 TEST FAIL: prefab round-trip failed: %s\n", err2);
+			free(edits);
+			exit(1);
+		}
+		remove(tmp_tpl);
+
+		pe0 = openforge_packs_entry_get(0);
+		if (!pe0)
+		{
+			fprintf(stderr, "OPENFORGE PHASE6 TEST FAIL: missing pack entry 0\n");
+			free(edits);
+			exit(1);
+		}
+		edits->placed_object_count = 1;
+		edits->placed_objects[0].group_tag = pe0->group_tag;
+		edits->placed_objects[0].category = _forge_object_scenery;
+		snprintf(edits->placed_objects[0].tag_path, sizeof(edits->placed_objects[0].tag_path), "%s", pe0->tag_path);
+		edits->placed_objects[0].x = 40.0f;
+		edits->placed_objects[0].y = -85.0f;
+		edits->placed_objects[0].z = 1.5f;
+
+		snprintf(p_ofti, sizeof(p_ofti), "%s\\shared.ofti", tmp_cache);
+		snprintf(p_oftp, sizeof(p_oftp), "%s\\shared.oftp", tmp_cache);
+		remove(p_ofti);
+		remove(p_oftp);
+		_rmdir(tmp_cache);
+
+		printf("  phase6 vault: packs=%d entries=%d unique_chunks=%lu dedup_hits=%lu saved=%lluB prefab_items=%d mir=(%.1f,team=%d)\n",
+			st.pack_count, st.total_entries, (unsigned long)st.unique_cache_chunks,
+			(unsigned long)st.total_dedup_hits, (unsigned long long)st.total_dedup_bytes_saved,
+			loaded_pf.item_count, mir.x, (int)mir.team);
+	}
+	else if (mode == 3)
 	{
 		/* Synthesize a 1.0s 22,050 Hz 16-bit mono PCM sine-wave WAV file */
 		FILE *wf = fopen("_of_test_voice.wav", "wb");
@@ -1136,6 +1227,38 @@ int openforge_baker_cli_maybe_run(void)
 				tv_cnt <= 0 || cam_cnt < 2 || rec_cnt <= 0 || enc_cnt <= 0 || !found_snd || !snd_ok)
 			{
 				fprintf(stderr, "OPENFORGE MISSION TEST CONTRACT VIOLATION\n");
+				free(out_bytes);
+				exit(1);
+			}
+		}
+		if (mode == 5)
+		{
+			struct openforge_preflight_report rep;
+			char zpath[300] = "", zerr[128] = "";
+			int pack_variant_found = 0;
+			for (i = 0; i < tcnt && toff + 0x28u + (uint32_t)(i + 1) * 32u <= out_size; i++)
+			{
+				uint32_t inst = toff + 0x28u + (uint32_t)i * 32u;
+				uint32_t naddr = b_r32(out_bytes + inst + 0x10u);
+				if (naddr >= OF_CE_TAG_BASE)
+				{
+					uint32_t noff = toff + (naddr - OF_CE_TAG_BASE);
+					if (noff < out_size && strstr((char const *)(out_bytes + noff), "openforge\\variants\\openforge_packs_"))
+						pack_variant_found = 1;
+				}
+			}
+			openforge_preflight_run(out_bytes, out_size, &rep);
+			if (!openforge_preflight_package_campaign_zip("_tmp_p6_camp", &dst_path, 1, 0, zpath, sizeof(zpath), zerr, sizeof(zerr)))
+			{
+				fprintf(stderr, "OPENFORGE PHASE6 TEST FAIL: campaign zip: %s\n", zerr);
+				free(out_bytes);
+				exit(1);
+			}
+			printf("  phase6 bake+preflight+zip: pack_variant=%d preflight=%d/%d fail=%d zip=%s\n",
+				pack_variant_found, rep.pass_count, rep.check_count, rep.fail_count, zpath);
+			if (!pack_variant_found || rep.fail_count > 0)
+			{
+				fprintf(stderr, "OPENFORGE PHASE6 TEST CONTRACT VIOLATION\n");
 				free(out_bytes);
 				exit(1);
 			}

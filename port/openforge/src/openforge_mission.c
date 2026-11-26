@@ -1207,6 +1207,107 @@ int openforge_mission_parse_ofproj_line(char const *line)
 	return 0;
 }
 
+/* Ensures a named vehicle placement exists in scenario->vehicles + scenario->object_names
+   so dropship/vehicle recorded_animation HaloScript calls (object_create_anew,
+   vehicle_load_magic, recording_play_and_delete) resolve with zero engine errors. */
+static void of_mission_ensure_named_vehicle(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_foff,
+	char const *obj_name,
+	float const pos[3])
+{
+	uint32_t on_cnt, on_va, on_foff;
+	uint32_t vp_cnt, vp_va, vp_foff;
+	uint32_t veh_cnt, veh_eo, eo;
+	int16_t pal_idx = 0;
+	uint32_t i;
+	int existing_empty_name_idx = -1;
+
+	if (!out || !out->data || !obj_name || !obj_name[0])
+		return;
+
+	on_cnt = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x00u);
+	on_va  = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x04u);
+	if (on_cnt > 0 && on_va >= OF_CE_TAG_BASE)
+	{
+		on_foff = tag_data_offset + (on_va - OF_CE_TAG_BASE);
+		for (i = 0; i < on_cnt; i++)
+		{
+			uint32_t eo_chk = on_foff + i * 0x24u;
+			if (eo_chk + 0x24u <= out->size && _stricmp((char const *)(out->data + eo_chk), obj_name) == 0)
+			{
+				uint16_t rtype = (uint16_t)(out->data[eo_chk + 0x20u] | ((uint16_t)out->data[eo_chk + 0x21u] << 8));
+				if (rtype != 0xFFFFu)
+					return; /* Already wired to a real object placement */
+				existing_empty_name_idx = (int)i;
+				break;
+			}
+		}
+	}
+
+	vp_cnt = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, vehicle_palette) + 0x00u);
+	vp_va  = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, vehicle_palette) + 0x04u);
+	if (vp_cnt == 0 || vp_va < OF_CE_TAG_BASE)
+		return;
+
+	vp_foff = tag_data_offset + (vp_va - OF_CE_TAG_BASE);
+	for (i = 0; i < vp_cnt; i++)
+	{
+		uint32_t pe = vp_foff + i * 0x30u;
+		uint32_t nva;
+		if (pe + 0x30u > out->size) break;
+		nva = m_r32(out->data + pe + 0x04u);
+		if (nva >= OF_CE_TAG_BASE)
+		{
+			uint32_t nfoff = tag_data_offset + (nva - OF_CE_TAG_BASE);
+			if (nfoff < out->size)
+			{
+				char const *tpath = (char const *)(out->data + nfoff);
+				if (strstr(tpath, "pelican") || strstr(tpath, "c_dropship") || strstr(tpath, "dropship"))
+				{
+					pal_idx = (int16_t)i;
+					break;
+				}
+			}
+		}
+	}
+
+	veh_cnt = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, vehicles) + 0x00u);
+	if (existing_empty_name_idx < 0)
+	{
+		existing_empty_name_idx = (int)m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x00u);
+		eo = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
+			(uint32_t)offsetof(struct scenario, object_names), 0x24u);
+		if (!eo)
+			return;
+		memset(out->data + eo, 0, 0x24u);
+		snprintf((char *)(out->data + eo), 32, "%s", obj_name);
+		m_w16(out->data + eo + 0x20u, 1u); /* _object_type_vehicle */
+		m_w16(out->data + eo + 0x22u, (uint16_t)veh_cnt);
+	}
+	else
+	{
+		on_va = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x04u);
+		eo = tag_data_offset + (on_va - OF_CE_TAG_BASE) + (uint32_t)existing_empty_name_idx * 0x24u;
+		m_w16(out->data + eo + 0x20u, 1u);
+		m_w16(out->data + eo + 0x22u, (uint16_t)veh_cnt);
+	}
+
+	veh_eo = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
+		(uint32_t)offsetof(struct scenario, vehicles), 120u);
+	if (!veh_eo)
+		return;
+	memset(out->data + veh_eo, 0, 120u);
+	m_w16(out->data + veh_eo + 0x00u, (uint16_t)pal_idx);
+	m_w16(out->data + veh_eo + 0x02u, (uint16_t)existing_empty_name_idx);
+	m_w16(out->data + veh_eo + 0x04u, 0x0001u); /* _scenario_object_placement_not_automatic_bit */
+	m_wf32(out->data + veh_eo + 0x08u, pos[0]);
+	m_wf32(out->data + veh_eo + 0x0Cu, pos[1]);
+	m_wf32(out->data + veh_eo + 0x10u, pos[2]);
+	m_w16(out->data + veh_eo + 0x5Au, 0x3F3Fu);
+}
+
 /* ---------- Native Vanilla CE v609 Scenario & HaloScript Baker */
 
 int openforge_mission_bake_into_ce(
@@ -1359,6 +1460,8 @@ int openforge_mission_bake_into_ce(
 			}
 		}
 		free(stream);
+		if (r->vehicle_object_name[0])
+			of_mission_ensure_named_vehicle(out, tag_data_offset, scnr_foff, r->vehicle_object_name, r->waypoints[0].pos);
 	}
 
 	/* 6. Bake AI Command Lists (nested commands + points) */

@@ -61,6 +61,7 @@
 #include "openforge_env_studio.h"
 #include "openforge_mission.h"
 #include "openforge_ai_routes.h"
+#include "openforge_packs.h"
 
 #undef fopen
 #undef fclose
@@ -1689,6 +1690,34 @@ void forge_runtime_reload_catalogs(void)
 	s_catalog_origin = _forge_origin_campaign;
 	if (forge_pack_palette_ready())
 		scan_cached_tags_manifest(FORGE_PACK_PALETTE_FILE);
+
+	/* Community .ofpack Asset Packs ([PACK] entries) */
+	s_catalog_origin = _forge_origin_custom;
+	{
+		int pe_cnt = openforge_packs_entry_count();
+		int pi;
+		for (pi = 0; pi < pe_cnt; pi++)
+		{
+			struct openforge_pack_entry const *pe = openforge_packs_entry_get(pi);
+			struct openforge_pack_info const *pk;
+			uint8_t cat = _forge_cat_scenery;
+			char lbl[96];
+			if (!pe || !pe->active || !(pe->flags & 1u)) continue;
+			pk = openforge_packs_get(pe->pack_index);
+			if (!pk || !pk->enabled) continue;
+			if (pe->group_tag == 'weap') cat = _forge_cat_weapons;
+			else if (pe->group_tag == 'eqip') cat = _forge_cat_equipment;
+			else if (pe->group_tag == 'vehi') cat = _forge_cat_vehicles;
+			else if (pe->group_tag == 'bipd') cat = _forge_cat_bipeds;
+			else if (pe->group_tag == 'actv') cat = _forge_cat_ai_squads;
+			else if (pe->group_tag == 'lifi') cat = _forge_cat_lights;
+			else if (pe->group_tag == 'mach' || pe->group_tag == 'ctrl') cat = _forge_cat_barriers_devices;
+			else if (pe->group_tag == 'effe') cat = _forge_cat_effects;
+			else if (pe->group_tag == 'deca') cat = _forge_cat_decals;
+			snprintf(lbl, sizeof(lbl), "[PACK] %s", pe->display_name[0] ? pe->display_name : pe->tag_path);
+			add_catalog_entry(pe->group_tag, cat, 2, pe->tag_path, lbl);
+		}
+	}
 	s_catalog_origin = _forge_origin_builtin;
 
 	/* 2. Stable-sort custom entries (source_cache_id == 2) to the front of g_forge.catalog */
@@ -3779,6 +3808,23 @@ long forge_resolve_engine_tag(uint32_t group_tag, char const *tag_path, uint32_t
 		if (group_tag == 'vehi')
 			patch_vehicle_tag_for_player_driving(idx, tag_path);
 		return idx;
+	}
+
+	/* 1b. Community .ofpack entry alias -> resolve underlying source tag */
+	{
+		struct openforge_pack_entry const *pe = openforge_packs_find_entry(group_tag, tag_path);
+		if (pe && pe->source_tag_path[0])
+		{
+			idx = find_native_or_mp_variant_tag(pe->group_tag, pe->source_tag_path);
+			if (idx == NONE)
+				idx = register_dynamic_cached_tag(pe->group_tag, pe->source_tag_path, out_actual_group);
+			if (idx != NONE)
+			{
+				if (out_actual_group)
+					*out_actual_group = (uint32_t)tag_get_group_tag(idx);
+				return idx;
+			}
+		}
 	}
 
 	/* 2. Dynamically load from custom_tags\*.ocetags or Xbox map cache into global_tag_instances! */

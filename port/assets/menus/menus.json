@@ -288,6 +288,10 @@
   "ce/port/openforge/menu_uimap_apply__0.png",
   "ce/port/openforge/menu_uimap_apply__1.png",
   "ce/port/openforge/menu_uimap_restore__0.png",
-  "ce/port/openforge/menu_uimap_restore__1.png"
+  "ce/port/openforge/menu_uimap_restore__1.png",
+  "ce/port/openforge/menu_packs_open__0.png",
+  "ce/port/openforge/menu_packs_open__1.png",
+  "ce/port/openforge/menu_packs_rescan__0.png",
+  "ce/port/openforge/menu_packs_rescan__1.png"
  ]
 }

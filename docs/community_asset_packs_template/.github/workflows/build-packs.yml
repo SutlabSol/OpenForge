@@ -1,0 +1,23 @@
+name: Build OpenForge Asset Packs
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-packs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Build and Validate .ofpack Bundles
+        run: |
+          python3 ../../tools/openforge_pack.py catalog packs dist --catalog-json dist/catalog.json
+      - name: Upload Pack Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openforge-asset-packs
+          path: dist/

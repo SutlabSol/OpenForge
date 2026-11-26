@@ -1,0 +1,2 @@
+FORERUNNER_PYLON_PROP_METADATA_V1
+alloy=forerunner_blue_chrome;emissive=0.42;bake_mode=ce_v609_inline;

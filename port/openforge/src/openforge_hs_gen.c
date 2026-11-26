@@ -188,7 +188,7 @@ static void hsa_emit_quoted(struct hs_str_acc *a, char const *s)
 	hsa_printf(a, "\"");
 	for (p = s ? s : ""; *p; p++)
 	{
-		if (*p == '"' || *p == '\\')
+		if (*p == '"')
 			hsa_printf(a, " ");
 		else if (*p == '\r' || *p == '\n')
 			hsa_printf(a, " ");
@@ -1239,10 +1239,11 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		sg = hc_find_scen_global(c, s);
 		if (sg >= 0)
 		{
+			short vtype = c->globals[sg].type;
 			datum = hc_alloc_node(c, &n);
 			if (datum == NONE) return NONE;
 			n->short_value = sg;
-			n->type = c->globals[sg].type;
+			n->type = (expected_type >= _hs_type_void && hs_can_cast(vtype, expected_type)) ? expected_type : vtype;
 			n->flags = (short)(HS_FLAG_PRIMITIVE | HS_FLAG_GLOBAL | HS_FLAG_PERMANENT);
 			n->string_offset = (long)hc_intern_str(c, c->globals[sg].name);
 			return datum;
@@ -1251,6 +1252,7 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		if (eg != NONE && (eg & (short)0x8000))
 		{
 			struct hs_external_global_definition *ext = hs_global_external_get(eg & 0x7FFF);
+			short vtype = ext ? ext->type : expected_type;
 			if (is_denied_name(s, s_denied_globals))
 			{
 				snprintf(c->err, sizeof(c->err), "line %d: global '%s' is denied", e->line, s);
@@ -1259,7 +1261,7 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 			datum = hc_alloc_node(c, &n);
 			if (datum == NONE) return NONE;
 			n->short_value = eg;
-			n->type = ext ? ext->type : expected_type;
+			n->type = (expected_type >= _hs_type_void && hs_can_cast(vtype, expected_type)) ? expected_type : vtype;
 			n->flags = (short)(HS_FLAG_PRIMITIVE | HS_FLAG_GLOBAL | HS_FLAG_PERMANENT);
 			n->string_offset = (long)hc_intern_str(c, s);
 			return datum;
@@ -1358,8 +1360,23 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 				}
 			}
 		}
-		else if (HS_TYPE_IS_OBJECT_NAME(expected_type) || HS_TYPE_IS_OBJECT(expected_type))
+		else if (HS_TYPE_IS_OBJECT(expected_type))
 		{
+			if (_stricmp(s, "none") == 0)
+			{
+				n->data = NONE;
+				n->constant_type = expected_type;
+			}
+			else
+			{
+				n->constant_type = (short)(expected_type + NUMBER_OF_HS_OBJECT_TYPES);
+				n->short_value = (short)hc_find_scenario_block_name(
+					c, (uint32_t)offsetof(struct scenario, object_names), 0x24u, 0x00u, s);
+			}
+		}
+		else if (HS_TYPE_IS_OBJECT_NAME(expected_type))
+		{
+			n->constant_type = expected_type;
 			n->short_value = (short)hc_find_scenario_block_name(
 				c, (uint32_t)offsetof(struct scenario, object_names), 0x24u, 0x00u, s);
 		}
@@ -1372,18 +1389,20 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 	return datum;
 }
 
-static int32_t hc_compile_call_begin(struct hs_comp_ctx *c, struct hs_sexpr const *const *stmts, int count, int line)
+static int32_t hc_compile_call_begin(struct hs_comp_ctx *c, struct hs_sexpr const *const *stmts, int count, short return_type, int line)
 {
 	struct hs_syntax_node *call_n = NULL, *name_n = NULL;
 	int32_t call_d = hc_alloc_node(c, &call_n);
 	int32_t name_d = hc_alloc_node(c, &name_n);
 	int32_t prev_d = name_d;
+	short call_type;
 	int i;
 
 	(void)line;
 	if (call_d == NONE || name_d == NONE) return NONE;
+	call_type = (return_type >= _hs_type_void) ? return_type : _hs_type_void;
 	call_n->function_index = _hs_function_begin;
-	call_n->type = _hs_type_void;
+	call_n->type = call_type;
 	call_n->flags = (short)HS_FLAG_PERMANENT;
 	call_n->data = name_d;
 
@@ -1394,18 +1413,12 @@ static int32_t hc_compile_call_begin(struct hs_comp_ctx *c, struct hs_sexpr cons
 
 	for (i = 0; i < count; i++)
 	{
-		int32_t ad = hc_compile_expr(c, stmts[i], _hs_type_void);
+		short stmt_type = (i == count - 1) ? call_type : _hs_type_void;
+		int32_t ad = hc_compile_expr(c, stmts[i], stmt_type);
 		struct hs_syntax_node *pn = hc_node_ptr(c, prev_d);
 		if (ad == NONE) return NONE;
 		if (pn) pn->next_node_index = ad;
 		prev_d = ad;
-	}
-	if (count > 0)
-	{
-		struct hs_syntax_node *last_n = hc_node_ptr(c, prev_d);
-		call_n = hc_node_ptr(c, call_d);
-		if (last_n && call_n && last_n->type > _hs_type_void)
-			call_n->type = last_n->type;
 	}
 	return call_d;
 }
@@ -1429,6 +1442,8 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		struct hs_function_definition *fdef = NULL;
 		struct hs_syntax_node *call_n = NULL, *name_n = NULL;
 		int32_t call_d, name_d, prev_d;
+		short fn_ret;
+		short first_arg_type = _hs_unparsed;
 		int i;
 
 		if (is_denied_name(fn, s_denied_funcs))
@@ -1457,10 +1472,14 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		name_d = hc_alloc_node(c, &name_n);
 		if (call_d == NONE || name_d == NONE) return NONE;
 
+		fn_ret = is_script ? c->scripts[fn_idx].return_type : (fdef ? fdef->return_type : _hs_type_void);
 		call_n->function_index = fn_idx;
-		call_n->type = is_script ? c->scripts[fn_idx].return_type : (fdef ? fdef->return_type : _hs_type_void);
-		if (call_n->type == _hs_unparsed && expected_type > _hs_type_void)
+		if (fn_ret == _hs_passthrough || fn_ret == _hs_unparsed)
+			call_n->type = (expected_type >= _hs_type_void) ? expected_type : _hs_unparsed;
+		else if (expected_type >= _hs_type_void && hs_can_cast(fn_ret, expected_type))
 			call_n->type = expected_type;
+		else
+			call_n->type = fn_ret;
 		call_n->flags = (short)(HS_FLAG_PERMANENT | (is_script ? HS_FLAG_SCRIPT : 0));
 		call_n->data = name_d;
 
@@ -1473,12 +1492,13 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		for (i = 1; i < e->child_count; i++)
 		{
 			short arg_type = _hs_unparsed;
+			call_n = hc_node_ptr(c, call_d);
 			if (!is_script && fdef)
 			{
 				if (fn_idx == _hs_function_if)
-					arg_type = (i == 1) ? _hs_type_boolean : expected_type;
+					arg_type = (i == 1) ? _hs_type_boolean : ((call_n && call_n->type >= _hs_type_void) ? call_n->type : _hs_unparsed);
 				else if (fn_idx == _hs_function_set)
-					arg_type = _hs_unparsed;
+					arg_type = (i == 1) ? _hs_unparsed : first_arg_type;
 				else if (fn_idx == _hs_function_and || fn_idx == _hs_function_or)
 					arg_type = _hs_type_boolean;
 				else if (fn_idx == _hs_function_sleep)
@@ -1487,10 +1507,12 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 					arg_type = (i == 1) ? _hs_type_boolean : _hs_type_short_integer;
 				else if (fn_idx == _hs_function_wake)
 					arg_type = _hs_type_script;
-				else if (fn_idx == _hs_function_begin || fn_idx == _hs_function_begin_random)
-					arg_type = (i == e->child_count - 1) ? expected_type : _hs_type_void;
+				else if (fn_idx == _hs_function_begin)
+					arg_type = (i == e->child_count - 1) ? ((call_n && call_n->type >= _hs_type_void) ? call_n->type : _hs_unparsed) : _hs_type_void;
+				else if (fn_idx == _hs_function_begin_random)
+					arg_type = (call_n && call_n->type >= _hs_type_void) ? call_n->type : _hs_unparsed;
 				else if (fn_idx >= _hs_function_equal && fn_idx <= _hs_function_lte)
-					arg_type = _hs_unparsed;
+					arg_type = (i == 1) ? _hs_unparsed : first_arg_type;
 				else if (fn_idx >= _hs_function_plus && fn_idx <= _hs_function_max)
 					arg_type = _hs_type_real;
 				else if ((i - 1) < fdef->parameter_count)
@@ -1500,27 +1522,41 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 			{
 				int32_t ad = hc_compile_expr(c, e->children[i], arg_type);
 				struct hs_syntax_node *pn;
+				struct hs_syntax_node *an;
 				if (ad == NONE) return NONE;
 				pn = hc_node_ptr(c, prev_d);
 				if (pn) pn->next_node_index = ad;
 				prev_d = ad;
 
-				/* Infer comparison / set types from sibling argument if needed */
+				an = hc_node_ptr(c, ad);
+				call_n = hc_node_ptr(c, call_d);
 				if (!is_script && fn_idx == _hs_function_set && i == 1)
 				{
-					struct hs_syntax_node *vn = hc_node_ptr(c, ad);
-					call_n = hc_node_ptr(c, call_d);
-					if (vn && call_n && call_n->type == _hs_unparsed)
-						call_n->type = vn->type;
+					first_arg_type = (an && an->type >= _hs_type_void) ? an->type : _hs_type_boolean;
+					if (call_n && call_n->type < _hs_type_void)
+						call_n->type = first_arg_type;
+				}
+				else if (!is_script && fn_idx >= _hs_function_equal && fn_idx <= _hs_function_lte && i == 1)
+				{
+					if (an && an->type >= _hs_type_void)
+						first_arg_type = an->type;
+				}
+				else if (!is_script && fn_idx == _hs_function_if && i == 2 && call_n && call_n->type < _hs_type_void)
+				{
+					call_n->type = (an && an->type >= _hs_type_void) ? an->type : _hs_type_void;
+				}
+				else if (!is_script &&
+					((fn_idx == _hs_function_begin && i == e->child_count - 1) ||
+					 (fn_idx == _hs_function_begin_random && i == 1)) &&
+					call_n && call_n->type < _hs_type_void)
+				{
+					call_n->type = (an && an->type >= _hs_type_void) ? an->type : _hs_type_void;
 				}
 			}
 		}
-		if (!is_script && fn_idx == _hs_function_if)
-		{
-			call_n = hc_node_ptr(c, call_d);
-			if (call_n && call_n->type == _hs_unparsed)
-				call_n->type = _hs_type_void;
-		}
+		call_n = hc_node_ptr(c, call_d);
+		if (call_n && call_n->type < _hs_type_void)
+			call_n->type = _hs_type_void;
 		return call_d;
 	}
 }
@@ -1735,6 +1771,7 @@ int openforge_hs_compile_into_ce(
 						&c,
 						(struct hs_sexpr const *const *)(f->children + body_idx),
 						f->child_count - body_idx,
+						c.scripts[si].return_type,
 						f->line);
 					if (root == NONE)
 					{

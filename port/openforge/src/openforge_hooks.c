@@ -36,6 +36,7 @@
 #include "openforge_mission.h"
 #include "openforge_audio_import.h"
 #include "openforge_ui_builder.h"
+#include "openforge_packs.h"
 
 #undef fopen
 #undef fclose
@@ -1475,6 +1476,18 @@ int openforge_handle_menu_event(char const *name)
 		openforge_ui_builder_enter();
 		return 1;
 	}
+	if (!strcmp(name, "openforge packs open"))
+	{
+		openforge_packs_enter();
+		return 1;
+	}
+	if (!strcmp(name, "openforge packs rescan"))
+	{
+		openforge_packs_scan(1);
+		forge_runtime_reload_catalogs();
+		ui_play_audio_feedback_sound(2);
+		return 1;
+	}
 	if (!strcmp(name, "openforge uimap apply") || !strcmp(name, "openforge uimap restore"))
 	{
 		char err[256] = "";
@@ -2367,6 +2380,11 @@ void network_chat_update(void)
 			openforge_ui_builder_update(ui_dt);
 			return;
 		}
+		if (openforge_packs_active())
+		{
+			openforge_packs_update(0.016f);
+			return;
+		}
 		g_last_forge_map_name[0] = 0;
 		g_forge.active_modal = _forge_modal_none;
 		g_forge.mode = _forge_mode_play;
@@ -2563,6 +2581,14 @@ void interface_draw_screen(void)
 		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
 		rasterizer_hud_begin();
 		openforge_ui_builder_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
+		rasterizer_hud_end();
+	}
+	else if (openforge_packs_active() && forge_is_main_menu_active())
+	{
+		rectangle2d window = render.camera.window_bounds;
+		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
+		rasterizer_hud_begin();
+		openforge_packs_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
 		rasterizer_hud_end();
 	}
 }

@@ -427,12 +427,13 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             raw_obj = obj_dir / source.with_suffix(".raw.o") if redefines else obj
             objects.append(obj)
             compiled = inline_export_wrapper(source)
+            obj_cflags = f"{cflags} {extra}" + (" -fno-lto" if redefines else "")
             n.build(
                 outputs=raw_obj,
                 rule="windows_cc",
                 inputs=compiled,
                 implicit=[*xdk_headers(), prefix_header, tags_header, source, OPENFORGE_NET_OVERRIDE, *implicit_inputs],
-                variables={"cflags": f"{cflags} {extra}"},
+                variables={"cflags": obj_cflags},
             )
             if redefines:
                 n.build(
@@ -495,6 +496,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         for source in openforge_sources():
             if source.name == "openforge_host_sdl.c":
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
+            elif source.name == "openforge_zstd.c":
+                add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'} -Iport/third_party/zstd/lib -Iport/third_party/zstd/lib/common -w")
             else:
                 add_object(source, openforge_cflags(game_cflags, ZLIB_DIR))
         win32_cflags = " ".join([

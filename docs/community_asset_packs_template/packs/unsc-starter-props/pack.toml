@@ -1,0 +1,23 @@
+id = "unsc-starter-props"
+name = "UNSC Starter Props"
+version = "1.0.0"
+author = "OpenForge Community"
+license = "MIT"
+category = "Scenery"
+description = "Starter UNSC tactical cover and supply props with vanilla baking"
+
+[[entry]]
+group = "scen"
+tag_path = "openforge\\packs\\unsc_starter\\heavy_barricade"
+display_name = "Heavy UNSC Barricade"
+source_tag_path = "scenery\\rocks\\boulder_crouch\\boulder_crouch"
+payload_file = "shared_metal_crate.txt"
+scale = 1.25
+
+[[entry]]
+group = "scen"
+tag_path = "openforge\\packs\\unsc_starter\\supply_crate"
+display_name = "UNSC Supply Crate"
+source_tag_path = "scenery\\rocks\\boulder\\boulder"
+payload_file = "unsc_barricade.txt"
+scale = 1.00

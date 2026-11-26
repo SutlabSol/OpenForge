@@ -1,0 +1,23 @@
+id = "forerunner-starter"
+name = "Forerunner Starter Architecture"
+version = "1.0.0"
+author = "OpenForge Community"
+license = "MIT"
+category = "Scenery"
+description = "Starter Forerunner beam emitters and shared detail shaders"
+
+[[entry]]
+group = "scen"
+tag_path = "openforge\\packs\\forerunner\\beam_pylon"
+display_name = "Forerunner Beam Pylon"
+source_tag_path = "scenery\\rocks\\boulder_large_grey\\boulder_large_grey"
+payload_file = "forerunner_spire.txt"
+scale = 1.35
+
+[[entry]]
+group = "scen"
+tag_path = "openforge\\packs\\forerunner\\shared_relay_crate"
+display_name = "Shared Relay Core"
+source_tag_path = "scenery\\rocks\\boulder_doublewide\\boulder_doublewide"
+payload_file = "shared_metal_crate.txt"
+scale = 1.00
