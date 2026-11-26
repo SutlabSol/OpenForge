@@ -53,11 +53,18 @@ static void windows_startup(void)
 		char path[MAX_PATH];
 		DWORD length = GetModuleFileNameA(NULL, path, sizeof(path));
 		char *slash;
+#ifdef OPENFORGE_BUILD
+		const char *log_name = "openforge.log";
+		size_t log_name_bytes = sizeof("openforge.log");
+#else
+		const char *log_name = "halo.log";
+		size_t log_name_bytes = sizeof("halo.log");
+#endif
 
 		if (length && length < sizeof(path) && (slash = strrchr(path, '\\')) &&
-			(size_t)(slash + 1 - path) + sizeof("halo.log") <= sizeof(path))
+			(size_t)(slash + 1 - path) + log_name_bytes <= sizeof(path))
 		{
-			strcpy(slash + 1, "halo.log");
+			strcpy(slash + 1, log_name);
 			if (freopen(path, "w", stderr))
 				setvbuf(stderr, NULL, _IONBF, 0);
 		}

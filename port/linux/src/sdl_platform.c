@@ -11,6 +11,12 @@ and the debug keyboard that the game's console reads.
 
 #include "platform.h"
 #include "sdl_platform.h"
+#ifdef OPENFORGE_BUILD
+#include "openforge_version.h"
+#define PLATFORM_WINDOW_TITLE OPENFORGE_WINDOW_TITLE
+#else
+#define PLATFORM_WINDOW_TITLE "Halo"
+#endif
 #include "gl.h"
 #include "port_config.h"
 #include "p2p.h"
@@ -1278,7 +1284,7 @@ BOOL platform_video_initialize(unsigned long width, unsigned long height)
 	(void)width;
 	(void)height;
 	platform_window_size_setting(&platform_window_width, &platform_window_height);
-	platform_window = SDL_CreateWindow("Halo", (int)platform_window_width, (int)platform_window_height,
+	platform_window = SDL_CreateWindow(PLATFORM_WINDOW_TITLE, (int)platform_window_width, (int)platform_window_height,
 		SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
 		(config_boolean("debug.hidden_window") ? SDL_WINDOW_HIDDEN : 0) |
 		(platform_fullscreen_setting() ? SDL_WINDOW_FULLSCREEN : 0));

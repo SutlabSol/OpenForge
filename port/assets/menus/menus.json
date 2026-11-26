@@ -256,6 +256,22 @@
   "ce/shell/main_menu/settings_select/player_setup/player_profile_edit/profile_options__6.png",
   "ce/shell/main_menu/settings_select/player_setup/player_profile_edit/profile_options__8.png",
   "ce/shell/main_menu/settings_select/player_setup/player_profile_edit/video_settings/header_profile_video_settings__0.png",
-  "ce/shell/main_menu/solo_level_select/header_load_level__0.png"
+  "ce/shell/main_menu/solo_level_select/header_load_level__0.png",
+  "ce/main_menu.openforge.port.xml",
+  "ce/port/openforge/menu_edit_map__0.png",
+  "ce/port/openforge/menu_edit_map__1.png",
+  "ce/port/openforge/menu_coop_forge__0.png",
+  "ce/port/openforge/menu_coop_forge__1.png",
+  "ce/port/openforge/menu_test_map__0.png",
+  "ce/port/openforge/menu_test_map__1.png",
+  "ce/port/openforge/menu_asset_packs__0.png",
+  "ce/port/openforge/menu_asset_packs__1.png",
+  "ce/port/openforge/menu_uimap_builder__0.png",
+  "ce/port/openforge/menu_uimap_builder__1.png",
+  "ce/port/openforge/header_edit_map.png",
+  "ce/port/openforge/header_coop_forge.png",
+  "ce/port/openforge/header_test_map.png",
+  "ce/port/openforge/header_asset_packs.png",
+  "ce/port/openforge/header_uimap_builder.png"
  ]
 }

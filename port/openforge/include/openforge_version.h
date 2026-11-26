@@ -1,0 +1,23 @@
+#ifndef OPENFORGE_VERSION_H
+#define OPENFORGE_VERSION_H
+
+#define OPENFORGE_VERSION_MAJOR 0
+#define OPENFORGE_VERSION_MINOR 1
+#define OPENFORGE_VERSION_PATCH 0
+#define OPENFORGE_VERSION_STRING "0.1.0"
+#define OPENFORGE_APP_NAME "OpenForge"
+#define OPENFORGE_WINDOW_TITLE "OpenForge v" OPENFORGE_VERSION_STRING
+
+/* Co-Op Forge isolated protocol version (distinct from vanilla OpenCE).
+   Test Map mode dynamically switches to vanilla HALO_PORT_NETWORK_VERSION. */
+#define OPENFORGE_NETWORK_VERSION 0x4F460001u
+
+/* Firefight Forge markers and UI remain hidden for vanilla OpenCE parity. */
+#define OPENFORGE_SHOW_FIREFIGHT 0
+
+int openforge_get_network_version(void);
+int openforge_test_mode_active(void);
+int openforge_is_active(void);
+void openforge_set_test_mode(int enabled);
+
+#endif /* OPENFORGE_VERSION_H */

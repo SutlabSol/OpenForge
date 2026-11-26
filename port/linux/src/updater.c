@@ -700,6 +700,9 @@ static void updater_clean_up(void)
 /* at start-up (sdl_platform.c): looks for a new version, in the background */
 void updater_start(void)
 {
+#ifdef OPENFORGE_BUILD
+	return;
+#else
 	char *slash;
 
 	if (!update_executable_path(updater_executable, sizeof(updater_executable)))
@@ -737,6 +740,7 @@ void updater_start(void)
 		else
 			SDL_SetAtomicInt(&updater_state, _updater_handled);
 	}
+#endif
 }
 
 /* ---------- a dedicated server's (server.auto_update: server_director.c) */

@@ -1446,7 +1446,11 @@ static void config_path(char *path, size_t size)
 	if (config_argument("--config", path, size) && *path)
 		return;
 	base = SDL_GetBasePath();
+#ifdef OPENFORGE_BUILD
+	snprintf(path, size, "%sopenforge.toml", base ? base : "");
+#else
 	snprintf(path, size, "%sconfig.toml", base ? base : "");
+#endif
 #endif
 }
 
@@ -2413,6 +2417,26 @@ static void config_load(void)
 		config_argument("--keygen", NULL, 0) || config_argument("--sign", NULL, 0) || config_probe_mode;
 #endif
 	text = config_read_file(path, &size);
+#if defined(OPENFORGE_BUILD) && !defined(HALO_ANDROID) && !defined(HALO_WEB)
+	/* Seed openforge.toml read-only from sibling vanilla config.toml on first launch
+	so display/audio/input preferences carry over without touching OpenCE's file. */
+	if (!text)
+	{
+		const char *base = SDL_GetBasePath();
+		char seed_path[1024];
+
+		if (base && *base)
+		{
+			snprintf(seed_path, sizeof(seed_path), "%sconfig.toml", base);
+			if (strcmp(seed_path, path) != 0)
+			{
+				text = config_read_file(seed_path, &size);
+				if (text && !config_answer_only && config_write_file(path, text))
+					platform_log("settings: seeded %s from sibling %s", path, seed_path);
+			}
+		}
+	}
+#endif
 	if (text)
 	{
 		char *joined = config_join_sections(text);

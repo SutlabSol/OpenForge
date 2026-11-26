@@ -410,6 +410,9 @@ static char const *const port_function_names[] =
 	/* (a dedicated server's map vote: menu_functions.c) */
 	"port map vote open", "port map vote choose",
 	"port controller clear", "port controller cancel",
+#ifdef OPENFORGE_BUILD
+	"openforge edit mode select", "openforge coop select", "openforge test mode select", "openforge menu noop",
+#endif
 };
 
 /* the PC version's game data functions that the Xbox's have not, from
@@ -2467,6 +2470,9 @@ static boolean network_coop_campaign_map(void)
 (a value neither "pc" nor "xbox" is said once in the log, and is the Xbox's) */
 static boolean menus_pc_chosen(void)
 {
+#ifdef OPENFORGE_BUILD
+	return TRUE;
+#else
 	static boolean said;
 	char const *value = config_string("display.menus");
 
@@ -2478,6 +2484,7 @@ static boolean menus_pc_chosen(void)
 		said = TRUE;
 	}
 	return FALSE;
+#endif
 }
 
 /* whether the PC menus' text is the language of the maps' Custom Edition
@@ -2714,6 +2721,10 @@ char const *pc_menus_root_name(
 		}
 		platform_log("menus: debug.menu_open: there is no widget named %s", open);
 	}
+#ifdef OPENFORGE_BUILD
+	if (menu_tags.loaded && tag_loaded(UI_WIDGET_DEFINITION_TAG, "pc\\main_menu\\openforge_main_menu") != NONE)
+		return "pc\\main_menu\\openforge_main_menu";
+#endif
 	return menu_tags.loaded && menu_tags.root[0] ? menu_tags.root : "ui\\shell\\main_menu\\main_menu";
 }
 

@@ -29,6 +29,9 @@ from .linux_build import (LINUX_PROFILE, MINIUPNPC_DIR, OPTIMISATION, STB_VORBIS
                           opus_sources, pgo_profile, profile_use_flags, xdk_headers)
 from .embed_assets import hud_assets_build, hud_configure_inputs, server_ui_build
 from .ninja_syntax import Writer
+from .openforge_build import (OPENFORGE_DIR, OPENFORGE_NET_OVERRIDE, OPENFORGE_NET_OVERRIDE_SOURCES,
+                              OPENFORGE_OBJCOPY_REDEFINES, openforge_cflags, openforge_configure_inputs,
+                              openforge_sources)
 from .windows_cross_build import cross_toolchain_prefix
 
 LINUX_DIR = Path("port/linux")
@@ -162,6 +165,7 @@ def windows_configure_inputs() -> List[Path]:
         PORT_DIR / "src",
         LINUX_DIR / "src",
         LINUX_DIR / "game",
+        *openforge_configure_inputs(),
         *hud_configure_inputs(),
     ]
 
@@ -291,9 +295,14 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
 
     tags_header = BUILD / "halo_msvc_tags.h"
     obj_dir = BUILD / "obj"
-    output = BUILD / "halo.exe"
+    output = BUILD / "OpenForge.exe"
     sdl_dll = BUILD / "SDL3.dll"
     cc = getattr(sln, "windows_cc", None) or "clang"
+    objcopy = shutil.which(f"{cc.replace('clang', 'llvm-objcopy')}") or shutil.which("llvm-objcopy") or "llvm-objcopy"
+    if not shutil.which(objcopy) and os.name == "nt":
+        candidate = Path(cc).with_name("llvm-objcopy.exe")
+        if candidate.is_file():
+            objcopy = str(candidate)
     prefix_header = PORT_DIR / "include" / "halo_windows_prefix.h"
     crt_include = PORT_DIR / "include" / "crt"
     posix_include = PORT_DIR / "include" / "posix"
@@ -303,6 +312,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
 
     n.comment("Native Windows build (ninja windows)")
     n.variable("windows_cc", cc)
+    n.variable("windows_objcopy", objcopy)
     # MSVC gives struct tags first named in a prototype file scope; clang
     # does not (the Linux build's generator also writes these declarations)
     n.rule(
@@ -339,12 +349,30 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         command="$windows_rc /no-preprocess /FO $out $in",
         description="WINDOWS RC $out",
     )
-    resources = BUILD / "halo.res"
-    n.build(outputs=resources, rule="windows_rc", inputs=PORT_DIR / "halo.rc", implicit=[PORT_DIR / "opence-icon.ico"])
+    n.rule(
+        name="windows_objcopy",
+        command=f"{cross_prefix}$windows_objcopy $redefines $in $out",
+        description="WINDOWS OBJCOPY $out",
+    )
+    resources = BUILD / "openforge.res"
+    n.build(outputs=resources, rule="windows_rc", inputs=PORT_DIR / "openforge.rc", implicit=[PORT_DIR / "opence-icon.ico"])
     n.rule(
         name="windows_copy",
         command="$python -c \"import shutil,sys; shutil.copyfile(sys.argv[1], sys.argv[2])\" $in $out",
         description="WINDOWS COPY $out",
+    )
+    n.rule(
+        name="openforge_stage_data",
+        command=(
+            "$python -c \"import os, shutil, pathlib; "
+            "dst = pathlib.Path('build/windows/OpenForge_data'); dst.mkdir(parents=True, exist_ok=True); "
+            "src = pathlib.Path('port/openforge/assets'); "
+            "[(shutil.copytree(src / d, dst / d, dirs_exist_ok=True) if (src / d).is_dir() else (dst / d).mkdir(exist_ok=True)) for d in ('ui', 'cached_tags', 'custom_tags', 'maps', 'projects', 'backups')]; "
+            "m = src / 'openforge_markers.bin'; "
+            "(shutil.copyfile(m, pathlib.Path('build/windows/openforge_markers.bin')) if m.is_file() else None); "
+            "pathlib.Path(r'$out').write_text('ok', encoding='utf-8')\""
+        ),
+        description="OPENFORGE STAGE DATA $out",
     )
 
     # the high-res HUD's textures (port/assets/hud; port/linux/src/hud_hires.c)
@@ -355,6 +383,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     # one overrun, as at the first failed assertion; a release build does
     # not, so that an overrun nobody has met cannot end a game)
     abi = " ".join(WINDOWS_ABI_FLAGS + [march_flag(sln)] + configuration_defines(sln)
+                   + ["-DOPENFORGE_BUILD=1", f"-I{OPENFORGE_DIR / 'include'}"]
                    + ([] if getattr(sln, "port_release", False) else ["-fstack-protector-strong"]))
     sdl_include = SDL_DIR / "include"
     libs = " ".join(
@@ -389,16 +418,27 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         objects: List[Path] = []
 
         def add_object(source: Path, cflags: str) -> None:
+            redefines = OPENFORGE_OBJCOPY_REDEFINES.get(source.as_posix())
+            if source.as_posix() in OPENFORGE_NET_OVERRIDE_SOURCES:
+                cflags = f"{cflags} -include {OPENFORGE_NET_OVERRIDE}"
             obj = obj_dir / source.with_suffix(".o")
+            raw_obj = obj_dir / source.with_suffix(".raw.o") if redefines else obj
             objects.append(obj)
             compiled = inline_export_wrapper(source)
             n.build(
-                outputs=obj,
+                outputs=raw_obj,
                 rule="windows_cc",
                 inputs=compiled,
-                implicit=[*xdk_headers(), prefix_header, tags_header, source, *implicit_inputs],
+                implicit=[*xdk_headers(), prefix_header, tags_header, source, OPENFORGE_NET_OVERRIDE, *implicit_inputs],
                 variables={"cflags": f"{cflags} {extra}"},
             )
+            if redefines:
+                n.build(
+                    outputs=obj,
+                    rule="windows_objcopy",
+                    inputs=raw_obj,
+                    variables={"redefines": " ".join(redefines)},
+                )
 
         game_cflags = " ".join([
             abi,
@@ -427,6 +467,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             add_object(source, flags)
         for source in sorted(Path(linux_config["game_sources"]).glob("*.c")):
             add_object(source, game_cflags)
+        for source in openforge_sources():
+            add_object(source, openforge_cflags(game_cflags, ZLIB_DIR))
         add_object(STB_VORBIS_SOURCE, game_cflags)
 
         linux_platform = Path(linux_config["platform_sources"])
@@ -584,5 +626,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     # (network.masters_file, server.masters_file)
     masters = BUILD / "masters.txt"
     n.build(outputs=masters, rule="windows_copy", inputs=Path("port/assets/network/masters.txt"))
-    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, brokers, masters])
+    data_stamp = BUILD / "openforge_data.stamp"
+    asset_inputs = sorted(p for p in (OPENFORGE_DIR / "assets").rglob("*") if p.is_file()) if (OPENFORGE_DIR / "assets").is_dir() else []
+    n.build(outputs=data_stamp, rule="openforge_stage_data", inputs=asset_inputs)
+    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, brokers, masters, data_stamp])
     n.newline()

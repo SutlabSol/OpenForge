@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- OpenForge dedicated main menu and workflow screens (tools/openforge_menus.py) -->
+<menus>
+	<!-- Custom OpenForge bitmaps -->
+	<bitmap name="openforge/menu_edit_map">
+		<frame png="ce/port/openforge/menu_edit_map__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_edit_map__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_coop_forge">
+		<frame png="ce/port/openforge/menu_coop_forge__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_coop_forge__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_test_map">
+		<frame png="ce/port/openforge/menu_test_map__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_test_map__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_asset_packs">
+		<frame png="ce/port/openforge/menu_asset_packs__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_asset_packs__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/menu_uimap_builder">
+		<frame png="ce/port/openforge/menu_uimap_builder__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_uimap_builder__1.png" width="320" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/header_edit_map">
+		<frame png="ce/port/openforge/header_edit_map.png" width="512" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/header_coop_forge">
+		<frame png="ce/port/openforge/header_coop_forge.png" width="512" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/header_test_map">
+		<frame png="ce/port/openforge/header_test_map.png" width="512" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/header_asset_packs">
+		<frame png="ce/port/openforge/header_asset_packs.png" width="512" height="64"/>
+	</bitmap>
+	<bitmap name="openforge/header_uimap_builder">
+		<frame png="ce/port/openforge/header_uimap_builder.png" width="512" height="64"/>
+	</bitmap>
+
+	<!-- Main Menu Root -->
+	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v0.1.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
+	</widget>
+	<widget name="main_menu/openforge_main_menu" width="640" height="480" flags="pass_unhandled_to_focused_child">
+		<on event="created" run="main menu intialize" label="ring_loop"/>
+		<on event="back" open="main_menu/quit_select/quit_screen"/>
+		<on event="b" open="main_menu/quit_select/quit_screen"/>
+		<child widget="main_menu/halo_logo" y="18"/>
+		<child widget="main_menu/openforge_subtitle"/>
+		<child widget="main_menu/openforge_select_list"/>
+		<child widget="main_menu/build_number" x="450" y="454"/>
+	</widget>
+
+	<widget name="main_menu/openforge_item_edit_map" type="text" width="320" height="33" bitmap="openforge/menu_edit_map">
+		<on event="a" run="openforge edit mode select"/>
+		<on event="a" run="new game if no plyr profiles" open="main_menu/solo_level_select/solo_level_select_screen" branch="true"/>
+		<on event="start" run="openforge edit mode select"/>
+		<on event="start" run="new game if no plyr profiles" open="main_menu/solo_level_select/solo_level_select_screen" branch="true"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+		<conditional widget="main_menu/new_campaign_creating_profile" if_failed="true"/>
+	</widget>
+	<widget name="main_menu/openforge_item_coop_forge" type="text" width="320" height="33" bitmap="openforge/menu_coop_forge">
+		<on event="a" run="openforge coop select"/>
+		<on event="a" run="new game if no plyr profiles" open="main_menu/openforge/coop_forge_screen" branch="true"/>
+		<on event="start" run="openforge coop select"/>
+		<on event="start" run="new game if no plyr profiles" open="main_menu/openforge/coop_forge_screen" branch="true"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+		<conditional widget="main_menu/profile_manager/multiplayer_creating_profile" if_failed="true"/>
+	</widget>
+	<widget name="main_menu/openforge_item_test_map" type="text" width="320" height="33" bitmap="openforge/menu_test_map">
+		<on event="a" run="openforge test mode select" open="main_menu/openforge/test_map_screen"/>
+		<on event="start" run="openforge test mode select" open="main_menu/openforge/test_map_screen"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/openforge_item_asset_packs" type="text" width="320" height="33" bitmap="openforge/menu_asset_packs">
+		<on event="a" open="main_menu/openforge/asset_packs_screen"/>
+		<on event="start" open="main_menu/openforge/asset_packs_screen"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+	<widget name="main_menu/openforge_item_uimap_builder" type="text" width="320" height="33" bitmap="openforge/menu_uimap_builder">
+		<on event="a" open="main_menu/openforge/uimap_builder_screen"/>
+		<on event="start" open="main_menu/openforge/uimap_builder_screen"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
+
+	<widget name="main_menu/openforge_select_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
+		<child widget="main_menu/openforge_item_edit_map" x="160" y="218"/>
+		<child widget="main_menu/openforge_item_coop_forge" x="160" y="252"/>
+		<child widget="main_menu/openforge_item_test_map" x="160" y="286"/>
+		<child widget="main_menu/openforge_item_asset_packs" x="160" y="320"/>
+		<child widget="main_menu/openforge_item_uimap_builder" x="160" y="354"/>
+		<child widget="main_menu/main_menu_item_settings" x="192" y="390"/>
+		<child widget="main_menu/main_menu_item_quit_game" x="192" y="424"/>
+	</widget>
+
+	<!-- Co-Op Forge Host/Join Screen (isolated OPENFORGE_NETWORK_VERSION) -->
+	<widget name="main_menu/openforge/header_coop_forge" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_coop_forge">
+	</widget>
+	<widget name="main_menu/openforge/coop_forge_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items" description="main_menu/multiplayer_type_select/multiplayer_type_list_ext_desc">
+		<data input="multiplayer type menu update desc"/>
+		<child widget="main_menu/multiplayer_type_select/multiplayer_type_join_item" x="-32" y="78"/>
+		<child widget="main_menu/multiplayer_type_select/multiplayer_type_join_internet_item" y="114"/>
+		<child widget="main_menu/multiplayer_type_select/multiplayer_type_join_lan_item" y="150"/>
+		<child widget="main_menu/multiplayer_type_select/multiplayer_type_join_direct_item" y="186"/>
+		<child widget="main_menu/multiplayer_type_select/multiplayer_type_create_item" x="-32" y="226"/>
+		<child widget="main_menu/multiplayer_type_select/multiplayer_type_create_internet_item" y="262"/>
+		<child widget="main_menu/multiplayer_type_select/multiplayer_type_create_lan_item" y="298"/>
+		<child widget="main_menu/multiplayer_type_select/multiplayer_type_button_bar" y="414"/>
+	</widget>
+	<widget name="main_menu/openforge/coop_forge_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
+		<on event="created" run="mp type menu initialize"/>
+		<on event="b" back="true"/>
+		<on event="back" back="true"/>
+		<child widget="main_menu/openforge/header_coop_forge"/>
+		<child widget="main_menu/openforge/coop_forge_list"/>
+		<child widget="main_menu/blueline" x="64" y="222"/>
+	</widget>
+
+	<!-- Test Map Screen (Phase 0 placeholder; Phase 2 connects live Vanilla Test Runner) -->
+	<widget name="main_menu/openforge/header_test_map" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_test_map">
+	</widget>
+	<widget name="main_menu/openforge/test_map_body" type="text" controller="1" left="68" top="110" width="504" height="220" text="TEST MAP LAUNCHER (VANILLA PROTOCOL)\n\nLaunches your baked OpenForge map under standard OpenCE networking so friends running vanilla halo.exe can join directly via Solo, Co-Op Invite, or Multiplayer Gametypes.\n\nFull launcher wires in Phase 2." font="ui\large_ui" color="#FF6EC6FF">
+	</widget>
+	<widget name="main_menu/openforge/test_map_bar" type="column_list" width="640" height="28" flags="pass_unhandled_to_focused_child left_right_tabs_items">
+		<child widget="common_button_back" x="510" y="1"/>
+	</widget>
+	<widget name="main_menu/openforge/test_map_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
+		<on event="b" run="openforge edit mode select" back="true"/>
+		<on event="back" run="openforge edit mode select" back="true"/>
+		<child widget="main_menu/openforge/header_test_map"/>
+		<child widget="main_menu/openforge/test_map_body"/>
+		<child widget="main_menu/openforge/test_map_bar" y="414"/>
+	</widget>
+
+	<!-- Asset Packs Placeholder Screen (Phase 6) -->
+	<widget name="main_menu/openforge/header_asset_packs" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_asset_packs">
+	</widget>
+	<widget name="main_menu/openforge/asset_packs_body" type="text" controller="1" left="68" top="110" width="504" height="220" text="COMMUNITY ASSET PACK VAULT\n\nBrowse, verify SHA-256 hashes, and install curated community asset packs from GitHub.\n\nScheduled for Phase 6." font="ui\large_ui" color="#FF6EC6FF">
+	</widget>
+	<widget name="main_menu/openforge/asset_packs_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
+		<on event="b" back="true"/>
+		<on event="back" back="true"/>
+		<child widget="main_menu/openforge/header_asset_packs"/>
+		<child widget="main_menu/openforge/asset_packs_body"/>
+		<child widget="main_menu/openforge/test_map_bar" y="414"/>
+	</widget>
+
+	<!-- UI.Map Scene Builder Placeholder Screen (Phase 5) -->
+	<widget name="main_menu/openforge/header_uimap_builder" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_uimap_builder">
+	</widget>
+	<widget name="main_menu/openforge/uimap_builder_body" type="text" controller="1" left="68" top="110" width="504" height="220" text="UI.MAP SCENE &amp; MENU BUILDER\n\nCustomize the Halo CE main menu backdrop, flythrough camera spline, sky, lighting, and scenery, then export a vanilla ui.map.\n\nScheduled for Phase 5." font="ui\large_ui" color="#FF6EC6FF">
+	</widget>
+	<widget name="main_menu/openforge/uimap_builder_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
+		<on event="b" back="true"/>
+		<on event="back" back="true"/>
+		<child widget="main_menu/openforge/header_uimap_builder"/>
+		<child widget="main_menu/openforge/uimap_builder_body"/>
+		<child widget="main_menu/openforge/test_map_bar" y="414"/>
+	</widget>
+</menus>

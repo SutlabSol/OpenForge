@@ -57,10 +57,23 @@ https://e656c596e8f90402b0f47a2613b69e50@o4512207906603008.ingest.de.sentry.io/4
 #define SENTRY_MINIDUMP_PATH L"/api/4512207917744208/minidump/?sentry_key=e656c596e8f90402b0f47a2613b69e50"
 #define SENTRY_USER_AGENT L"halo-ce-universal-crash-reporter"
 
+#ifdef OPENFORGE_BUILD
+#define CRASH_REPORT_OPTION L"--crash-report"
+#define CRASH_UPLOAD_OPTION L"--crash-upload"
+#define CRASH_FOLDER L"crashes"
+#define CRASH_UPLOAD_LOCK L"Local\\openforge-crash-upload"
+#define CRASH_LOG_FILE_A "openforge.log"
+#define CRASH_LOG_FILE_W L"openforge.log"
+#define CRASH_BOX_TITLE L"OpenForge crashed"
+#else
 #define CRASH_REPORT_OPTION L"--crash-report"
 #define CRASH_UPLOAD_OPTION L"--crash-upload"
 #define CRASH_FOLDER L"crashes"
 #define CRASH_UPLOAD_LOCK L"Local\\halo-crash-upload"
+#define CRASH_LOG_FILE_A "halo.log"
+#define CRASH_LOG_FILE_W L"halo.log"
+#define CRASH_BOX_TITLE L"Halo crashed"
+#endif
 
 /* the exceptions abort() and the invalid parameter checks raise (bit 29:
 an application's own code) */
@@ -546,8 +559,8 @@ static int crash_ask(void)
 	message_box_timeout_proc message_box_timeout =
 		(message_box_timeout_proc)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "MessageBoxTimeoutW");
 	UINT style = MB_YESNO | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND;
-	int answer = message_box_timeout ? message_box_timeout(NULL, text, L"Halo crashed", style, 0,
-		CONSENT_WAIT_MILLISECONDS) : MessageBoxW(NULL, text, L"Halo crashed", style);
+	int answer = message_box_timeout ? message_box_timeout(NULL, text, CRASH_BOX_TITLE, style, 0,
+		CONSENT_WAIT_MILLISECONDS) : MessageBoxW(NULL, text, CRASH_BOX_TITLE, style);
 
 	return answer == IDYES ? 1 : answer == IDNO ? 0 : -1;
 }
@@ -580,9 +593,9 @@ static void crash_copy_log(HANDLE process, const wchar_t *report_log)
 	DWORD size = 0;
 	char *log;
 
-	if (!crash_executable_folder(path, PATH_SIZE) || wcslen(path) + sizeof("halo.log") > PATH_SIZE)
+	if (!crash_executable_folder(path, PATH_SIZE) || wcslen(path) + sizeof(CRASH_LOG_FILE_A) > PATH_SIZE)
 		return;
-	wcscat(path, L"halo.log");
+	wcscat(path, CRASH_LOG_FILE_W);
 	if (!GetProcessTimes(process, &created, &exited, &kernel, &user) ||
 		!GetFileAttributesExW(path, GetFileExInfoStandard, &attributes) ||
 		CompareFileTime(&attributes.ftLastWriteTime, &created) < 0)

@@ -3705,7 +3705,11 @@ static DWORD WINAPI p2p_thread(void *unused)
 	pthread_mutex_lock(&p2p_lock);
 #ifndef HALO_ANDROID
 	/* (here: it may wait for a program) */
+#ifdef OPENFORGE_BUILD
+	p2p_register_url_scheme("openforge", "OpenForge invite");
+#else
 	p2p_register_url_scheme("halo", "Halo: Combat Evolved invite");
+#endif
 #endif
 	while (!p2p.stopping)
 	{

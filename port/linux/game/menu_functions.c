@@ -8827,6 +8827,13 @@ boolean pc_menu_event_function_invoke(
 
 		if (!name)
 			return FALSE;
+#ifdef OPENFORGE_BUILD
+		{
+			extern int openforge_handle_menu_event(const char *name);
+			if (openforge_handle_menu_event(name))
+				return TRUE;
+		}
+#endif
 		if (!strncmp(name, "port controller ", 16))
 			return pad_editor_event(widget, name);
 		if (!strcmp(name, "main menu quit game"))
