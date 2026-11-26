@@ -61,6 +61,13 @@ extern char const *mcc_cache_level_name(void);
 extern char const *openforge_host_command_line(void);
 extern int g_forge_session_enabled;
 
+static char s_baker_last_error[512];
+
+char const *openforge_baker_last_error(void)
+{
+	return s_baker_last_error;
+}
+
 /* ---------- little-endian helpers */
 
 static uint16_t b_r16(void const *p)
@@ -435,25 +442,42 @@ int openforge_baker_bake_file(
 	int free_ce_base = 0;
 	uint8_t *baked_buf = NULL;
 	uint32_t baked_size = 0;
+	char src_dir[512];
+	int require_self_contained = 0;
 	int ok = 0;
 
+	s_baker_last_error[0] = '\0';
 	if (err_buf && err_buf_sz > 0)
 		err_buf[0] = '\0';
 	if (!src_map_path || !dst_map_path || !output_map_name)
 	{
-		snprintf(err_buf, err_buf_sz, "invalid baker arguments");
+		snprintf(s_baker_last_error, sizeof(s_baker_last_error), "invalid baker arguments");
+		snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 		return 0;
+	}
+
+	snprintf(src_dir, sizeof(src_dir), "%s", src_map_path);
+	{
+		char *s1 = strrchr(src_dir, '\\');
+		char *s2 = strrchr(src_dir, '/');
+		char *cut = (s1 && s2) ? ((s1 > s2) ? s1 : s2) : (s1 ? s1 : s2);
+		if (cut)
+			*cut = '\0';
+		else
+			src_dir[0] = '\0';
 	}
 
 	if (!of_read_entire_file(src_map_path, &src_bytes, &src_size))
 	{
-		snprintf(err_buf, err_buf_sz, "cannot read source map %s", src_map_path);
+		snprintf(s_baker_last_error, sizeof(s_baker_last_error), "cannot read source map %s", src_map_path);
+		snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 		return 0;
 	}
 	if (b_r32(src_bytes + 0x00u) != 0x68656164UL || b_r32(src_bytes + 0x7FCu) != 0x666F6F74UL)
 	{
 		free(src_bytes);
-		snprintf(err_buf, err_buf_sz, "invalid cache header/footer in %s", src_map_path);
+		snprintf(s_baker_last_error, sizeof(s_baker_last_error), "invalid cache header/footer in %s", src_map_path);
+		snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 		return 0;
 	}
 	version = b_rs32(src_bytes + 0x04u);
@@ -470,7 +494,8 @@ int openforge_baker_bake_file(
 				output_map_name,
 				dst_map_path))
 		{
-			snprintf(err_buf, err_buf_sz, "MCC v13 bake failed");
+			snprintf(s_baker_last_error, sizeof(s_baker_last_error), "MCC v13 bake failed");
+			snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 			return 0;
 		}
 		if (write_ofproj)
@@ -480,10 +505,12 @@ int openforge_baker_bake_file(
 
 	if (version == CACHE_FILE_VERSION_XBOX)
 	{
+		require_self_contained = 1;
 		if (!openforge_transcode_xbox_v5_to_ce_v609(
-				src_bytes, src_size, &ce_base, &ce_base_size, err_buf, err_buf_sz))
+				src_bytes, src_size, &ce_base, &ce_base_size, s_baker_last_error, sizeof(s_baker_last_error)))
 		{
 			free(src_bytes);
+			snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 			return 0;
 		}
 		free(src_bytes);
@@ -508,7 +535,8 @@ int openforge_baker_bake_file(
 	else
 	{
 		free(src_bytes);
-		snprintf(err_buf, err_buf_sz, "unsupported source cache version %ld", (long)version);
+		snprintf(s_baker_last_error, sizeof(s_baker_last_error), "unsupported source cache version %ld", (long)version);
+		snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 		return 0;
 	}
 
@@ -525,21 +553,26 @@ int openforge_baker_bake_file(
 		free(ce_base);
 	if (!ok || !baked_buf)
 	{
-		if (!err_buf[0])
-			snprintf(err_buf, err_buf_sz, "CE scenario bake failed");
+		if (!s_baker_last_error[0])
+			snprintf(s_baker_last_error, sizeof(s_baker_last_error), "CE scenario bake failed");
+		snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 		return 0;
 	}
 
-	if (!openforge_validate_ce_map_buffer(baked_buf, baked_size, output_map_name, err_buf, err_buf_sz))
+	if (!openforge_validate_ce_map_buffer_ex(
+			baked_buf, baked_size, output_map_name, src_dir, require_self_contained,
+			s_baker_last_error, sizeof(s_baker_last_error)))
 	{
 		free(baked_buf);
+		snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 		return 0;
 	}
 
 	if (!of_atomic_write_with_backups(dst_map_path, baked_buf, baked_size))
 	{
 		free(baked_buf);
-		snprintf(err_buf, err_buf_sz, "atomic write failed for %s", dst_map_path);
+		snprintf(s_baker_last_error, sizeof(s_baker_last_error), "atomic write failed for %s", dst_map_path);
+		snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 		return 0;
 	}
 	free(baked_buf);

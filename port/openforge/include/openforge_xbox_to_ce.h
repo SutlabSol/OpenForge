@@ -51,6 +51,15 @@ int openforge_transcode_xbox_v5_to_ce_v609(
    custom_edition_cache_load, custom_edition_cache_convert, and when 0x40440000
    is mapped or map-free, tag_validate_custom_edition_tags + tag_validate_structure_bsp).
    Returns 1 on pass, 0 on fail. */
+int openforge_validate_ce_map_buffer_ex(
+	uint8_t const *ce_buf,
+	uint32_t ce_size,
+	char const *label,
+	char const *source_dir,
+	int require_self_contained,
+	char *err_buf,
+	size_t err_buf_sz);
+
 int openforge_validate_ce_map_buffer(
 	uint8_t const *ce_buf,
 	uint32_t ce_size,

@@ -11640,28 +11640,27 @@ void forge_3d_draw_hud(
 				else if (pct >= 0.80f)
 					budget_col = 0xFFFFB020u;
 
-				px0 = (short)(window_x1 - 248);
+				px0 = (short)(window_x1 - 290);
 				py0 = (short)(window_y0 + 52);
 				px1 = (short)(window_x1 - 12);
-				py1 = (short)(py0 + 72);
+				py1 = (short)(py0 + 78);
 				set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)px1, (float)py0);
 				draw_ce_pause_box(px0, py0, (short)(px1 - px0), (short)(py1 - py0), 0);
 
-				snprintf(buf, sizeof(buf), "OPENFORGE [%s]", budget.format_label);
-				draw_ce_menu_str(1, font_index, (short)(px0 + 12), (short)(py0 + 5), buf, 0xFFFFFFFFu);
+				draw_ce_menu_str(1, font_index, (short)(px0 + 14), (short)(py0 + 6), "FORGE", 0xFFFFFFFFu);
 				snprintf(buf, sizeof(buf), "%d / %d",
 					count_active_live_instances(), FORGE_MAX_LIVE_INSTANCES);
-				draw_ce_menu_str_box(1, font_index, (short)(px0 + 116), (short)(py0 + 5), (short)(px1 - 12), (short)(py0 + 28), 1 /* right */,
+				draw_ce_menu_str_box(1, font_index, (short)(px0 + 110), (short)(py0 + 6), (short)(px1 - 14), (short)(py0 + 28), 1 /* right */,
 					buf, 0xFFFFFFFFu);
 
-				snprintf(buf, sizeof(buf), "CACHE: %.1f / %.1f MB  VAR:%d",
-					used_mb, lim_mb, (int)budget.variant_count);
-				draw_ce_menu_str_box(0, font_index, (short)(px0 + 12), (short)(py0 + 27), (short)(px1 - 12), (short)(py0 + 47), 0,
+				snprintf(buf, sizeof(buf), "[%s]  CACHE: %.1f / %.1f MB",
+					budget.format_label, used_mb, lim_mb);
+				draw_ce_menu_str_box(0, font_index, (short)(px0 + 14), (short)(py0 + 30), (short)(px1 - 14), (short)(py0 + 50), 0,
 					buf, budget_col);
 
-				snprintf(buf, sizeof(buf), "%s SNAP: %s  [F6] TEST",
-					p_snap, snap_names[g_forge.snap_mode]);
-				draw_ce_menu_str_box(0, font_index, (short)(px0 + 12), (short)(py0 + 47), (short)(px1 - 12), (short)(py1 - 5), 0,
+				snprintf(buf, sizeof(buf), "%s SNAP: %s  VAR:%d  [F6] TEST",
+					p_snap, snap_names[g_forge.snap_mode], (int)budget.variant_count);
+				draw_ce_menu_str_box(0, font_index, (short)(px0 + 14), (short)(py0 + 50), (short)(px1 - 14), (short)(py1 - 6), 0,
 					buf, 0xFF6EC6FFu);
 			}
 

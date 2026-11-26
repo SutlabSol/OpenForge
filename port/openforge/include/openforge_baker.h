@@ -71,6 +71,8 @@ int openforge_baker_bake_file(
 	char *err_buf,
 	size_t err_buf_sz);
 
+char const *openforge_baker_last_error(void);
+
 /* Handles --openforge-bake-test <src_map> <dst_map> before engine startup.
    Returns 1 if handled (process exits cleanly via exit()), 0 otherwise. */
 int openforge_baker_cli_maybe_run(void);

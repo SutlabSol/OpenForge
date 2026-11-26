@@ -5740,6 +5740,13 @@ static void resolve_current_base_map_path(char *out_path, size_t out_sz)
 		if (slash)
 			map_leaf = slash + 1;
 
+		snprintf(candidate, sizeof(candidate), "maps/%s.map", map_leaf);
+		if ((f = fopen(candidate, "rb")) != NULL)
+		{
+			fclose(f);
+			snprintf(out_path, out_sz, "%s", candidate);
+			return;
+		}
 		snprintf(candidate, sizeof(candidate), "custom_maps/%s.map", map_leaf);
 		if (is_ce_v609_map_file(candidate))
 		{
@@ -5757,13 +5764,6 @@ static void resolve_current_base_map_path(char *out_path, size_t out_sz)
 		if (try_resolve_clean_ce_map_by_stem(map_leaf, out_path, out_sz))
 			return;
 
-		if ((f = fopen(candidate, "rb")) != NULL)
-		{
-			fclose(f);
-			snprintf(out_path, out_sz, "%s", candidate);
-			return;
-		}
-		snprintf(candidate, sizeof(candidate), "maps/%s.map", map_leaf);
 		if ((f = fopen(candidate, "rb")) != NULL)
 		{
 			fclose(f);
@@ -5911,7 +5911,12 @@ int forge_ui_save_copy_as(char const *new_map_name)
 		}
 		return 1;
 	}
-	forge_set_status("ERROR: Failed to export custom_maps/%s.map", clean_name);
+	{
+		extern char const *openforge_baker_last_error(void);
+		char const *berr = openforge_baker_last_error();
+		platform_log("Forge: save error exporting custom_maps/%s.map: %s", clean_name, (berr && berr[0]) ? berr : "unknown");
+		forge_set_status("ERROR: %s", (berr && berr[0]) ? berr : "Failed to export map");
+	}
 	return 0;
 }
 

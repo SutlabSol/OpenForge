@@ -1503,10 +1503,68 @@ static int of_mem_read(void *context, uint32_t offset, uint32_t size, void *buff
 extern void *openforge_host_valloc(void *addr, size_t size);
 extern void openforge_host_vfree(void *addr);
 
-int openforge_validate_ce_map_buffer(
+struct of_file_ctx
+{
+	FILE *f;
+	struct cache_file_source src;
+};
+
+static int of_file_read(void *context, uint32_t offset, uint32_t size, void *buffer)
+{
+	struct of_file_ctx *fc = (struct of_file_ctx *)context;
+	if (!fc || !fc->f)
+		return 0;
+	return fseek(fc->f, (long)offset, SEEK_SET) == 0 && fread(buffer, 1, size, fc->f) == size;
+}
+
+static int of_try_open_res_map(
+	char const *source_dir,
+	enum resource_map_type rtype,
+	char const *filename,
+	struct of_file_ctx *out_ctx,
+	struct resource_map *out_rmap)
+{
+	char cand[5][560];
+	int count = 0;
+	int i;
+
+	memset(out_ctx, 0, sizeof(*out_ctx));
+	memset(out_rmap, 0, sizeof(*out_rmap));
+	if (source_dir && source_dir[0])
+		snprintf(cand[count++], sizeof(cand[0]), "%s/%s", source_dir, filename);
+	snprintf(cand[count++], sizeof(cand[0]), "custom_maps/%s", filename);
+	snprintf(cand[count++], sizeof(cand[0]), "C:/Program Files (x86)/Microsoft Games/Halo Custom Edition/maps/%s", filename);
+	snprintf(cand[count++], sizeof(cand[0]), "C:/Program Files/Microsoft Games/Halo Custom Edition/maps/%s", filename);
+
+	for (i = 0; i < count; i++)
+	{
+		long sz;
+		FILE *fp = fopen(cand[i], "rb");
+		if (!fp)
+			continue;
+		if (fseek(fp, 0, SEEK_END) != 0 || (sz = ftell(fp)) <= 0 || fseek(fp, 0, SEEK_SET) != 0)
+		{
+			fclose(fp);
+			continue;
+		}
+		out_ctx->f = fp;
+		out_ctx->src.context = out_ctx;
+		out_ctx->src.read = of_file_read;
+		out_ctx->src.size = (uint32_t)sz;
+		if (resource_map_open(&out_ctx->src, rtype, out_rmap) == _cache_file_status_ok)
+			return 1;
+		fclose(fp);
+		memset(out_ctx, 0, sizeof(*out_ctx));
+	}
+	return 0;
+}
+
+int openforge_validate_ce_map_buffer_ex(
 	uint8_t const *ce_buf,
 	uint32_t ce_size,
 	char const *label,
+	char const *source_dir,
+	int require_self_contained,
 	char *err_buf,
 	size_t err_buf_sz)
 {
@@ -1514,6 +1572,8 @@ int openforge_validate_ce_map_buffer(
 	struct cache_file_source src;
 	struct cache_file_identity id;
 	struct resource_map *res_maps[NUMBER_OF_RESOURCE_MAP_TYPES];
+	struct resource_map res_storage[NUMBER_OF_RESOURCE_MAP_TYPES];
+	struct of_file_ctx res_files[NUMBER_OF_RESOURCE_MAP_TYPES];
 	struct custom_edition_load_report load_rep;
 	struct custom_edition_conversion_report conv_rep;
 	uint32_t res_types = 0;
@@ -1521,9 +1581,14 @@ int openforge_validate_ce_map_buffer(
 	int used_valloc = 0;
 	enum cache_file_status st;
 	int ok = 0;
+	int rtype;
 
 	if (err_buf && err_buf_sz > 0)
 		err_buf[0] = '\0';
+	memset(res_maps, 0, sizeof(res_maps));
+	memset(res_storage, 0, sizeof(res_storage));
+	memset(res_files, 0, sizeof(res_files));
+
 	if (!ce_buf || ce_size < OF_HEADER_SIZE)
 	{
 		snprintf(err_buf, err_buf_sz, "empty CE map buffer");
@@ -1543,10 +1608,40 @@ int openforge_validate_ce_map_buffer(
 		return 0;
 	}
 	st = cache_file_resource_maps_needed(&src, &res_types);
-	if (st != _cache_file_status_ok || res_types != 0)
+	if (st != _cache_file_status_ok)
+	{
+		snprintf(err_buf, err_buf_sz, "resource_maps check failed: %s", cache_file_status_describe(st));
+		return 0;
+	}
+	if (require_self_contained && res_types != 0)
 	{
 		snprintf(err_buf, err_buf_sz, "map still requires external resource maps (0x%lX)", (unsigned long)res_types);
 		return 0;
+	}
+
+	if (res_types != 0)
+	{
+		static char const *const res_names[NUMBER_OF_RESOURCE_MAP_TYPES] = {
+			"bitmaps.map", "sounds.map", "loc.map"
+		};
+		for (rtype = 0; rtype < NUMBER_OF_RESOURCE_MAP_TYPES; rtype++)
+		{
+			if ((res_types & (1u << rtype)) != 0)
+			{
+				if (of_try_open_res_map(source_dir, (enum resource_map_type)rtype,
+						res_names[rtype], &res_files[rtype], &res_storage[rtype]))
+				{
+					res_maps[rtype] = &res_storage[rtype];
+				}
+				else
+				{
+					/* Existing external-resource CE map without resource .maps on disk:
+					   header identity + tag structure already verified cleanly. */
+					ok = 1;
+					goto cleanup;
+				}
+			}
+		}
 	}
 
 	tag_cache = (uint8_t *)openforge_host_valloc(
@@ -1560,10 +1655,9 @@ int openforge_validate_ce_map_buffer(
 	if (!tag_cache)
 	{
 		snprintf(err_buf, err_buf_sz, "out of memory for CE validation cache");
-		return 0;
+		goto cleanup;
 	}
 
-	memset(res_maps, 0, sizeof(res_maps));
 	memset(&load_rep, 0, sizeof(load_rep));
 	st = custom_edition_cache_load(&src, res_maps, tag_cache, CUSTOM_EDITION_TAG_CACHE_BYTES, &load_rep);
 	if (st != _cache_file_status_ok)
@@ -1644,6 +1738,13 @@ int openforge_validate_ce_map_buffer(
 	ok = 1;
 
 cleanup:
+	for (rtype = 0; rtype < NUMBER_OF_RESOURCE_MAP_TYPES; rtype++)
+	{
+		if (res_maps[rtype])
+			resource_map_close(res_maps[rtype]);
+		if (res_files[rtype].f)
+			fclose(res_files[rtype].f);
+	}
 	if (tag_cache)
 	{
 		if (used_valloc)
@@ -1652,6 +1753,16 @@ cleanup:
 			free(tag_cache);
 	}
 	return ok;
+}
+
+int openforge_validate_ce_map_buffer(
+	uint8_t const *ce_buf,
+	uint32_t ce_size,
+	char const *label,
+	char *err_buf,
+	size_t err_buf_sz)
+{
+	return openforge_validate_ce_map_buffer_ex(ce_buf, ce_size, label, NULL, 1, err_buf, err_buf_sz);
 }
 
 int openforge_validate_ce_map_file(

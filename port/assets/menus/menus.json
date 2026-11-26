@@ -278,6 +278,10 @@
   "ce/port/openforge/menu_test_coop__0.png",
   "ce/port/openforge/menu_test_coop__1.png",
   "ce/port/openforge/menu_test_mp__0.png",
-  "ce/port/openforge/menu_test_mp__1.png"
+  "ce/port/openforge/menu_test_mp__1.png",
+  "ce/port/openforge/menu_settings__0.png",
+  "ce/port/openforge/menu_settings__1.png",
+  "ce/port/openforge/menu_quit__0.png",
+  "ce/port/openforge/menu_quit__1.png"
  ]
 }
