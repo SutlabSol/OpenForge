@@ -2680,13 +2680,16 @@ static void sync_live_player_spawns_to_scenario(void)
 	{
 		if (!s_live_sp_buf)
 		{
-			s_live_sp_buf = (uint8_t *)calloc(FORGE_MAX_PLAYER_SPAWNS, 52u);
+			s_live_sp_buf = (uint8_t *)malloc((size_t)FORGE_MAX_PLAYER_SPAWNS * 52u);
+			if (s_live_sp_buf)
+				memset(s_live_sp_buf, 0, (size_t)FORGE_MAX_PLAYER_SPAWNS * 52u);
 		}
-		if (scen->players.address && scen->players.address != s_live_sp_buf)
+		if (s_orig_sp_scen != scen)
 		{
 			s_orig_sp_scen = scen;
-			s_orig_sp_addr = scen->players.address;
-			s_orig_sp_count = scen->players.count;
+			s_orig_sp_addr = (scen->players.address && scen->players.address != s_live_sp_buf)
+				? scen->players.address : NULL;
+			s_orig_sp_count = s_orig_sp_addr ? scen->players.count : 0;
 		}
 		if (s_live_sp_buf)
 		{
@@ -2718,6 +2721,12 @@ void forge_3d_saved_markers_clear(void)
 {
 	s_saved_sp_scen = NULL;
 	s_saved_nf_scen = NULL;
+	s_orig_sp_scen = NULL;
+	s_orig_sp_addr = NULL;
+	s_orig_sp_count = 0;
+	s_orig_nf_scen = NULL;
+	s_orig_nf_addr = NULL;
+	s_orig_nf_count = 0;
 }
 
 /* a saved map's spawns and flags in the level loading's scenario, as it is
@@ -2739,12 +2748,13 @@ void forge_3d_saved_markers_apply(
 	if (replace_spawns && spawn_count <= FORGE_MAX_PLAYER_SPAWNS)
 	{
 		if (!s_live_sp_buf)
-			s_live_sp_buf = (uint8_t *)calloc(FORGE_MAX_PLAYER_SPAWNS, 52u);
+			s_live_sp_buf = (uint8_t *)malloc((size_t)FORGE_MAX_PLAYER_SPAWNS * 52u);
 		if (s_live_sp_buf)
 		{
 			s_orig_sp_scen = scen;
-			s_orig_sp_addr = scen->players.address;
-			s_orig_sp_count = scen->players.count;
+			s_orig_sp_addr = (scen->players.address && scen->players.address != s_live_sp_buf)
+				? scen->players.address : NULL;
+			s_orig_sp_count = s_orig_sp_addr ? scen->players.count : 0;
 			memset(s_live_sp_buf, 0, (size_t)FORGE_MAX_PLAYER_SPAWNS * 52u);
 			for (i = 0; i < spawn_count; i++)
 			{
@@ -2769,12 +2779,13 @@ void forge_3d_saved_markers_apply(
 	if (replace_flags && flag_count <= FORGE_MAX_NETGAME_FLAGS)
 	{
 		if (!s_live_nf_buf)
-			s_live_nf_buf = (uint8_t *)calloc(FORGE_MAX_NETGAME_FLAGS, 148u);
+			s_live_nf_buf = (uint8_t *)malloc((size_t)FORGE_MAX_NETGAME_FLAGS * 148u);
 		if (s_live_nf_buf)
 		{
 			s_orig_nf_scen = scen;
-			s_orig_nf_addr = (uint8_t *)scen->netgame_flags.address;
-			s_orig_nf_count = scen->netgame_flags.count;
+			s_orig_nf_addr = (scen->netgame_flags.address && scen->netgame_flags.address != s_live_nf_buf)
+				? (uint8_t *)scen->netgame_flags.address : NULL;
+			s_orig_nf_count = s_orig_nf_addr ? scen->netgame_flags.count : 0;
 			memset(s_live_nf_buf, 0, (size_t)FORGE_MAX_NETGAME_FLAGS * 148u);
 			for (i = 0; i < flag_count; i++)
 			{
@@ -3219,13 +3230,16 @@ static void sync_live_netgame_flags_to_scenario(void)
 		/* Reallocate scenario->netgame_flags in memory if needed so newly added teleporters/hills work live */
 		if (!s_live_nf_buf)
 		{
-			s_live_nf_buf = (uint8_t *)calloc(FORGE_MAX_NETGAME_FLAGS, 148u);
+			s_live_nf_buf = (uint8_t *)malloc((size_t)FORGE_MAX_NETGAME_FLAGS * 148u);
+			if (s_live_nf_buf)
+				memset(s_live_nf_buf, 0, (size_t)FORGE_MAX_NETGAME_FLAGS * 148u);
 		}
-		if (scen->netgame_flags.address && scen->netgame_flags.address != s_live_nf_buf)
+		if (s_orig_nf_scen != scen)
 		{
 			s_orig_nf_scen = scen;
-			s_orig_nf_addr = (uint8_t *)scen->netgame_flags.address;
-			s_orig_nf_count = scen->netgame_flags.count;
+			s_orig_nf_addr = (scen->netgame_flags.address && scen->netgame_flags.address != s_live_nf_buf)
+				? (uint8_t *)scen->netgame_flags.address : NULL;
+			s_orig_nf_count = s_orig_nf_addr ? scen->netgame_flags.count : 0;
 		}
 		if (s_live_nf_buf)
 		{
@@ -3242,7 +3256,7 @@ static void sync_live_netgame_flags_to_scenario(void)
 				*(int32_t *)(dst + 0x1C) = NONE; /* weapon_group.index = NONE */
 			}
 			/* Also update CTF flag base positions in s_orig_nf_addr if ctf_globals cached a pointer to it */
-			if (s_orig_nf_addr && s_orig_nf_count > 0)
+			if (s_orig_nf_scen == scen && s_orig_nf_addr && s_orig_nf_count > 0)
 			{
 				int j;
 				for (j = 0; j < s_orig_nf_count; j++)
@@ -7497,6 +7511,12 @@ void forge_3d_reset_session_tracking(void)
 	s_origins_noted = 0;
 	s_origins_note_frames = 0;
 	s_last_scen = NULL;
+	s_orig_sp_scen = NULL;
+	s_orig_sp_addr = NULL;
+	s_orig_sp_count = 0;
+	s_orig_nf_scen = NULL;
+	s_orig_nf_addr = NULL;
+	s_orig_nf_count = 0;
 	s_has_valid_spartan_pos = 0;
 	for (k = 0; k < 128; k++)
 		s_player_last_unit_index[k] = NONE;

@@ -535,12 +535,13 @@ static struct mcc_runtime *mcc_forge_browser_open_internal(FILE *fp, char const 
     if (!tag_buf)
         return NULL;
 
-    rt = (struct mcc_runtime *)calloc(1, sizeof(*rt));
+    rt = (struct mcc_runtime *)malloc(sizeof(*rt));
     if (!rt)
     {
         free(tag_buf);
         return NULL;
     }
+    memset(rt, 0, sizeof(*rt));
     rt->source.context = fp;
     rt->source.read = mcc_file_read;
     rt->source.size = fsz;

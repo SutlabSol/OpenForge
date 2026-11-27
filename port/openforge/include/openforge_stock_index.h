@@ -17,8 +17,8 @@ Also provides lazy single-map donor loading (tag_import_pack_*) on demand.
 extern "C" {
 #endif
 
-#define OPENFORGE_STOCK_MAX_ENTRIES 16384
-#define OPENFORGE_STOCK_MAX_MAPS 256
+#define OPENFORGE_STOCK_MAX_ENTRIES 32768
+#define OPENFORGE_STOCK_MAX_MAPS 512
 #define OFSI_ENTRY_FLAG_HAS_MODEL 1u
 
 enum openforge_map_format

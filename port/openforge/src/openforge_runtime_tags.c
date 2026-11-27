@@ -348,11 +348,93 @@ struct forge_progress_bar_mode_mirror
 };
 extern struct forge_progress_bar_mode_mirror progress_bar_mode;
 extern real last_t;
+extern int config_boolean(char const *name);
+extern boolean progress_bar_is_active(void);
 
 static int s_forge_loading_active = 0;
 static float s_forge_loading_map_base = 0.0f;
 static float s_forge_loading_map_span = 0.0f;
 static unsigned long s_forge_loading_last_ms = 0;
+
+static int s_of_loading_active = 0;
+static int s_of_loading_drawing = 0;
+static unsigned long s_of_loading_last_ms = 0;
+
+void openforge_loading_screen_update(float progress)
+{
+	unsigned long now_ms;
+	D3DVIEWPORT8 viewport;
+	IDirect3DSurface8 *surface = NULL;
+	D3DSURFACE_DESC description;
+
+	if (!s_of_loading_active || s_of_loading_drawing || !global_d3d_device)
+		return;
+	if (progress < 0.001f)
+		progress = 0.001f;
+	if (progress > 1.0f)
+		progress = 1.0f;
+
+	now_ms = system_milliseconds();
+	if (s_of_loading_last_ms != 0 && (now_ms - s_of_loading_last_ms) < 33u && progress < 0.999f)
+		return;
+
+	s_of_loading_drawing = 1;
+	shell_idle();
+	sound_render();
+
+	if (IDirect3DDevice8_GetBackBuffer(global_d3d_device, 0, 0, &surface) < 0 || !surface)
+	{
+		s_of_loading_drawing = 0;
+		return;
+	}
+	if (IDirect3DSurface8_GetDesc(surface, &description) < 0)
+	{
+		IDirect3DSurface8_Release(surface);
+		s_of_loading_drawing = 0;
+		return;
+	}
+	IDirect3DDevice8_SetRenderTarget(global_d3d_device, surface, NULL);
+	IDirect3DSurface8_Release(surface);
+	memset(&viewport, 0, sizeof(viewport));
+	viewport.Width = description.Width;
+	viewport.Height = description.Height;
+	viewport.MaxZ = 1.f;
+	IDirect3DDevice8_SetViewport(global_d3d_device, &viewport);
+	IDirect3DDevice8_BeginScene(global_d3d_device);
+	progress_bar_display(progress);
+	IDirect3DDevice8_EndScene(global_d3d_device);
+	IDirect3DDevice8_Present(global_d3d_device, NULL, NULL, NULL, NULL);
+
+	s_of_loading_last_ms = system_milliseconds();
+	s_of_loading_drawing = 0;
+}
+
+void openforge_loading_screen_begin(void)
+{
+	if (!global_d3d_device || config_boolean("debug.null_renderer") ||
+		progress_bar_is_active() || s_of_loading_active)
+		return;
+
+	s_of_loading_active = 1;
+	s_of_loading_drawing = 0;
+	s_of_loading_last_ms = 0;
+	progress_bar_eachframe();
+	progress_bar_begin(FALSE);
+	openforge_loading_screen_update(0.001f);
+}
+
+void openforge_loading_screen_end(void)
+{
+	if (!s_of_loading_active)
+		return;
+
+	s_of_loading_last_ms = 0;
+	openforge_loading_screen_update(1.0f);
+	progress_bar_end();
+	progress_bar_eachframe();
+	s_of_loading_active = 0;
+	s_of_loading_drawing = 0;
+}
 
 static void forge_xbox_loading_screen_render_frame(float progress)
 {
