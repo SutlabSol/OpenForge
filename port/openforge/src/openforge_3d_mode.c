@@ -9264,8 +9264,12 @@ void forge_3d_update(float dt)
 	/* CROSS-MAP TAG BROWSER ([F9]) */
 	if (g_forge.active_modal == _forge_modal_tag_browser)
 	{
-		static int s_tb_prev_tab = 0;
+		static int s_tb_prev_tab = 0, s_tb_prev_m = 0, s_tb_prev_spc = 0, s_tb_prev_a = 0, s_tb_prev_i = 0;
 		int tb_tab = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+		int tb_m   = (GetAsyncKeyState('M') & 0x8000) != 0;
+		int tb_spc = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+		int tb_a   = (GetAsyncKeyState('A') & 0x8000) != 0;
+		int tb_i   = (GetAsyncKeyState('I') & 0x8000) != 0;
 		int tb_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
 		openforge_tag_browser_input(
 			cur_up && !prev_up,
@@ -9277,8 +9281,16 @@ void forge_3d_update(float dt)
 			tb_tab && !s_tb_prev_tab,
 			cur_enter && !prev_enter,
 			cur_f5 && !prev_f5,
-			tb_back);
+			tb_back,
+			tb_m && !s_tb_prev_m,
+			tb_spc && !s_tb_prev_spc,
+			tb_a && !s_tb_prev_a,
+			tb_i && !s_tb_prev_i);
 		s_tb_prev_tab = tb_tab;
+		s_tb_prev_m = tb_m;
+		s_tb_prev_spc = tb_spc;
+		s_tb_prev_a = tb_a;
+		s_tb_prev_i = tb_i;
 		if (g_forge.active_modal != _forge_modal_tag_browser)
 		{
 			prev_enter = 1;

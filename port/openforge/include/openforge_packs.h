@@ -28,10 +28,27 @@ extern "C" {
 #define OF_PACK_CODEC_ZSTD        1u
 #define OF_PACK_CODEC_ZLIB        2u
 
-#define OF_PACK_MAX_PACKS         32
-#define OF_PACK_MAX_ENTRIES       256
-#define OF_PACK_MAX_CATALOG       32
-#define OF_PACK_MAX_CACHE_RECORDS 2048
+#define OF_PACK_MAX_PACKS         64
+#define OF_PACK_MAX_ENTRIES       2048
+#define OF_PACK_MAX_CATALOG       64
+#define OF_PACK_MAX_CACHE_RECORDS 16384
+
+#define OF_PACK_ENTRY_FLAG_PLACEABLE  1u
+#define OF_PACK_ENTRY_FLAG_VALIDATED  2u
+#define OF_PACK_ENTRY_FLAG_SHARED_DEP 4u
+
+struct openforge_dedup_report
+{
+	uint32_t root_tags_processed;
+	uint32_t subtags_walked;
+	uint32_t stock_xbox_skipped;
+	uint32_t pool_dedup_hits;
+	uint32_t unique_chunks_added;
+	uint64_t raw_bytes_total;
+	uint64_t stored_bytes_added;
+	uint64_t bytes_saved_dedup;
+	uint64_t bytes_saved_stock;
+};
 
 struct openforge_pack_entry
 {
@@ -71,6 +88,8 @@ struct openforge_pack_info
 	uint64_t total_stored_bytes;
 	uint32_t dedup_hits;
 	uint64_t dedup_bytes_saved;
+	uint32_t stock_skipped;
+	uint64_t stock_bytes_saved;
 	int sha256_valid;
 };
 
@@ -98,15 +117,30 @@ struct openforge_pack_vault_stats
 	uint32_t unique_cache_chunks;
 	uint32_t total_dedup_hits;
 	uint64_t total_dedup_bytes_saved;
+	uint32_t total_stock_skipped;
+	uint64_t total_stock_bytes_saved;
+	uint32_t manual_dedup_hits;
+	uint64_t manual_bytes_saved;
 	uint64_t shared_pool_bytes;
 };
 
-/* Core pack manager lifecycle & Zstd dedup cache */
+/* Core pack manager lifecycle & Zstd/Zlib dedup cache */
 void openforge_packs_init(void);
 void openforge_packs_scan(int force);
 int openforge_packs_install_file(char const *src_ofpack_path, char const *cache_dir_opt, char *err_buf, size_t err_sz);
 int openforge_packs_toggle_enabled(int pack_index);
 int openforge_packs_remove(int pack_index);
+
+int openforge_shared_pool_ingest_raw(char const *cache_dir_opt, uint8_t const *raw_data, uint32_t raw_size, int *out_dedup_hit, uint32_t *out_comp_size);
+int openforge_shared_pool_ingest_donor_tags(
+	char const *source_file,
+	uint32_t source_format,
+	uint32_t const *group_tags,
+	char const *const *tag_paths,
+	int root_count,
+	char const *cache_dir_opt,
+	struct openforge_dedup_report *out_report);
+void openforge_shared_pool_flush(char const *cache_dir_opt);
 
 int openforge_packs_count(void);
 struct openforge_pack_info const *openforge_packs_get(int index);

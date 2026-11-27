@@ -1,8 +1,9 @@
 /*
  * OPENFORGE_PACKS.C
  *
- * Phase 6: Content-Addressed Zstd Community Asset Pack (.ofpack) Store,
- * Dedup Shared Pool (OpenForge/cache/shared.ofti + shared.oftp),
+ * Phase 6 / v1.1.0: Content-Addressed Zstd/Zlib Community Asset Pack (.ofpack) Store,
+ * Shared Dedup Pool (OpenForge/cache/shared.ofti + shared.oftp),
+ * Schema-Guided Sub-Tag Dependency Deduplication (Stock Xbox Stripping),
  * Palette/Baker Integration & Creator Export Wizard.
  */
 
@@ -11,8 +12,11 @@
 #include "openforge_variants.h"
 #include "openforge_engine.h"
 #include "openforge_ui_panels.h"
+#include "openforge_stock_index.h"
 #include "openforge_packs.h"
+#include "../../linux/game/mcc_cache.h"
 #include "../../linux/game/mcc_sha256.h"
+#include "../../linux/game/tag_schema.h"
 #include "zlib.h"
 
 #include <ctype.h>
@@ -69,16 +73,49 @@ static struct
 	struct openforge_pack_info packs[OF_PACK_MAX_PACKS];
 	int pack_count;
 
-	struct openforge_pack_entry entries[OF_PACK_MAX_ENTRIES];
+	struct openforge_pack_entry *entries;
 	int entry_count;
 
 	struct openforge_catalog_pack catalog[OF_PACK_MAX_CATALOG];
 	int catalog_count;
 
-	struct ofti_disk_rec cache_recs[OF_PACK_MAX_CACHE_RECORDS];
+	struct ofti_disk_rec *cache_recs;
 	uint32_t cache_rec_count;
 	uint64_t shared_pool_bytes;
+	uint32_t manual_dedup_hits;
+	uint64_t manual_bytes_saved;
 } s_pk;
+
+static int pk_ensure_alloc(void)
+{
+	if (!s_pk.entries)
+		s_pk.entries = (struct openforge_pack_entry *)calloc(OF_PACK_MAX_ENTRIES, sizeof(*s_pk.entries));
+	if (!s_pk.cache_recs)
+		s_pk.cache_recs = (struct ofti_disk_rec *)calloc(OF_PACK_MAX_CACHE_RECORDS, sizeof(*s_pk.cache_recs));
+	return (s_pk.entries != NULL && s_pk.cache_recs != NULL);
+}
+
+static void pk_reset_state_keep_allocs(void)
+{
+	s_pk.ui_active = 0;
+	s_pk.ui_tab = 0;
+	s_pk.ui_row[0] = s_pk.ui_row[1] = s_pk.ui_row[2] = 0;
+	s_pk.ui_scroll[0] = s_pk.ui_scroll[1] = s_pk.ui_scroll[2] = 0;
+	s_pk.status[0] = '\0';
+	memset(s_pk.packs, 0, sizeof(s_pk.packs));
+	s_pk.pack_count = 0;
+	if (s_pk.entries)
+		memset(s_pk.entries, 0, OF_PACK_MAX_ENTRIES * sizeof(*s_pk.entries));
+	s_pk.entry_count = 0;
+	memset(s_pk.catalog, 0, sizeof(s_pk.catalog));
+	s_pk.catalog_count = 0;
+	if (s_pk.cache_recs)
+		memset(s_pk.cache_recs, 0, OF_PACK_MAX_CACHE_RECORDS * sizeof(*s_pk.cache_recs));
+	s_pk.cache_rec_count = 0;
+	s_pk.shared_pool_bytes = 0;
+	s_pk.manual_dedup_hits = 0;
+	s_pk.manual_bytes_saved = 0;
+}
 
 /* ---------- Little-endian & hashing utilities */
 
@@ -262,6 +299,8 @@ static void pk_cache_load(char const *cache_dir_opt)
 	uint8_t hdr[16];
 	uint32_t cnt, i;
 
+	if (!pk_ensure_alloc())
+		return;
 	s_pk.cache_rec_count = 0;
 	s_pk.shared_pool_bytes = 0;
 	pk_cache_paths(cache_dir_opt, ofti_path, sizeof(ofti_path), oftp_path, sizeof(oftp_path));
@@ -312,6 +351,8 @@ static int pk_cache_save(char const *cache_dir_opt)
 	uint8_t hdr[16];
 	uint32_t i;
 
+	if (!pk_ensure_alloc())
+		return 0;
 	pk_ensure_dirs(cache_dir_opt);
 	pk_cache_paths(cache_dir_opt, ofti_path, sizeof(ofti_path), oftp_path, sizeof(oftp_path));
 	snprintf(tmp, sizeof(tmp), "%s.tmp", ofti_path);
@@ -342,6 +383,63 @@ static int pk_cache_save(char const *cache_dir_opt)
 	return 1;
 }
 
+static int pk_compress_zlib_best(
+	uint8_t const *raw,
+	uint32_t raw_sz,
+	uint8_t **out_comp,
+	uint32_t *out_comp_sz,
+	uint32_t *out_codec)
+{
+	z_stream z;
+	uLongf bound;
+	uint8_t *dst;
+	int zrc;
+
+	*out_comp = NULL;
+	*out_comp_sz = 0;
+	*out_codec = OF_PACK_CODEC_RAW;
+	if (!raw || raw_sz == 0)
+		return 1;
+
+	bound = (uLongf)raw_sz + (uLongf)(raw_sz >> 12) + (uLongf)(raw_sz >> 14) + 128u;
+	dst = (uint8_t *)malloc((size_t)bound);
+	if (!dst)
+		return 0;
+	memset(&z, 0, sizeof(z));
+	if (deflateInit(&z, Z_BEST_COMPRESSION) != Z_OK)
+	{
+		free(dst);
+		return 0;
+	}
+	z.next_in = (Bytef *)raw;
+	z.avail_in = (uInt)raw_sz;
+	z.next_out = (Bytef *)dst;
+	z.avail_out = (uInt)bound;
+	zrc = deflate(&z, Z_FINISH);
+	deflateEnd(&z);
+	if (zrc == Z_STREAM_END && (uint32_t)z.total_out < raw_sz)
+	{
+		*out_comp = dst;
+		*out_comp_sz = (uint32_t)z.total_out;
+		*out_codec = OF_PACK_CODEC_ZLIB;
+		return 1;
+	}
+	/* Compression did not shrink payload: store raw bytes cleanly */
+	if (raw_sz <= bound)
+		memcpy(dst, raw, raw_sz);
+	else
+	{
+		free(dst);
+		dst = (uint8_t *)malloc(raw_sz);
+		if (!dst) return 0;
+		memcpy(dst, raw, raw_sz);
+	}
+	*out_comp = dst;
+	*out_comp_sz = raw_sz;
+	*out_codec = OF_PACK_CODEC_RAW;
+	return 1;
+}
+
 static int pk_cache_ingest_chunk(
 	char const *cache_dir_opt,
 	uint64_t fnv,
@@ -357,6 +455,8 @@ static int pk_cache_ingest_chunk(
 	uint64_t write_off;
 	uint32_t i;
 
+	if (!pk_ensure_alloc())
+		return 0;
 	if (out_dedup_hit) *out_dedup_hit = 0;
 	for (i = 0; i < s_pk.cache_rec_count; i++)
 	{
@@ -401,6 +501,539 @@ static int pk_cache_ingest_chunk(
 		nr->offset_in_oftp = write_off;
 		nr->ref_count = 1u;
 	}
+	return 1;
+}
+
+int openforge_shared_pool_ingest_raw(
+	char const *cache_dir_opt,
+	uint8_t const *raw_data,
+	uint32_t raw_size,
+	int *out_dedup_hit,
+	uint32_t *out_comp_size)
+{
+	uint64_t fnv;
+	uint32_t crc, i, comp_sz = 0, codec = OF_PACK_CODEC_RAW;
+	uint8_t *comp = NULL;
+	int hit = 0, ok;
+
+	if (out_dedup_hit) *out_dedup_hit = 0;
+	if (out_comp_size) *out_comp_size = 0;
+	if (!pk_ensure_alloc())
+		return 0;
+	if (!s_pk.initialized)
+	{
+		pk_reset_state_keep_allocs();
+		s_pk.initialized = 1;
+		pk_cache_load(cache_dir_opt);
+	}
+
+	fnv = pk_fnv1a64(raw_data, raw_size);
+	crc = pk_crc32(raw_data, raw_size);
+
+	for (i = 0; i < s_pk.cache_rec_count; i++)
+	{
+		struct ofti_disk_rec *r = &s_pk.cache_recs[i];
+		if (r->raw_size == raw_size && r->fnv1a_64 == fnv && r->crc32 == crc)
+		{
+			r->ref_count++;
+			s_pk.manual_dedup_hits++;
+			s_pk.manual_bytes_saved += (r->comp_size > 0u) ? r->comp_size : raw_size;
+			if (out_dedup_hit) *out_dedup_hit = 1;
+			if (out_comp_size) *out_comp_size = r->comp_size;
+			return 1;
+		}
+	}
+
+	if (!pk_compress_zlib_best(raw_data, raw_size, &comp, &comp_sz, &codec))
+		return 0;
+	ok = pk_cache_ingest_chunk(cache_dir_opt, fnv, crc, raw_size, comp_sz, codec, comp, &hit);
+	free(comp);
+	if (out_dedup_hit) *out_dedup_hit = hit;
+	if (out_comp_size) *out_comp_size = comp_sz;
+	return ok;
+}
+
+void openforge_shared_pool_flush(char const *cache_dir_opt)
+{
+	pk_cache_save(cache_dir_opt);
+}
+
+/* ---------- Schema-Guided Donor Sub-Tag Dependency Walker ---------- */
+
+struct pk_byte_buf
+{
+	uint8_t *data;
+	size_t size;
+	size_t cap;
+};
+
+static void pk_buf_append(struct pk_byte_buf *b, void const *src, size_t n)
+{
+	if (!b || !src || n == 0 || b->size >= (2u * 1024u * 1024u))
+		return;
+	if (b->size + n > b->cap)
+	{
+		size_t ncap = b->cap ? (b->cap * 2u) : 1024u;
+		uint8_t *nb;
+		while (ncap < b->size + n) ncap *= 2u;
+		if (ncap > (4u * 1024u * 1024u)) ncap = b->size + n;
+		nb = (uint8_t *)realloc(b->data, ncap);
+		if (!nb) return;
+		b->data = nb;
+		b->cap = ncap;
+	}
+	memcpy(b->data + b->size, src, n);
+	b->size += n;
+}
+
+static struct tag_schema_group const *pk_find_schema_group(uint32_t group_tag, uint32_t source_format)
+{
+	struct tag_schema_group const *const *list;
+	struct tag_schema_group const *group;
+
+	if (source_format != _openforge_fmt_xbox_v5)
+	{
+		for (group = tag_schema_custom_edition_groups; group->group_tag; group++)
+		{
+			if (group->group_tag == group_tag)
+				return group;
+		}
+	}
+	for (list = tag_schema_group_lists; *list; list++)
+	{
+		for (group = *list; group->group_tag; group++)
+		{
+			if (group->group_tag == group_tag)
+				return group;
+		}
+	}
+	return NULL;
+}
+
+struct pk_bfs_ctx
+{
+	uint8_t const *tag_buf;
+	size_t tag_buf_len;
+	uint32_t magic_base;
+	uint32_t source_format;
+	size_t table_off;
+	uint32_t tag_count;
+	uint8_t *visited;
+	int *queue_idx;
+	int *queue_depth;
+	int q_tail;
+};
+
+static void pk_enqueue_datum(struct pk_bfs_ctx *ctx, uint32_t datum, int depth)
+{
+	uint32_t abs_idx;
+	uint32_t entry_datum;
+	if (datum == 0u || datum == 0xFFFFFFFFu)
+		return;
+	abs_idx = datum & 0xFFFFu;
+	if (abs_idx >= ctx->tag_count)
+		return;
+	entry_datum = pk_r32(ctx->tag_buf + ctx->table_off + (size_t)abs_idx * 32u + 0x0Cu);
+	if (entry_datum != datum)
+		return;
+	if (ctx->visited[abs_idx])
+		return;
+	ctx->visited[abs_idx] = 1;
+	if ((uint32_t)ctx->q_tail < ctx->tag_count)
+	{
+		ctx->queue_idx[ctx->q_tail] = (int)abs_idx;
+		ctx->queue_depth[ctx->q_tail] = depth;
+		ctx->q_tail++;
+	}
+}
+
+static void pk_walk_schema_def(
+	struct pk_bfs_ctx *ctx,
+	struct tag_schema_definition const *def,
+	size_t base_off,
+	struct pk_byte_buf *canon,
+	int tag_depth,
+	int schema_depth)
+{
+	struct tag_schema_field const *f;
+	uint8_t local_copy[4096];
+	size_t sz;
+
+	if (!def || !def->fields || def->size <= 0 || schema_depth > 14)
+		return;
+	sz = (size_t)def->size;
+	if (base_off + sz > ctx->tag_buf_len)
+		return;
+
+	/* Normalize runtime virtual pointers so identical tags in different maps deduplicate */
+	if (canon && sz <= sizeof(local_copy))
+	{
+		memcpy(local_copy, ctx->tag_buf + base_off, sz);
+		for (f = def->fields; f->type != _tag_schema_terminator; f++)
+		{
+			int16_t k;
+			int16_t fcnt = f->count > 0 ? f->count : 1;
+			size_t fstride = f->size > 0 ? (size_t)f->size : 0u;
+			for (k = 0; k < fcnt; k++)
+			{
+				size_t loff = (size_t)f->offset + (size_t)k * fstride;
+				if (f->type == _tag_schema_block && loff + 12u <= sz)
+					memset(local_copy + loff + 4u, 0, 8u);
+				else if (f->type == _tag_schema_reference && loff + 16u <= sz)
+					memset(local_copy + loff + 4u, 0, 12u);
+				else if (f->type == _tag_schema_data && loff + 20u <= sz)
+					memset(local_copy + loff + 12u, 0, 8u);
+				else if (f->type == _tag_schema_file_data && loff + 20u <= sz)
+					memset(local_copy + loff + 8u, 0, 12u);
+				else if (f->type == _tag_schema_tag_index && loff + 4u <= sz)
+					memset(local_copy + loff, 0, 4u);
+			}
+		}
+		pk_buf_append(canon, local_copy, sz);
+	}
+	else if (canon)
+	{
+		size_t chunk = sz > 4096u ? 4096u : sz;
+		pk_buf_append(canon, ctx->tag_buf + base_off, chunk);
+	}
+
+	for (f = def->fields; f->type != _tag_schema_terminator; f++)
+	{
+		int16_t k;
+		int16_t fcnt = f->count > 0 ? f->count : 1;
+		size_t fstride = f->size > 0 ? (size_t)f->size : 0u;
+
+		for (k = 0; k < fcnt; k++)
+		{
+			size_t foff = base_off + (size_t)f->offset + (size_t)k * fstride;
+			if (foff >= ctx->tag_buf_len)
+				break;
+
+			if (f->type == _tag_schema_struct)
+			{
+				struct tag_schema_definition const *sub = (struct tag_schema_definition const *)f->definition;
+				if (sub)
+					pk_walk_schema_def(ctx, sub, foff, canon, tag_depth, schema_depth + 1);
+			}
+			else if (f->type == _tag_schema_reference)
+			{
+				if (foff + 16u <= ctx->tag_buf_len)
+				{
+					uint32_t datum = pk_r32(ctx->tag_buf + foff + 12u);
+					pk_enqueue_datum(ctx, datum, tag_depth + 1);
+				}
+			}
+			else if (f->type == _tag_schema_tag_index)
+			{
+				if (foff + 4u <= ctx->tag_buf_len)
+				{
+					uint32_t datum = pk_r32(ctx->tag_buf + foff);
+					pk_enqueue_datum(ctx, datum, tag_depth + 1);
+				}
+			}
+			else if (f->type == _tag_schema_data)
+			{
+				if (canon && foff + 20u <= ctx->tag_buf_len)
+				{
+					uint32_t dsz = pk_r32(ctx->tag_buf + foff + 0u);
+					uint32_t dptr = pk_r32(ctx->tag_buf + foff + 12u);
+					if (dsz > 0u && dsz <= 262144u && dptr >= ctx->magic_base)
+					{
+						size_t doff = (size_t)(dptr - ctx->magic_base);
+						if (doff + dsz <= ctx->tag_buf_len)
+							pk_buf_append(canon, ctx->tag_buf + doff, dsz);
+					}
+				}
+			}
+			else if (f->type == _tag_schema_block)
+			{
+				struct tag_schema_definition const *child = (struct tag_schema_definition const *)f->definition;
+				if (child && child->size > 0 && foff + 12u <= ctx->tag_buf_len)
+				{
+					int32_t cnt = (int32_t)pk_r32(ctx->tag_buf + foff + 0u);
+					uint32_t ptr = pk_r32(ctx->tag_buf + foff + 4u);
+					if (cnt > 0 && cnt <= 2048 && ptr >= ctx->magic_base)
+					{
+						size_t elem_off = (size_t)(ptr - ctx->magic_base);
+						size_t total_blk = (size_t)cnt * (size_t)child->size;
+						if (elem_off + total_blk <= ctx->tag_buf_len)
+						{
+							int32_t ei;
+							for (ei = 0; ei < cnt; ei++)
+							{
+								pk_walk_schema_def(ctx, child, elem_off + (size_t)ei * (size_t)child->size,
+									canon, tag_depth, schema_depth + 1);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+static size_t pk_read_tag_name_lower(uint8_t const *buf, size_t buf_len, uint32_t magic, uint32_t name_va, char *out, size_t out_cap)
+{
+	size_t off, k = 0;
+	out[0] = '\0';
+	if (name_va < magic) return 0;
+	off = (size_t)(name_va - magic);
+	if (off >= buf_len) return 0;
+	while (off + k < buf_len && k + 1 < out_cap && buf[off + k] != 0)
+	{
+		out[k] = (char)tolower((unsigned char)buf[off + k]);
+		k++;
+	}
+	out[k] = '\0';
+	return k;
+}
+
+int openforge_shared_pool_ingest_donor_tags(
+	char const *source_file,
+	uint32_t source_format,
+	uint32_t const *group_tags,
+	char const *const *tag_paths,
+	int root_count,
+	char const *cache_dir_opt,
+	struct openforge_dedup_report *out_report)
+{
+	struct openforge_dedup_report rep;
+	memset(&rep, 0, sizeof(rep));
+
+	if (out_report)
+		memset(out_report, 0, sizeof(*out_report));
+	if (!source_file || !source_file[0] || !group_tags || !tag_paths || root_count <= 0)
+		return 0;
+	if (!pk_ensure_alloc())
+		return 0;
+	if (!s_pk.initialized)
+	{
+		pk_reset_state_keep_allocs();
+		s_pk.initialized = 1;
+		pk_cache_load(cache_dir_opt);
+	}
+
+	if (source_format == _openforge_fmt_mcc_v13)
+	{
+		FILE *fp = fopen(source_file, "rb");
+		struct mcc_runtime *rt;
+		unsigned long cnt;
+		int k;
+		if (!fp) return 0;
+		rt = mcc_forge_browser_open_index_only(fp, source_file);
+		if (!rt) { fclose(fp); return 0; }
+		cnt = mcc_forge_browser_tag_count(rt);
+
+		for (k = 0; k < root_count; k++)
+		{
+			unsigned long ti;
+			for (ti = 0; ti < cnt; ti++)
+			{
+				uint32_t grp = (uint32_t)mcc_forge_browser_tag_group(rt, ti);
+				char const *nm = mcc_forge_browser_tag_name(rt, ti);
+				if (grp == group_tags[k] && nm && _stricmp(nm, tag_paths[k]) == 0)
+				{
+					uint8_t *td = (uint8_t *)mcc_forge_browser_tag_data(rt, ti, 64u);
+					struct pk_byte_buf canon = { 0 };
+					uint8_t gbytes[4];
+					int hit = 0;
+					uint32_t csz = 0;
+
+					rep.root_tags_processed++;
+					if (openforge_stock_index_has_stock_xbox(grp, nm) && source_format != _openforge_fmt_xbox_v5)
+					{
+						/* MCC root still gets an entry in Shared Pool unless pure dependency */
+					}
+					pk_w32(gbytes, grp);
+					pk_buf_append(&canon, gbytes, 4);
+					pk_buf_append(&canon, nm, strlen(nm) + 1);
+					if (td)
+						pk_buf_append(&canon, td, 64u);
+					if (canon.data && canon.size > 0)
+					{
+						rep.raw_bytes_total += canon.size;
+						if (openforge_shared_pool_ingest_raw(cache_dir_opt, canon.data, (uint32_t)canon.size, &hit, &csz))
+						{
+							if (hit)
+							{
+								rep.pool_dedup_hits++;
+								rep.bytes_saved_dedup += csz ? csz : canon.size;
+							}
+							else
+							{
+								rep.unique_chunks_added++;
+								rep.stored_bytes_added += csz;
+							}
+						}
+					}
+					free(canon.data);
+					break;
+				}
+			}
+		}
+
+		mcc_forge_browser_close(rt);
+		fclose(fp);
+		pk_cache_save(cache_dir_opt);
+		if (out_report) *out_report = rep;
+		return 1;
+	}
+
+	/* Xbox v5 / CE v609 / PC v7 schema-guided dependency BFS */
+	{
+		struct tag_import_donor *donor = tag_import_pack_open(NULL, source_file);
+		unsigned long tag_buf_sz = 0;
+		uint8_t *tag_buf;
+		uint32_t tags_va, tag_count, magic_base;
+		size_t table_off;
+		struct pk_bfs_ctx ctx;
+		int q_head = 0, k;
+
+		if (!donor)
+			return 0;
+		tag_buf = tag_import_pack_tags(donor, &tag_buf_sz);
+		tag_import_pack_close(donor);
+		if (!tag_buf || tag_buf_sz < 40)
+		{
+			free(tag_buf);
+			return 0;
+		}
+
+		tags_va = pk_r32(tag_buf + 0x00u);
+		tag_count = pk_r32(tag_buf + 0x0Cu);
+		magic_base = (source_format == _openforge_fmt_xbox_v5) ? 0x803A6000u : 0x40440000u;
+		if (source_format == _openforge_fmt_xbox_v5 && tags_va >= 0x24u)
+			magic_base = tags_va - 0x24u;
+		else if (source_format != _openforge_fmt_xbox_v5 && tags_va >= 0x40000028u)
+			magic_base = tags_va - 0x28u;
+
+		if (tag_count == 0 || tag_count > 16384 || tags_va < magic_base)
+		{
+			free(tag_buf);
+			return 0;
+		}
+		table_off = (size_t)(tags_va - magic_base);
+		if (table_off + (size_t)tag_count * 32u > tag_buf_sz)
+		{
+			free(tag_buf);
+			return 0;
+		}
+
+		memset(&ctx, 0, sizeof(ctx));
+		ctx.tag_buf = tag_buf;
+		ctx.tag_buf_len = (size_t)tag_buf_sz;
+		ctx.magic_base = magic_base;
+		ctx.source_format = source_format;
+		ctx.table_off = table_off;
+		ctx.tag_count = tag_count;
+		ctx.visited = (uint8_t *)calloc(tag_count, 1);
+		ctx.queue_idx = (int *)malloc((size_t)tag_count * sizeof(int));
+		ctx.queue_depth = (int *)malloc((size_t)tag_count * sizeof(int));
+		if (!ctx.visited || !ctx.queue_idx || !ctx.queue_depth)
+		{
+			free(ctx.visited); free(ctx.queue_idx); free(ctx.queue_depth);
+			free(tag_buf);
+			return 0;
+		}
+
+		/* Enqueue all matching root tags (depth = 0) */
+		for (k = 0; k < root_count; k++)
+		{
+			uint32_t ti;
+			for (ti = 0; ti < tag_count; ti++)
+			{
+				uint8_t const *te = tag_buf + table_off + (size_t)ti * 32u;
+				uint32_t grp = pk_r32(te + 0x00u);
+				uint32_t name_va = pk_r32(te + 0x10u);
+				char nm[256];
+				if (grp != group_tags[k])
+					continue;
+				pk_read_tag_name_lower(tag_buf, tag_buf_sz, magic_base, name_va, nm, sizeof(nm));
+				if (nm[0] && _stricmp(nm, tag_paths[k]) == 0)
+				{
+					if (!ctx.visited[ti])
+					{
+						ctx.visited[ti] = 1;
+						ctx.queue_idx[ctx.q_tail] = (int)ti;
+						ctx.queue_depth[ctx.q_tail] = 0;
+						ctx.q_tail++;
+						rep.root_tags_processed++;
+					}
+					break;
+				}
+			}
+		}
+
+		while (q_head < ctx.q_tail)
+		{
+			int ti = ctx.queue_idx[q_head];
+			int depth = ctx.queue_depth[q_head];
+			uint8_t const *te = tag_buf + table_off + (size_t)ti * 32u;
+			uint32_t grp = pk_r32(te + 0x00u);
+			uint32_t name_va = pk_r32(te + 0x10u);
+			uint32_t data_va = pk_r32(te + 0x14u);
+			char nm[256];
+			struct tag_schema_group const *sg;
+			struct pk_byte_buf canon = { 0 };
+			uint8_t gbytes[4];
+			int hit = 0;
+			uint32_t csz = 0;
+			q_head++;
+
+			pk_read_tag_name_lower(tag_buf, tag_buf_sz, magic_base, name_va, nm, sizeof(nm));
+			if (depth > 0)
+				rep.subtags_walked++;
+
+			sg = pk_find_schema_group(grp, source_format);
+
+			/* Skip unmodified shared Stock Xbox dependencies cleanly */
+			if (depth > 0 && nm[0] && openforge_stock_index_has_stock_xbox(grp, nm))
+			{
+				size_t est = (sg && sg->definition && sg->definition->size > 0) ? (size_t)sg->definition->size : 128u;
+				rep.stock_xbox_skipped++;
+				rep.bytes_saved_stock += est;
+				continue;
+			}
+
+			pk_w32(gbytes, grp);
+			pk_buf_append(&canon, gbytes, 4);
+			pk_buf_append(&canon, nm, strlen(nm) + 1);
+
+			if (sg && sg->definition && data_va >= magic_base)
+			{
+				size_t doff = (size_t)(data_va - magic_base);
+				pk_walk_schema_def(&ctx, sg->definition, doff, &canon, depth, 0);
+			}
+
+			if (canon.data && canon.size > 0)
+			{
+				rep.raw_bytes_total += canon.size;
+				if (openforge_shared_pool_ingest_raw(cache_dir_opt, canon.data, (uint32_t)canon.size, &hit, &csz))
+				{
+					if (hit)
+					{
+						rep.pool_dedup_hits++;
+						rep.bytes_saved_dedup += (csz > 0u) ? csz : canon.size;
+					}
+					else
+					{
+						rep.unique_chunks_added++;
+						rep.stored_bytes_added += csz;
+					}
+				}
+			}
+			free(canon.data);
+		}
+
+		pk_cache_save(cache_dir_opt);
+		free(ctx.visited);
+		free(ctx.queue_idx);
+		free(ctx.queue_depth);
+		free(tag_buf);
+	}
+
+	if (out_report)
+		*out_report = rep;
 	return 1;
 }
 
@@ -504,9 +1137,12 @@ static int pk_load_ofpack_internal(
 	struct mcc_sha256 sha;
 	uint8_t digest[32];
 	struct openforge_pack_info *pk;
+	uint8_t *chunk_stock_skip = NULL;
 	uint32_t i;
 	int p_idx;
 
+	if (!pk_ensure_alloc())
+		return 0;
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
 	if (!pk_read_file(path, &raw, &sz) || sz < OF_PACK_HEADER_BYTES)
 	{
@@ -572,7 +1208,37 @@ static int pk_load_ofpack_internal(
 	if (!pk->name[0]) snprintf(pk->name, sizeof(pk->name), "%s", pk->id[0] ? pk->id : "Community Pack");
 	if (!pk->version[0]) snprintf(pk->version, sizeof(pk->version), "1.0.0");
 
-	/* Validate & optionally deduplicate chunks into shared.ofti / shared.oftp */
+	/* Detect dependency chunks already provided by Stock Xbox maps */
+	if (chk_cnt > 0 && ent_cnt > 0)
+	{
+		chunk_stock_skip = (uint8_t *)calloc(chk_cnt, 1);
+		if (chunk_stock_skip)
+		{
+			for (i = 0; i < ent_cnt; i++)
+			{
+				uint8_t const *ed = raw + ent_off + i * OF_PACK_ENTRY_DESC_BYTES;
+				uint32_t gtag = pk_r32(ed + 0x00u);
+				uint32_t eflags = pk_r32(ed + 0x04u);
+				char const *epath = (char const *)(ed + 0x08u);
+				uint32_t cidx = pk_r32(ed + 0x288u);
+				if (cidx < chk_cnt)
+				{
+					if ((eflags & OF_PACK_ENTRY_FLAG_SHARED_DEP) &&
+						openforge_stock_index_has_stock_xbox(gtag, epath))
+					{
+						if (chunk_stock_skip[cidx] == 0)
+							chunk_stock_skip[cidx] = 1;
+					}
+					else
+					{
+						chunk_stock_skip[cidx] = 2; /* Non-stock / root consumer */
+					}
+				}
+			}
+		}
+	}
+
+	/* Validate & deduplicate chunks into shared.ofti / shared.oftp */
 	for (i = 0; i < chk_cnt; i++)
 	{
 		uint8_t const *cd = raw + chk_off + i * OF_PACK_CHUNK_DESC_BYTES;
@@ -586,14 +1252,22 @@ static int pk_load_ofpack_internal(
 
 		if (doff + comp_sz > sz)
 		{
+			free(chunk_stock_skip);
 			free(raw);
 			if (err_buf) snprintf(err_buf, err_sz, "chunk #%lu out of bounds", (unsigned long)i);
 			return 0;
 		}
 		if (ingest_to_cache)
 		{
+			if (chunk_stock_skip && chunk_stock_skip[i] == 1)
+			{
+				pk->stock_skipped++;
+				pk->stock_bytes_saved += raw_sz;
+				continue;
+			}
 			if (!pk_verify_chunk_payload(fnv, crc, raw_sz, codec, raw + doff, comp_sz, err_buf, err_sz))
 			{
+				free(chunk_stock_skip);
 				free(raw);
 				return 0;
 			}
@@ -607,6 +1281,12 @@ static int pk_load_ofpack_internal(
 		else
 		{
 			uint32_t k;
+			if (chunk_stock_skip && chunk_stock_skip[i] == 1)
+			{
+				pk->stock_skipped++;
+				pk->stock_bytes_saved += raw_sz;
+				continue;
+			}
 			for (k = 0; k < s_pk.cache_rec_count; k++)
 			{
 				if (s_pk.cache_recs[k].raw_size == raw_sz &&
@@ -623,6 +1303,7 @@ static int pk_load_ofpack_internal(
 			}
 		}
 	}
+	free(chunk_stock_skip);
 	if (ingest_to_cache)
 		pk_cache_save(cache_dir_opt);
 
@@ -754,9 +1435,11 @@ static void pk_scan_catalog_json(void)
 
 void openforge_packs_init(void)
 {
+	if (!pk_ensure_alloc())
+		return;
 	if (s_pk.initialized)
 		return;
-	memset(&s_pk, 0, sizeof(s_pk));
+	pk_reset_state_keep_allocs();
 	s_pk.initialized = 1;
 	openforge_packs_scan(1);
 }
@@ -765,9 +1448,11 @@ void openforge_packs_scan(int force)
 {
 	WIN32_FIND_DATAA fd;
 	HANDLE h;
+	if (!pk_ensure_alloc())
+		return;
 	if (!s_pk.initialized)
 	{
-		memset(&s_pk, 0, sizeof(s_pk));
+		pk_reset_state_keep_allocs();
 		s_pk.initialized = 1;
 	}
 	else if (!force)
@@ -799,9 +1484,11 @@ void openforge_packs_scan(int force)
 
 int openforge_packs_install_file(char const *src_ofpack_path, char const *cache_dir_opt, char *err_buf, size_t err_sz)
 {
+	if (!pk_ensure_alloc())
+		return 0;
 	if (!s_pk.initialized)
 	{
-		memset(&s_pk, 0, sizeof(s_pk));
+		pk_reset_state_keep_allocs();
 		s_pk.initialized = 1;
 		pk_cache_load(cache_dir_opt);
 	}
@@ -850,7 +1537,7 @@ int openforge_packs_entry_count(void)
 struct openforge_pack_entry const *openforge_packs_entry_get(int index)
 {
 	if (!s_pk.initialized) openforge_packs_init();
-	if (index < 0 || index >= s_pk.entry_count) return NULL;
+	if (!s_pk.entries || index < 0 || index >= s_pk.entry_count) return NULL;
 	return &s_pk.entries[index];
 }
 
@@ -858,7 +1545,7 @@ struct openforge_pack_entry const *openforge_packs_find_entry(uint32_t group_tag
 {
 	int i;
 	if (!s_pk.initialized) openforge_packs_init();
-	if (!tag_path || !tag_path[0]) return NULL;
+	if (!s_pk.entries || !tag_path || !tag_path[0]) return NULL;
 	for (i = 0; i < s_pk.entry_count; i++)
 	{
 		struct openforge_pack_entry const *e = &s_pk.entries[i];
@@ -893,12 +1580,18 @@ void openforge_packs_get_stats(struct openforge_pack_vault_stats *out)
 	out->catalog_count = s_pk.catalog_count;
 	out->unique_cache_chunks = s_pk.cache_rec_count;
 	out->shared_pool_bytes = s_pk.shared_pool_bytes;
+	out->manual_dedup_hits = s_pk.manual_dedup_hits;
+	out->manual_bytes_saved = s_pk.manual_bytes_saved;
 	for (i = 0; i < s_pk.pack_count; i++)
 	{
 		if (s_pk.packs[i].enabled) out->enabled_pack_count++;
 		out->total_dedup_hits += s_pk.packs[i].dedup_hits;
 		out->total_dedup_bytes_saved += s_pk.packs[i].dedup_bytes_saved;
+		out->total_stock_skipped += s_pk.packs[i].stock_skipped;
+		out->total_stock_bytes_saved += s_pk.packs[i].stock_bytes_saved;
 	}
+	out->total_dedup_hits += s_pk.manual_dedup_hits;
+	out->total_dedup_bytes_saved += s_pk.manual_bytes_saved;
 }
 
 int openforge_packs_register_placed_variants(struct forge_scenario_edit_state const *edits)
@@ -911,7 +1604,7 @@ int openforge_packs_register_placed_variants(struct forge_scenario_edit_state co
 	{
 		struct forge_placed_object_entry const *po = &edits->placed_objects[i];
 		struct openforge_pack_entry const *pe = openforge_packs_find_entry(0, po->tag_path);
-		if (pe && pe->source_tag_path[0])
+		if (pe && (pe->flags & OF_PACK_ENTRY_FLAG_PLACEABLE) && pe->source_tag_path[0])
 		{
 			if (openforge_variants_find_by_name(pe->tag_path) < 0)
 			{
@@ -961,8 +1654,8 @@ int openforge_packs_export_selection(
 	char payload_str[256];
 	uint32_t payload_raw_sz, payload_crc;
 	uint64_t payload_fnv;
-	uint8_t comp_buf[512];
-	uLongf comp_len = sizeof(comp_buf);
+	uint8_t *comp_buf = NULL;
+	uint32_t comp_len = 0, comp_codec = OF_PACK_CODEC_ZLIB;
 	uint32_t gtag = 'scen';
 	char src_path[256] = "scenery\\rocks\\boulder_crouch\\boulder_crouch";
 	char dst_vpath[256];
@@ -1008,36 +1701,24 @@ int openforge_packs_export_selection(
 	payload_raw_sz = (uint32_t)strlen(payload_str);
 	payload_fnv = pk_fnv1a64((uint8_t const *)payload_str, payload_raw_sz);
 	payload_crc = pk_crc32((uint8_t const *)payload_str, payload_raw_sz);
+
+	if (!pk_compress_zlib_best((uint8_t const *)payload_str, payload_raw_sz, &comp_buf, &comp_len, &comp_codec))
 	{
-		z_stream z;
-		int zrc;
-		memset(&z, 0, sizeof(z));
-		if (deflateInit(&z, Z_DEFAULT_COMPRESSION) != Z_OK)
-		{
-			if (err_buf) snprintf(err_buf, err_sz, "zlib deflateInit failed");
-			return 0;
-		}
-		z.next_in = (Bytef *)payload_str;
-		z.avail_in = (uInt)payload_raw_sz;
-		z.next_out = (Bytef *)comp_buf;
-		z.avail_out = (uInt)sizeof(comp_buf);
-		zrc = deflate(&z, Z_FINISH);
-		comp_len = (uLongf)z.total_out;
-		deflateEnd(&z);
-		if (zrc != Z_STREAM_END)
-		{
-			if (err_buf) snprintf(err_buf, err_sz, "zlib deflate failed");
-			return 0;
-		}
+		if (err_buf) snprintf(err_buf, err_sz, "zlib deflate failed");
+		return 0;
 	}
 
 	chk_off = OF_PACK_HEADER_BYTES + ((man_sz + 3u) & ~3u);
 	ent_off = chk_off + OF_PACK_CHUNK_DESC_BYTES;
 	blob_off = ent_off + ent_cnt * OF_PACK_ENTRY_DESC_BYTES;
-	total_sz = blob_off + (uint32_t)comp_len;
+	total_sz = blob_off + comp_len;
 
 	buf = (uint8_t *)calloc(1, total_sz);
-	if (!buf) return 0;
+	if (!buf)
+	{
+		free(comp_buf);
+		return 0;
+	}
 
 	pk_w32(buf + 0, OF_PACK_MAGIC);
 	pk_w32(buf + 4, OF_PACK_VERSION);
@@ -1055,8 +1736,8 @@ int openforge_packs_export_selection(
 	pk_w64(buf + chk_off + 0, payload_fnv);
 	pk_w32(buf + chk_off + 8, payload_crc);
 	pk_w32(buf + chk_off + 12, payload_raw_sz);
-	pk_w32(buf + chk_off + 16, (uint32_t)comp_len);
-	pk_w32(buf + chk_off + 20, OF_PACK_CODEC_ZLIB);
+	pk_w32(buf + chk_off + 16, comp_len);
+	pk_w32(buf + chk_off + 20, comp_codec);
 	pk_w64(buf + chk_off + 24, blob_off);
 
 	pk_w32(buf + ent_off + 0x00u, gtag);
@@ -1073,7 +1754,9 @@ int openforge_packs_export_selection(
 	pk_wf32(buf + ent_off + 0x298u, 1.0f);
 	pk_wf32(buf + ent_off + 0x29Cu, 1.0f);
 
-	memcpy(buf + blob_off, comp_buf, (size_t)comp_len);
+	if (comp_len > 0 && comp_buf)
+		memcpy(buf + blob_off, comp_buf, comp_len);
+	free(comp_buf);
 
 	mcc_sha256_begin(&sha);
 	mcc_sha256_add(&sha, buf + OF_PACK_HEADER_BYTES, (int)(total_sz - OF_PACK_HEADER_BYTES));
@@ -1227,7 +1910,7 @@ void openforge_packs_draw(short win_x0, short win_y0, short win_x1, short win_y1
 	struct of_panel_layout lay;
 	char const *tabs[3] = { "Installed (.ofpack)", "Catalog.json", "Creator Export" };
 	char hdr_right[48], stats_line[160], trunc[160];
-	int i, vis, rows;
+	int vis, rows;
 	int *scroll;
 	struct openforge_pack_vault_stats st;
 
@@ -1244,11 +1927,12 @@ void openforge_packs_draw(short win_x0, short win_y0, short win_x1, short win_y1
 		"[Q/E] Tab  [UP/DN] Select  [ENTER] Toggle/Install/Export  [ESC] Close");
 
 	snprintf(stats_line, sizeof(stats_line),
-		"Dedup Pool: %lu chunks (%llu KB)  |  Dedup Saved: %lu hits (%llu B)",
+		"Pool: %lu chunks (%llu KB)  |  Dedup: %lu hits (%llu KB)  |  Stock Skipped: %lu",
 		(unsigned long)st.unique_cache_chunks,
 		(unsigned long long)(st.shared_pool_bytes / 1024ULL),
 		(unsigned long)st.total_dedup_hits,
-		(unsigned long long)st.total_dedup_bytes_saved);
+		(unsigned long long)(st.total_dedup_bytes_saved / 1024ULL),
+		(unsigned long)st.total_stock_skipped);
 	of_panel_truncate_text(stats_line, (int)(lay.subbar_rect.x1 - lay.subbar_rect.x0), 0, trunc, sizeof(trunc));
 	openforge_ui_draw_str_box(0, font_index,
 		lay.subbar_rect.x0, lay.subbar_rect.y0, lay.subbar_rect.x1, lay.subbar_rect.y1,

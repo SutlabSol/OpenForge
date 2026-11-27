@@ -19,7 +19,11 @@ void openforge_tag_browser_close(void);
 int openforge_tag_browser_active(void);
 
 void openforge_tag_browser_update(float dt);
-void openforge_tag_browser_input(int up, int down, int left, int right, int tab_prev, int tab_next, int tab_map, int enter, int rescan, int back);
+void openforge_tag_browser_input(
+	int up, int down, int left, int right,
+	int tab_prev, int tab_next, int tab_map,
+	int enter, int rescan, int back,
+	int key_maps, int key_space, int key_all, int key_index_all);
 void openforge_tag_browser_draw(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
 
 #ifdef __cplusplus

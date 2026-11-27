@@ -26,7 +26,7 @@ def read_version() -> str:
         for line in VERSION_H.read_text(encoding="utf-8").splitlines():
             if "#define OPENFORGE_VERSION_STRING" in line:
                 return line.split('"')[1]
-    return "1.0.2"
+    return "1.1.0"
 
 
 def _fit_cap_font(target_cap_px: int = 78) -> ImageFont.FreeTypeFont:

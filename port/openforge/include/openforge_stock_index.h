@@ -19,7 +19,9 @@ extern "C" {
 
 #define OPENFORGE_STOCK_MAX_ENTRIES 32768
 #define OPENFORGE_STOCK_MAX_MAPS 512
+#define OPENFORGE_INSPECT_MAX_ENTRIES 8192
 #define OFSI_ENTRY_FLAG_HAS_MODEL 1u
+#define OFSI_ENTRY_FLAG_MANUAL    2u
 
 enum openforge_map_format
 {
@@ -28,6 +30,14 @@ enum openforge_map_format
 	_openforge_fmt_pc_retail = 7,
 	_openforge_fmt_mcc_v13 = 13,
 	_openforge_fmt_ce_v609 = 609
+};
+
+enum openforge_map_source_kind
+{
+	_openforge_src_xbox = 0,
+	_openforge_src_ce_pc = 1,
+	_openforge_src_mcc = 2,
+	_openforge_src_workshop = 3
 };
 
 struct openforge_stock_map_info
@@ -40,6 +50,18 @@ struct openforge_stock_map_info
 	uint32_t tag_data_size;
 	uint32_t file_size;
 	int is_compressed;
+};
+
+struct openforge_installed_map
+{
+	char map_name[64];
+	char leaf_name[128];
+	char file_path[512];
+	uint32_t format_version;
+	uint32_t file_size;
+	uint32_t source_kind; /* enum openforge_map_source_kind */
+	int is_compressed;
+	int is_indexed;
 };
 
 struct openforge_stock_entry
@@ -55,9 +77,11 @@ struct openforge_stock_entry
 };
 
 struct tag_import_donor;
+struct openforge_dedup_report;
 
 int openforge_stock_index_load_cached_only(void);
 void openforge_stock_index_scan(int force_rescan);
+void openforge_stock_index_scan_all_installed(void);
 int openforge_stock_index_ready(void);
 int openforge_stock_index_map_count(void);
 struct openforge_stock_map_info const *openforge_stock_index_map_get(int index);
@@ -65,7 +89,21 @@ int openforge_stock_index_count(void);
 struct openforge_stock_entry const *openforge_stock_index_get(int index);
 int openforge_stock_index_find(uint32_t group_tag, char const *tag_path);
 int openforge_stock_index_find_in_map(uint32_t group_tag, char const *tag_path, char const *source_map_or_null);
+int openforge_stock_index_has_stock_xbox(uint32_t group_tag, char const *tag_path);
 int openforge_stock_index_run_self_test(char *err, size_t err_cap);
+
+int openforge_installed_maps_refresh(void);
+int openforge_installed_maps_count(void);
+struct openforge_installed_map const *openforge_installed_maps_get(int index);
+
+int openforge_map_inspect_open(char const *file_path, char const *leaf_name);
+void openforge_map_inspect_close(void);
+int openforge_map_inspect_count(void);
+struct openforge_stock_entry const *openforge_map_inspect_get(int index);
+char const *openforge_map_inspect_name(void);
+char const *openforge_map_inspect_file(void);
+uint32_t openforge_map_inspect_format(void);
+int openforge_stock_index_import_inspected_indices(int const *indices, int count, struct openforge_dedup_report *out_dedup);
 
 struct tag_import_donor *tag_import_pack_open(char const *pack, char const *map);
 void tag_import_pack_close(struct tag_import_donor *donor);

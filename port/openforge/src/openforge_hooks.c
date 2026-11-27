@@ -1533,7 +1533,7 @@ int openforge_handle_menu_event(char const *name)
 		forge_runtime_reload_catalogs();
 		ui_play_audio_feedback_sound(2);
 		snprintf(msg, sizeof(msg),
-			"\rCross-Map Tag Cache Rebuilt\r%d unique tags across %d maps (Xbox / CE / MCC).",
+			"\rStock Xbox Tag Cache Rebuilt\r%d cached tags across %d maps (Xbox stock + manual imports).",
 			openforge_stock_index_count(),
 			openforge_stock_index_map_count());
 		for (c = 0; msg[c] && c + 1 < sizeof(wmsg) / sizeof(wmsg[0]); c++)

@@ -586,6 +586,7 @@ void forge_load_saved_map_state_if_present(char const *map_name);
 void forge_normalize_mcc_hud_tags(void);
 int forge_is_mcc_hud_active(void);
 int forge_import_tag_to_palette(uint32_t group_tag, char const *tag_path, char const *source_map, char const *source_file, uint32_t source_format);
+int forge_import_tags_batch_to_palette(uint32_t const *group_tags, char const *const *tag_paths, char const *source_map, char const *source_file, uint32_t source_format, int count);
 void forge_set_status(char const *fmt, ...);
 void forge_draw_screen_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 int forge_monitor_render_player_unit(long object_index, void const *lighting, unsigned long flags);

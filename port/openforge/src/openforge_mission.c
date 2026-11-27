@@ -2364,19 +2364,23 @@ static void of_mission_ensure_named_vehicle(
 
 	on_cnt = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x00u);
 	on_va  = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x04u);
-	if (on_cnt > 0 && on_va >= OF_CE_TAG_BASE)
+	if (on_cnt > 0 && on_cnt <= 4096u && on_va >= OF_CE_TAG_BASE)
 	{
-		on_foff = tag_data_offset + (on_va - OF_CE_TAG_BASE);
-		for (i = 0; i < on_cnt; i++)
+		uint64_t on_foff64 = (uint64_t)tag_data_offset + (uint64_t)(on_va - OF_CE_TAG_BASE);
+		if (on_foff64 < (uint64_t)out->size)
 		{
-			uint32_t eo_chk = on_foff + i * 0x24u;
-			if (eo_chk + 0x24u <= out->size && _stricmp((char const *)(out->data + eo_chk), obj_name) == 0)
+			on_foff = (uint32_t)on_foff64;
+			for (i = 0; i < on_cnt; i++)
 			{
-				uint16_t rtype = (uint16_t)(out->data[eo_chk + 0x20u] | ((uint16_t)out->data[eo_chk + 0x21u] << 8));
-				if (rtype != 0xFFFFu)
-					return; /* Already wired to a real object placement */
-				existing_empty_name_idx = (int)i;
-				break;
+				uint32_t eo_chk = on_foff + i * 0x24u;
+				if (eo_chk + 0x24u <= out->size && _stricmp((char const *)(out->data + eo_chk), obj_name) == 0)
+				{
+					uint16_t rtype = (uint16_t)(out->data[eo_chk + 0x20u] | ((uint16_t)out->data[eo_chk + 0x21u] << 8));
+					if (rtype != 0xFFFFu)
+						return; /* Already wired to a real object placement */
+					existing_empty_name_idx = (int)i;
+					break;
+				}
 			}
 		}
 	}
@@ -2735,7 +2739,7 @@ int openforge_mission_bake_into_ce(
 					if (sq->diff[d].enabled && sq->diff[d].vehicle_tag_path[0])
 						pref = sq->diff[d].vehicle_tag_path;
 				of_mission_ensure_named_vehicle(
-					out, tag_data_offset, scnr_off, sq->crew_vehicle_name,
+					out, tag_data_offset, scnr_foff, sq->crew_vehicle_name,
 					sq->starts[0].active ? sq->starts[0].pos : e->fire_pos[0].pos,
 					pref ? pref : "warthog");
 			}
@@ -2743,7 +2747,7 @@ int openforge_mission_bake_into_ce(
 		for (j = 0; j < OPENFORGE_MAX_FIRE_POS; j++)
 			if (e->fire_pos[j].active) fp_cnt++;
 
-		enc_foff = openforge_cb_append_element(out, tag_data_offset, scnr_off,
+		enc_foff = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
 			(uint32_t)offsetof(struct scenario, ai_encounters), 0xB0u);
 		if (!enc_foff) continue;
 		snprintf((char *)(out->data + enc_foff), 32, "%s", e->name);

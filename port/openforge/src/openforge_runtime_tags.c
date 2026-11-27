@@ -1816,18 +1816,18 @@ void forge_runtime_reload_catalogs(void)
 		FILE *imp_f = fopen("OpenForge/cached_tags/imported_tags.txt", "r");
 		if (imp_f)
 		{
-			char line[768];
+			char line[1024];
 			while (fgets(line, sizeof(line), imp_f))
 			{
 				uint32_t grp = 0, src_fmt = 0;
 				int cat_id = 0;
-				char tpath[256] = "", smap[64] = "", sfile[256] = "";
+				char tpath[256] = "", smap[64] = "", sfile[512] = "";
 				size_t ll = strlen(line);
 				while (ll > 0 && (line[ll - 1] == '\r' || line[ll - 1] == '\n'))
 					line[--ll] = '\0';
 				if (line[0] == '#' || !line[0])
 					continue;
-				if (sscanf(line, "%x|%d|%255[^|]|%63[^|]|%255[^|]|%u",
+				if (sscanf(line, "%x|%d|%255[^|]|%63[^|]|%511[^|]|%u",
 						&grp, &cat_id, tpath, smap, sfile, &src_fmt) >= 3 && tpath[0])
 				{
 					char lbl[128];
@@ -1877,30 +1877,40 @@ void forge_runtime_reload_catalogs(void)
 	forge_catalog_folders_rebuild();
 }
 
-int forge_import_tag_to_palette(
-	uint32_t group_tag,
-	char const *tag_path,
+static uint8_t forge_import_cat_for_group(uint32_t group_tag)
+{
+	if (group_tag == 'weap') return _forge_cat_weapons;
+	if (group_tag == 'eqip') return _forge_cat_equipment;
+	if (group_tag == 'vehi') return _forge_cat_vehicles;
+	if (group_tag == 'bipd') return _forge_cat_bipeds;
+	if (group_tag == 'actv') return _forge_cat_ai_squads;
+	if (group_tag == 'lifi') return _forge_cat_lights;
+	if (group_tag == 'mach' || group_tag == 'ctrl') return _forge_cat_barriers_devices;
+	if (group_tag == 'effe') return _forge_cat_effects;
+	if (group_tag == 'deca') return _forge_cat_decals;
+	return _forge_cat_scenery;
+}
+
+int forge_import_tags_batch_to_palette(
+	uint32_t const *group_tags,
+	char const *const *tag_paths,
 	char const *source_map,
 	char const *source_file,
-	uint32_t source_format)
+	uint32_t source_format,
+	int count)
 {
+	enum { MAX_IMPORT_ROWS = 512, LINE_CAP = 1024 };
 	FILE *f;
-	uint8_t cat = _forge_cat_scenery;
-	char existing[64][768];
-	int ex_cnt = 0, i, found = 0;
+	char *existing;
+	int ex_cnt = 0, i, k, added = 0;
 
-	if (!tag_path || !tag_path[0])
+	if (!group_tags || !tag_paths || count <= 0)
 		return 0;
 
-	if (group_tag == 'weap') cat = _forge_cat_weapons;
-	else if (group_tag == 'eqip') cat = _forge_cat_equipment;
-	else if (group_tag == 'vehi') cat = _forge_cat_vehicles;
-	else if (group_tag == 'bipd') cat = _forge_cat_bipeds;
-	else if (group_tag == 'actv') cat = _forge_cat_ai_squads;
-	else if (group_tag == 'lifi') cat = _forge_cat_lights;
-	else if (group_tag == 'mach' || group_tag == 'ctrl') cat = _forge_cat_barriers_devices;
-	else if (group_tag == 'effe') cat = _forge_cat_effects;
-	else if (group_tag == 'deca') cat = _forge_cat_decals;
+	existing = (char *)malloc((size_t)MAX_IMPORT_ROWS * (size_t)LINE_CAP);
+	if (!existing)
+		return 0;
+	memset(existing, 0, (size_t)MAX_IMPORT_ROWS * (size_t)LINE_CAP);
 
 #ifdef _WIN32
 	CreateDirectoryA("OpenForge", NULL);
@@ -1910,44 +1920,77 @@ int forge_import_tag_to_palette(
 	f = fopen("OpenForge/cached_tags/imported_tags.txt", "r");
 	if (f)
 	{
-		while (ex_cnt < 64 && fgets(existing[ex_cnt], sizeof(existing[ex_cnt]), f))
+		while (ex_cnt < MAX_IMPORT_ROWS && fgets(existing + (size_t)ex_cnt * LINE_CAP, LINE_CAP, f))
 		{
-			uint32_t eg = 0;
-			char ep[256] = "";
-			size_t ll = strlen(existing[ex_cnt]);
-			while (ll > 0 && (existing[ex_cnt][ll - 1] == '\r' || existing[ex_cnt][ll - 1] == '\n'))
-				existing[ex_cnt][--ll] = '\0';
-			if (existing[ex_cnt][0] == '#' || !existing[ex_cnt][0])
+			char *row = existing + (size_t)ex_cnt * LINE_CAP;
+			size_t ll = strlen(row);
+			while (ll > 0 && (row[ll - 1] == '\r' || row[ll - 1] == '\n'))
+				row[--ll] = '\0';
+			if (row[0] == '#' || !row[0])
 				continue;
-			if (sscanf(existing[ex_cnt], "%x|%*d|%255[^|]", &eg, ep) == 2 &&
-				eg == group_tag && _stricmp(ep, tag_path) == 0)
-			{
-				found = 1;
-			}
 			ex_cnt++;
 		}
 		fclose(f);
 	}
 
-	if (!found && ex_cnt < 64)
+	for (k = 0; k < count && ex_cnt < MAX_IMPORT_ROWS; k++)
 	{
-		snprintf(existing[ex_cnt++], 768, "%08x|%d|%s|%s|%s|%u",
-			group_tag, (int)cat, tag_path,
-			(source_map && source_map[0]) ? source_map : "stock",
-			(source_file && source_file[0]) ? source_file : "maps",
-			source_format);
+		uint32_t g = group_tags[k];
+		char const *tp = tag_paths[k];
+		int found = 0;
+		if (!tp || !tp[0])
+			continue;
+		for (i = 0; i < ex_cnt; i++)
+		{
+			uint32_t eg = 0;
+			char ep[256] = "";
+			if (sscanf(existing + (size_t)i * LINE_CAP, "%x|%*d|%255[^|]", &eg, ep) == 2 &&
+				eg == g && _stricmp(ep, tp) == 0)
+			{
+				found = 1;
+				break;
+			}
+		}
+		if (!found)
+		{
+			uint8_t cat = forge_import_cat_for_group(g);
+			snprintf(existing + (size_t)ex_cnt * LINE_CAP, LINE_CAP, "%08x|%d|%s|%s|%s|%u",
+				g, (int)cat, tp,
+				(source_map && source_map[0]) ? source_map : "stock",
+				(source_file && source_file[0]) ? source_file : "maps",
+				source_format);
+			ex_cnt++;
+			added++;
+		}
+	}
+
+	if (added > 0)
+	{
 		f = fopen("OpenForge/cached_tags/imported_tags.txt", "w");
 		if (f)
 		{
 			fprintf(f, "# OpenForge cross-map imported palette tags\n");
 			for (i = 0; i < ex_cnt; i++)
-				fprintf(f, "%s\n", existing[i]);
+				fprintf(f, "%s\n", existing + (size_t)i * LINE_CAP);
 			fclose(f);
 		}
+		forge_runtime_reload_catalogs();
 	}
 
-	forge_runtime_reload_catalogs();
+	free(existing);
 	return 1;
+}
+
+int forge_import_tag_to_palette(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map,
+	char const *source_file,
+	uint32_t source_format)
+{
+	if (!tag_path || !tag_path[0])
+		return 0;
+	return forge_import_tags_batch_to_palette(&group_tag, &tag_path, source_map, source_file, source_format, 1);
 }
 
 #ifdef _WIN32

@@ -28,7 +28,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.0.2"
+    return "1.1.0"
 
 
 def build_release_zip(out_zip: Path) -> None:
@@ -60,6 +60,22 @@ def build_release_zip(out_zip: Path) -> None:
                 continue
             zf.write(f, f"OpenForge/{rel}")
 
+        # Bundle standalone Asset Pack Compiler CLI + Desktop GUI under OpenForge/tools/
+        for tool_name in ("openforge_pack.py", "openforge_pack_gui.py"):
+            tpath = ROOT / "tools" / tool_name
+            if not tpath.is_file():
+                raise FileNotFoundError(f"Missing required compiler tool: {tpath}")
+            zf.write(tpath, f"OpenForge/tools/{tool_name}")
+
+        bat_text = (
+            "@echo off\r\n"
+            "py -3 \"%~dp0openforge_pack_gui.py\"\r\n"
+            "if errorlevel 1 (\r\n"
+            "  python \"%~dp0openforge_pack_gui.py\"\r\n"
+            ")\r\n"
+        )
+        zf.writestr("OpenForge/tools/Launch_Asset_Pack_Compiler.bat", bat_text)
+
         credits_text = (
             f"# OpenForge v{ver} Credits\n"
             "Built atop OpenCE (GPL-3.0). See your OpenCE folder's LICENSE and AUTHORS.md.\n"
@@ -72,8 +88,13 @@ def build_release_zip(out_zip: Path) -> None:
             "(alongside halo.exe, SDL3.dll, brokers.txt, masters.txt, and config.toml).\n\n"
             "Zero existing OpenCE files are overwritten.\n"
             "All OpenForge configs, asset packs, tag caches, and UI assets live inside OpenForge/.\n\n"
+            "New in v1.1.0:\n"
+            "- Xbox-Only Default Tag Cache (~300 KB compressed) + [M] On-Demand Map Browser\n"
+            "- Open any Custom CE or MCC map on demand, pick [SPACE] tags or [A] Import All\n"
+            "- Sub-tag shared-resource deduplication (shared.ofti / shared.oftp, zlib level 9)\n"
+            "- Asset Pack Compiler GUI in OpenForge/tools/Launch_Asset_Pack_Compiler.bat (Zstd-19)\n\n"
             "Quick Keys:\n"
-            "- [F9] Cross-Map Tag Browser (Stock Xbox / Custom CE / MCC v13)\n"
+            "- [F9] Cross-Map Tag Browser (Xbox cache / [M] Installed Maps / [SPACE] pick)\n"
             "- [F8] Mission Studio  |  [Ctrl+F8] Debug HUD  |  [Alt+B] Cutscene Timeline\n"
             "- [F6] Vanilla Test Mode Toggle  |  [Ctrl+F6] Start from Selected Channel\n"
         )
@@ -86,6 +107,9 @@ def build_release_zip(out_zip: Path) -> None:
         assert "OpenForge/credits.md" in names, "Archive missing OpenForge/credits.md"
         assert "OpenForge/README_OpenForge.md" in names, "Archive missing OpenForge/README_OpenForge.md"
         assert "OpenForge/ui/openforge_ui.xml" in names, "Archive missing OpenForge/ui/openforge_ui.xml"
+        assert "OpenForge/tools/openforge_pack.py" in names, "Archive missing OpenForge/tools/openforge_pack.py"
+        assert "OpenForge/tools/openforge_pack_gui.py" in names, "Archive missing OpenForge/tools/openforge_pack_gui.py"
+        assert "OpenForge/tools/Launch_Asset_Pack_Compiler.bat" in names, "Archive missing launcher .bat"
         assert any(n.startswith("OpenForge/cached_tags/markers/") for n in names), "Missing marker .ftag files"
         forbidden_present = sorted(names & FORBIDDEN_VANILLA_ROOT_FILES)
         assert not forbidden_present, f"Archive must NOT bundle vanilla root files: {forbidden_present}"

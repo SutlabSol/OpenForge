@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
-"""OpenForge Community Asset Pack (.ofpack) CLI Tool.
+"""OpenForge Community Asset Pack (.ofpack) CLI Compiler, Map Extractor & Validator.
 
-Supports packing `pack.toml` bundles into Zstd-compressed, SHA-256 verified,
-FNV1a-64 + CRC-32 deduplicated `.ofpack` archives matching `openforge_packs.c`,
-validating/inspecting existing `.ofpack` archives, and generating `catalog.json`.
+Supports:
+  - `inspect-map`:  Inspect Xbox v5, Custom CE v609, PC v7, or MCC v13 .map files.
+  - `compile-map`:  Extract selected or all tags (+ dependency closure), strip shared
+                    Stock Xbox dependencies, deduplicate chunks (FNV1a-64 + CRC-32),
+                    and compress with Zstd level 19 into a SHA-256 verified `.ofpack`.
+  - `pack`:         Build `.ofpack` from a `pack.toml` bundle.
+  - `validate`:     Verify `.ofpack` SHA-256 digest and decompress/verify every chunk.
+  - `catalog`:      Generate `catalog.json` from `pack.toml` folders or `.ofpack` files.
 """
+
+from __future__ import annotations
 
 import argparse
 import hashlib
@@ -28,6 +35,31 @@ CODEC_RAW = 0
 CODEC_ZSTD = 1
 CODEC_ZLIB = 2
 
+ENTRY_FLAG_PLACEABLE = 1
+ENTRY_FLAG_VALIDATED = 2
+ENTRY_FLAG_SHARED_DEP = 4
+
+INDEXABLE_GROUPS = {
+    "scen", "vehi", "weap", "eqip", "bipd", "mach", "ctrl", "lifi",
+    "sky ", "snd!", "lsnd", "deca", "effe", "actv", "proj", "ligh", "ant!",
+}
+
+KNOWN_HALO_GROUPS = INDEXABLE_GROUPS | {
+    "actr", "antr", "bitm", "boom", "cdmg", "coll", "colo", "cont", "devc",
+    "dobc", "elec", "flag", "fog ", "font", "foot", "garb", "glw!", "grhi",
+    "hmt ", "hud#", "hudg", "item", "jpt!", "lens", "ligh", "mgs2", "mod2",
+    "mode", "mply", "ngpr", "obje", "part", "pctl", "phys", "plac", "pphy",
+    "rain", "sbsp", "scex", "schi", "scnr", "senv", "sgla", "shdr", "smet",
+    "soso", "sotr", "Soul", "spla", "ssce", "str#", "swat", "tagc", "trak",
+    "udlg", "unhi", "unit", "ustr", "vcky", "weap", "wind", "wphi",
+}
+
+SKIP_MAP_FILENAMES = {
+    "ui.map", "bitmaps.map", "sounds.map", "loc.map", "_openforge_test.map"
+}
+
+SKIP_MAP_NAMES = {"ui", "bitmaps", "sounds", "loc", "_openforge_test"}
+
 
 def fnv1a_64(data: bytes) -> int:
     h = 14695981039346656037
@@ -41,13 +73,23 @@ def crc32_u32(data: bytes) -> int:
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
-def compress_chunk(raw: bytes, codec_pref: str = "zstd"):
+def compress_chunk(raw: bytes, codec_pref: str = "zstd", level: int = 19):
     if not raw:
         return CODEC_RAW, b""
+    lvl = max(1, min(22, int(level)))
     if codec_pref == "zstd" and _zstd is not None:
-        return CODEC_ZSTD, _zstd.compress(raw)
+        try:
+            comp = _zstd.compress(raw, level=lvl)
+        except TypeError:
+            comp = _zstd.compress(raw)
+        if len(comp) < len(raw):
+            return CODEC_ZSTD, comp
+        return CODEC_RAW, raw
     if codec_pref in ("zlib", "zstd"):
-        return CODEC_ZLIB, zlib.compress(raw, 9)
+        comp = zlib.compress(raw, min(9, max(1, lvl)))
+        if len(comp) < len(raw):
+            return CODEC_ZLIB, comp
+        return CODEC_RAW, raw
     return CODEC_RAW, raw
 
 
@@ -70,21 +112,237 @@ def fourcc_u32(s: str) -> int:
     return struct.unpack(">I", b)[0]
 
 
+def u32_to_fourcc(val: int) -> str:
+    return struct.pack(">I", val & 0xFFFFFFFF).decode("ascii", errors="replace")
+
+
+def norm_group(g: str) -> str:
+    if g == "mod2":
+        return "mode"
+    if g == "scex":
+        return "schi"
+    return g
+
+
 def pack_fixed_cstr(text: str, size: int) -> bytes:
     b = text.encode("utf-8", errors="ignore")[: size - 1]
     return b + b"\x00" * (size - len(b))
 
 
-def build_ofpack(pack_toml: Path, out_path: Path, codec_pref: str = "zstd") -> dict:
-    cfg = tomllib.loads(pack_toml.read_text(encoding="utf-8"))
-    pack_dir = pack_toml.parent
-    pid = cfg.get("id", pack_dir.name)
-    name = cfg.get("name", pid)
-    version = cfg.get("version", "1.0.0")
-    author = cfg.get("author", "OpenForge Community")
-    license_str = cfg.get("license", "MIT")
-    category = cfg.get("category", "Scenery")
-    desc = cfg.get("description", "")
+def _inflate_stream_prefix(fp, target_end: int) -> bytes:
+    """Decompress only from offset 2048 up to target_end bytes of a zlib Halo map."""
+    fp.seek(2048)
+    decomp = zlib.decompressobj()
+    out = bytearray()
+    while len(out) + 2048 < target_end:
+        chunk = fp.read(65536)
+        if not chunk:
+            break
+        need = target_end - 2048 - len(out)
+        piece = decomp.decompress(chunk, max_length=need)
+        out += piece
+        if decomp.eof:
+            break
+    return bytes(out)
+
+
+class HaloMapReader:
+    """Reads Xbox v5, PC Retail v7, Custom Edition v609, and MCC v13 .map files."""
+
+    def __init__(self, map_path: Path):
+        self.path = Path(map_path)
+        self.file_size = self.path.stat().st_size
+        if self.file_size < 2048:
+            raise ValueError(f"Map file too small: {self.path}")
+
+        with self.path.open("rb") as fp:
+            hdr = fp.read(2048)
+            sig, ver, decomp_size, _, tag_off, tag_sz = struct.unpack_from("<IIIIII", hdr, 0)
+            if sig != fourcc_u32("head"):
+                raise ValueError(f"Invalid map header signature in {self.path}")
+            if ver not in (5, 7, 13, 609):
+                raise ValueError(f"Unsupported map version {ver} in {self.path}")
+
+            raw_name = hdr[32:64].split(b"\x00", 1)[0].decode("ascii", errors="replace")
+            self.map_name = raw_name or self.path.stem
+            self.version = ver
+            self.decomp_size = decomp_size
+            self.tag_off = tag_off
+            self.tag_sz = tag_sz
+            self.is_compressed = False
+
+            if ver in (5, 609) and tag_off + tag_sz > self.file_size:
+                fp.seek(2048)
+                peek = fp.read(2)
+                if len(peek) == 2 and peek[0] == 0x78:
+                    self.is_compressed = True
+
+            if self.is_compressed:
+                unpacked = _inflate_stream_prefix(fp, tag_off + tag_sz)
+                off_in_unpacked = tag_off - 2048
+                if off_in_unpacked < 0 or off_in_unpacked + 40 > len(unpacked):
+                    raise ValueError(f"Truncated compressed tag buffer in {self.path}")
+                self.tag_buf = unpacked[off_in_unpacked : off_in_unpacked + tag_sz]
+            else:
+                if tag_off + 40 > self.file_size:
+                    raise ValueError(f"Tag data offset out of range in {self.path}")
+                fp.seek(tag_off)
+                self.tag_buf = fp.read(tag_sz)
+
+        self.tags_va, _, _, self.tag_count = struct.unpack_from("<IIII", self.tag_buf, 0)
+        if self.tag_count == 0 or self.tag_count > 65535:
+            raise ValueError(f"Invalid tag count {self.tag_count} in {self.path}")
+
+        if ver == 5:
+            self.magic_base = 0x803A6000
+            if self.tags_va >= 0x24:
+                self.magic_base = self.tags_va - 0x24
+        else:
+            self.magic_base = 0x40440000
+            if self.tags_va >= 0x28:
+                self.magic_base = self.tags_va - 0x28
+
+        self.table_off = self.tags_va - self.magic_base
+        if self.table_off < 0 or self.table_off + self.tag_count * 32 > len(self.tag_buf):
+            raise ValueError(f"Tag table bounds invalid in {self.path}")
+
+        self.tags = []
+        self.datum_to_idx = {}
+        for i in range(self.tag_count):
+            eo = self.table_off + i * 32
+            grp_u32, p1_u32, p2_u32, datum, name_va, data_va, ext, _ = struct.unpack_from("<IIIIIIII", self.tag_buf, eo)
+            grp = u32_to_fourcc(grp_u32)
+            name = ""
+            if name_va >= self.magic_base:
+                noff = name_va - self.magic_base
+                if noff < len(self.tag_buf):
+                    end = self.tag_buf.find(b"\x00", noff, min(len(self.tag_buf), noff + 256))
+                    if end < 0:
+                        end = min(len(self.tag_buf), noff + 255)
+                    name = self.tag_buf[noff:end].decode("ascii", errors="replace")
+            has_model = False
+            if grp in {"scen", "vehi", "weap", "eqip", "bipd", "mach", "ctrl", "lifi"} and data_va >= self.magic_base:
+                doff = data_va - self.magic_base
+                if doff + 0x38 <= len(self.tag_buf):
+                    mod_idx = struct.unpack_from("<i", self.tag_buf, doff + 0x34)[0]
+                    if mod_idx != -1 and (mod_idx & 0xFFFF) < self.tag_count:
+                        has_model = True
+            self.tags.append({
+                "index": i,
+                "group": grp,
+                "group_u32": grp_u32,
+                "parent1": u32_to_fourcc(p1_u32) if p1_u32 and p1_u32 != 0xFFFFFFFF else "",
+                "parent2": u32_to_fourcc(p2_u32) if p2_u32 and p2_u32 != 0xFFFFFFFF else "",
+                "datum": datum,
+                "name_va": name_va,
+                "data_va": data_va,
+                "external": ext,
+                "tag_path": name,
+                "has_model": has_model,
+            })
+            self.datum_to_idx[datum] = i
+
+        # Compute approximate contiguous tag data ranges sorted by data_va for canonical extraction
+        valid_offsets = sorted(
+            (t["data_va"] - self.magic_base, t["index"])
+            for t in self.tags
+            if t["data_va"] >= self.magic_base and (t["data_va"] - self.magic_base) < len(self.tag_buf)
+        )
+        self.tag_slice_bounds = {}
+        for pos, (start_off, tidx) in enumerate(valid_offsets):
+            end_off = valid_offsets[pos + 1][0] if pos + 1 < len(valid_offsets) else len(self.tag_buf)
+            # Clamp cleanly to <= 512 KB per tag slice
+            end_off = min(end_off, start_off + 524288)
+            self.tag_slice_bounds[tidx] = (start_off, max(start_off, end_off))
+
+    def format_badge(self) -> str:
+        if self.version == 5:
+            return "XBOX"
+        if self.version == 13:
+            return "MCC"
+        return "CE"
+
+    def indexable_tags(self) -> list[dict]:
+        return [t for t in self.tags if t["group"] in INDEXABLE_GROUPS and t["tag_path"]]
+
+    def find_referenced_tag_indices(self, tag_idx: int) -> list[int]:
+        """Scan aligned 16-byte Halo tag_reference descriptors in tag's data slice."""
+        bounds = self.tag_slice_bounds.get(tag_idx)
+        if not bounds:
+            return []
+        start_off, end_off = bounds
+        refs = []
+        seen = set()
+        tb = self.tag_buf
+        # Halo tag_reference is 16 bytes aligned on 4 bytes: (group_u32, name_va, name_len, datum_u32)
+        for off in range(start_off, max(start_off, end_off - 16) + 1, 4):
+            grp_u32, _, _, datum = struct.unpack_from("<IIII", tb, off)
+            if datum in (0, 0xFFFFFFFF):
+                continue
+            ref_idx = self.datum_to_idx.get(datum)
+            if ref_idx is None or ref_idx == tag_idx or ref_idx in seen:
+                continue
+            grp_str = u32_to_fourcc(grp_u32)
+            if grp_str not in KNOWN_HALO_GROUPS:
+                continue
+            target = self.tags[ref_idx]
+            if norm_group(target["group"]) == norm_group(grp_str) or grp_str in (target["parent1"], target["parent2"]):
+                seen.add(ref_idx)
+                refs.append(ref_idx)
+        return refs
+
+    def canonical_tag_payload(self, tag_idx: int) -> bytes:
+        """Build normalized content-addressable tag bytes (zeroing runtime virtual pointers)."""
+        t = self.tags[tag_idx]
+        hdr = fourcc_u32(t["group"]).to_bytes(4, "little") + t["tag_path"].lower().encode("utf-8") + b"\x00"
+        bounds = self.tag_slice_bounds.get(tag_idx)
+        if not bounds:
+            return hdr
+        start_off, end_off = bounds
+        slice_bytes = bytearray(self.tag_buf[start_off:end_off])
+        # Zero map-specific VA words inside tag_block pointers / string VAs so identical tags dedup cross-map
+        for off in range(0, len(slice_bytes) - 3, 4):
+            w = struct.unpack_from("<I", slice_bytes, off)[0]
+            if self.magic_base <= w < self.magic_base + len(self.tag_buf):
+                struct.pack_into("<I", slice_bytes, off, 0)
+        return hdr + bytes(slice_bytes)
+
+
+def scan_stock_xbox_dir(stock_dir: Path | None) -> set[tuple[str, str]]:
+    """Build normalized (norm_group, tag_path_lower) set from Stock Xbox .map files."""
+    stock_set: set[tuple[str, str]] = set()
+    if not stock_dir or not stock_dir.is_dir():
+        return stock_set
+    for mf in sorted(stock_dir.glob("*.map")):
+        if mf.name.lower() in SKIP_MAP_FILENAMES:
+            continue
+        try:
+            reader = HaloMapReader(mf)
+        except Exception:
+            continue
+        if reader.version != 5 or reader.map_name.lower() in SKIP_MAP_NAMES:
+            continue
+        for t in reader.tags:
+            if t["tag_path"]:
+                stock_set.add((norm_group(t["group"]), t["tag_path"].lower()))
+    return stock_set
+
+
+def _write_ofpack_archive(
+    out_path: Path,
+    meta: dict,
+    items: list[dict],
+    codec_pref: str = "zstd",
+    level: int = 19,
+) -> dict:
+    """Write content-addressed .ofpack from resolved item dicts {group, flags, tag_path, display_name, source_map, source_tag_path, raw_bytes, ...}."""
+    pid = meta.get("id", out_path.stem)
+    name = meta.get("name", pid)
+    version = meta.get("version", "1.0.0")
+    author = meta.get("author", "OpenForge Community")
+    license_str = meta.get("license", "MIT")
+    category = meta.get("category", "Scenery")
+    desc = meta.get("description", "")
 
     manifest_bytes = (
         f"id={pid}\nname={name}\nversion={version}\nauthor={author}\n"
@@ -98,27 +356,22 @@ def build_ofpack(pack_toml: Path, out_path: Path, codec_pref: str = "zstd") -> d
     total_stored = 0
     internal_dedup_hits = 0
 
-    for item in cfg.get("entry", []):
-        pfile = item.get("payload_file")
-        if pfile:
-            raw = (pack_dir / pfile).read_bytes()
-        else:
-            raw = f"{item.get('group', 'scen')}|{item.get('tag_path', '')}".encode("utf-8")
-
+    for item in items:
+        raw = item["raw_bytes"]
         key = (len(raw), fnv1a_64(raw), crc32_u32(raw))
         total_raw += len(raw)
         if key in chunk_key_to_idx:
             chk_idx = chunk_key_to_idx[key]
             internal_dedup_hits += 1
         else:
-            codec, comp = compress_chunk(raw, codec_pref)
+            codec, comp = compress_chunk(raw, codec_pref, level=level)
             chk_idx = len(raw_chunks)
             chunk_key_to_idx[key] = chk_idx
             total_stored += len(comp)
             raw_chunks.append((key[1], key[2], len(raw), len(comp), codec, comp))
 
         ed = bytearray(OF_PACK_ENTRY_DESC_BYTES)
-        struct.pack_into("<II", ed, 0x00, fourcc_u32(item.get("group", "scen")), 3)
+        struct.pack_into("<II", ed, 0x00, fourcc_u32(item.get("group", "scen")), int(item.get("flags", 3)))
         ed[0x08:0x108] = pack_fixed_cstr(item["tag_path"], 256)
         ed[0x108:0x148] = pack_fixed_cstr(item.get("display_name", item["tag_path"]), 64)
         ed[0x148:0x188] = pack_fixed_cstr(item.get("source_map", ""), 64)
@@ -196,6 +449,139 @@ def build_ofpack(pack_toml: Path, out_path: Path, codec_pref: str = "zstd") -> d
     }
 
 
+def compile_map_to_ofpack(
+    map_path: Path,
+    out_path: Path,
+    selected_tags: list[tuple[str, str]] | None = None,
+    include_all: bool = False,
+    stock_maps_dir: Path | None = None,
+    meta: dict | None = None,
+    codec_pref: str = "zstd",
+    level: int = 19,
+    progress_cb=None,
+) -> dict:
+    """Compile tags + dependency closure from a .map directly into a Zstd-19 .ofpack."""
+    reader = HaloMapReader(map_path)
+    stock_set = scan_stock_xbox_dir(stock_maps_dir)
+
+    root_indices = []
+    if selected_tags:
+        want = {(norm_group(g), p.lower()) for g, p in selected_tags}
+        for t in reader.tags:
+            if (norm_group(t["group"]), t["tag_path"].lower()) in want:
+                root_indices.append(t["index"])
+    elif include_all:
+        root_indices = [t["index"] for t in reader.indexable_tags()]
+    else:
+        # Default: first up to 16 object tags
+        root_indices = [t["index"] for t in reader.indexable_tags()[:16]]
+
+    if not root_indices:
+        raise ValueError(f"No matching tags found to compile in {map_path}")
+
+    # Dependency closure BFS
+    visited: dict[int, int] = {}
+    queue: list[tuple[int, int]] = []
+    for ridx in root_indices:
+        if ridx not in visited:
+            visited[ridx] = 0
+            queue.append((ridx, 0))
+
+    items = []
+    stock_stripped = 0
+    stock_stripped_bytes = 0
+    pid_clean = (meta or {}).get("id") or f"{reader.map_name}_pack"
+    qpos = 0
+    while qpos < len(queue):
+        tidx, depth = queue[qpos]
+        qpos += 1
+        t = reader.tags[tidx]
+        if progress_cb and (qpos % 10 == 0):
+            progress_cb(f"Walking dependencies ({qpos}/{len(queue)}): {t['tag_path']}")
+
+        if depth > 0 and (norm_group(t["group"]), t["tag_path"].lower()) in stock_set:
+            stock_stripped += 1
+            stock_stripped_bytes += len(reader.canonical_tag_payload(tidx))
+            continue
+
+        raw_bytes = reader.canonical_tag_payload(tidx)
+        leaf = t["tag_path"].rsplit("\\", 1)[-1]
+        is_root = depth == 0
+        items.append({
+            "group": t["group"],
+            "flags": (ENTRY_FLAG_PLACEABLE | ENTRY_FLAG_VALIDATED) if is_root else ENTRY_FLAG_SHARED_DEP,
+            "tag_path": f"openforge\\packs\\{pid_clean}\\{leaf}" if is_root else t["tag_path"],
+            "display_name": leaf[:63],
+            "source_map": reader.map_name[:63],
+            "source_tag_path": t["tag_path"] if is_root else "",
+            "raw_bytes": raw_bytes,
+        })
+
+        for dep_idx in reader.find_referenced_tag_indices(tidx):
+            if dep_idx not in visited:
+                visited[dep_idx] = depth + 1
+                queue.append((dep_idx, depth + 1))
+
+    if not items:
+        raise ValueError("All selected items were stripped or empty.")
+
+    pack_meta = {
+        "id": (meta or {}).get("id") or f"{reader.map_name}_pack",
+        "name": (meta or {}).get("name") or f"{reader.map_name} Asset Pack",
+        "version": (meta or {}).get("version") or "1.0.0",
+        "author": (meta or {}).get("author") or "OpenForge Creator",
+        "license": (meta or {}).get("license") or "MIT",
+        "category": (meta or {}).get("category") or "Map Pack",
+        "description": (meta or {}).get("description") or f"Compiled from {map_path.name} ({reader.format_badge()})",
+    }
+
+    if progress_cb:
+        progress_cb(f"Compressing {len(items)} items with {codec_pref} level {level}...")
+    res = _write_ofpack_archive(out_path, pack_meta, items, codec_pref=codec_pref, level=level)
+    res["root_count"] = len(root_indices)
+    res["stock_stripped_count"] = stock_stripped
+    res["stock_stripped_bytes"] = stock_stripped_bytes
+    res["source_format"] = reader.format_badge()
+    return res
+
+
+def build_ofpack(pack_toml: Path, out_path: Path, codec_pref: str = "zstd", level: int = 19) -> dict:
+    cfg = tomllib.loads(pack_toml.read_text(encoding="utf-8"))
+    pack_dir = pack_toml.parent
+    items = []
+    for item in cfg.get("entry", []):
+        pfile = item.get("payload_file")
+        if pfile:
+            raw = (pack_dir / pfile).read_bytes()
+        else:
+            raw = f"{item.get('group', 'scen')}|{item.get('tag_path', '')}".encode("utf-8")
+        items.append({
+            "group": item.get("group", "scen"),
+            "flags": 3,
+            "tag_path": item["tag_path"],
+            "display_name": item.get("display_name", item["tag_path"]),
+            "source_map": item.get("source_map", ""),
+            "source_tag_path": item.get("source_tag_path", ""),
+            "scale": float(item.get("scale", 1.0)),
+            "color_perm": int(item.get("color_perm", 0)),
+            "physics_mode": int(item.get("physics_mode", 0)),
+            "health_mult": float(item.get("health_mult", 1.0)),
+            "shield_mult": float(item.get("shield_mult", 1.0)),
+            "speed_mult": float(item.get("speed_mult", 1.0)),
+            "raw_bytes": raw,
+        })
+    meta = {
+        "id": cfg.get("id", pack_dir.name),
+        "name": cfg.get("name", cfg.get("id", pack_dir.name)),
+        "version": cfg.get("version", "1.0.0"),
+        "author": cfg.get("author", "OpenForge Community"),
+        "license": cfg.get("license", "MIT"),
+        "category": cfg.get("category", "Scenery"),
+        "description": cfg.get("description", ""),
+    }
+    return _write_ofpack_archive(out_path, meta, items, codec_pref=codec_pref, level=level)
+
+
 def validate_ofpack(path: Path) -> dict:
     data = path.read_bytes()
     if len(data) < OF_PACK_HEADER_BYTES or data[:4] != OF_PACK_MAGIC:
@@ -206,9 +592,10 @@ def validate_ofpack(path: Path) -> dict:
     actual_sha = hashlib.sha256(data[OF_PACK_HEADER_BYTES:]).digest()
     if actual_sha != data[64:96]:
         raise ValueError(f"SHA-256 mismatch in {path}")
+    total_raw, total_stored = struct.unpack_from("<QQ", data, 36)
 
     manifest = {}
-    for line in data[man_off : man_off + man_sz].decode("utf-8").splitlines():
+    for line in data[man_off : man_off + man_sz].decode("utf-8", errors="replace").splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
             manifest[k] = v
@@ -219,29 +606,129 @@ def validate_ofpack(path: Path) -> dict:
         if len(raw) != rsz or fnv1a_64(raw) != fnv or crc32_u32(raw) != crc:
             raise ValueError(f"Chunk #{i} integrity mismatch in {path}")
 
-    return {"manifest": manifest, "chunks": chk_cnt, "entries": ent_cnt, "sha256": actual_sha.hex()}
+    return {
+        "manifest": manifest,
+        "chunks": chk_cnt,
+        "entries": ent_cnt,
+        "sha256": actual_sha.hex(),
+        "size_bytes": len(data),
+        "total_raw_bytes": total_raw,
+        "total_stored_bytes": total_stored,
+    }
+
+
+def generate_catalog_from_ofpacks(ofpacks_dir: Path, out_catalog_json: Path) -> dict:
+    catalog = {"schema": 1, "packs": []}
+    for fp in sorted(ofpacks_dir.glob("*.ofpack")):
+        info = validate_ofpack(fp)
+        m = info["manifest"]
+        catalog["packs"].append({
+            "id": m.get("id", fp.stem),
+            "name": m.get("name", fp.stem),
+            "version": m.get("version", "1.0.0"),
+            "author": m.get("author", "OpenForge Community"),
+            "license": m.get("license", "MIT"),
+            "category": m.get("category", "Custom"),
+            "file": fp.name,
+            "sha256": info["sha256"],
+            "size_bytes": info["size_bytes"],
+            "entry_count": info["entries"],
+            "chunk_count": info["chunks"],
+            "total_raw_bytes": info["total_raw_bytes"],
+            "total_stored_bytes": info["total_stored_bytes"],
+        })
+    out_catalog_json.parent.mkdir(parents=True, exist_ok=True)
+    out_catalog_json.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
+    return catalog
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="OpenForge .ofpack Asset Pack Builder & Validator")
+    ap = argparse.ArgumentParser(description="OpenForge .ofpack Asset Pack Compiler, Map Extractor & Validator")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_insp = sub.add_parser("inspect-map", help="Inspect tags inside an Xbox, CE, PC, or MCC .map file")
+    p_insp.add_argument("map_file", type=Path)
+    p_insp.add_argument("--json", action="store_true")
+
+    p_comp = sub.add_parser("compile-map", help="Compile selected/all tags from a .map into Zstd-19 .ofpack")
+    p_comp.add_argument("map_file", type=Path)
+    p_comp.add_argument("out_ofpack", type=Path)
+    p_comp.add_argument("--id", default="")
+    p_comp.add_argument("--name", default="")
+    p_comp.add_argument("--version", default="1.0.0")
+    p_comp.add_argument("--author", default="OpenForge Creator")
+    p_comp.add_argument("--category", default="Map Pack")
+    p_comp.add_argument("--description", default="")
+    p_comp.add_argument("--tags", nargs="*", default=[], help="Tags as group:tag_path (e.g. scen:levels\\rock)")
+    p_comp.add_argument("--all", action="store_true", help="Compile all indexable tags in map")
+    p_comp.add_argument("--stock-maps-dir", type=Path, default=None, help="Stock Xbox maps/ directory to strip shared deps")
+    p_comp.add_argument("--codec", choices=["zstd", "zlib", "raw"], default="zstd")
+    p_comp.add_argument("--level", type=int, default=19)
 
     p_pack = sub.add_parser("pack", help="Build .ofpack from pack.toml")
     p_pack.add_argument("pack_toml", type=Path)
     p_pack.add_argument("out_ofpack", type=Path)
     p_pack.add_argument("--codec", choices=["zstd", "zlib", "raw"], default="zstd")
+    p_pack.add_argument("--level", type=int, default=19)
 
     p_val = sub.add_parser("validate", help="Validate .ofpack SHA-256 and chunks")
     p_val.add_argument("ofpack", type=Path)
 
-    p_cat = sub.add_parser("catalog", help="Build all packs in directory and write catalog.json")
+    p_cat = sub.add_parser("catalog", help="Build catalog.json from pack.toml dirs or existing .ofpack files")
     p_cat.add_argument("packs_root", type=Path)
-    p_cat.add_argument("out_dir", type=Path)
+    p_cat.add_argument("out_dir", type=Path, nargs="?", default=None)
     p_cat.add_argument("--catalog-json", type=Path, required=True)
+    p_cat.add_argument("--scan-ofpacks", action="store_true")
 
     args = ap.parse_args()
-    if args.cmd == "pack":
-        meta = build_ofpack(args.pack_toml, args.out_ofpack, args.codec)
+    if args.cmd == "inspect-map":
+        r = HaloMapReader(args.map_file)
+        idx = r.indexable_tags()
+        if args.json:
+            print(json.dumps({
+                "map_name": r.map_name,
+                "version": r.version,
+                "format": r.format_badge(),
+                "is_compressed": r.is_compressed,
+                "total_tags": r.tag_count,
+                "indexable_count": len(idx),
+                "tags": idx,
+            }, indent=2))
+        else:
+            print(f"Map: {r.map_name} [{r.format_badge()} v{r.version}] compressed={r.is_compressed} "
+                  f"total_tags={r.tag_count} indexable={len(idx)}")
+            for t in idx[:40]:
+                print(f"  [{t['group']}] {t['tag_path']}")
+            if len(idx) > 40:
+                print(f"  ... ({len(idx) - 40} more)")
+    elif args.cmd == "compile-map":
+        sel = []
+        for spec in args.tags:
+            if ":" in spec:
+                g, p = spec.split(":", 1)
+                sel.append((g, p))
+            else:
+                sel.append(("scen", spec))
+        meta = {k: v for k, v in {
+            "id": args.id, "name": args.name, "version": args.version,
+            "author": args.author, "category": args.category, "description": args.description,
+        }.items() if v}
+        res = compile_map_to_ofpack(
+            args.map_file, args.out_ofpack,
+            selected_tags=sel or None,
+            include_all=args.all,
+            stock_maps_dir=args.stock_maps_dir,
+            meta=meta,
+            codec_pref=args.codec,
+            level=args.level,
+        )
+        print(f"Compiled {args.out_ofpack} [{res['source_format']}]: roots={res['root_count']} "
+              f"entries={res['entry_count']} chunks={res['chunk_count']} "
+              f"raw={res['total_raw_bytes']} stored={res['total_stored_bytes']} "
+              f"dedup_hits={res['internal_dedup_hits']} stock_stripped={res['stock_stripped_count']} "
+              f"({res['stock_stripped_bytes']} B) sha256={res['sha256'][:12]}...")
+    elif args.cmd == "pack":
+        meta = build_ofpack(args.pack_toml, args.out_ofpack, args.codec, args.level)
         print(f"Packed {args.out_ofpack}: entries={meta['entry_count']} chunks={meta['chunk_count']} "
               f"raw={meta['total_raw_bytes']} stored={meta['total_stored_bytes']} sha256={meta['sha256'][:12]}...")
     elif args.cmd == "validate":
@@ -249,18 +736,22 @@ def main() -> None:
         print(f"Validated {args.ofpack}: {res['manifest'].get('id')} v{res['manifest'].get('version')} "
               f"chunks={res['chunks']} entries={res['entries']} sha256={res['sha256'][:12]}...")
     elif args.cmd == "catalog":
-        args.out_dir.mkdir(parents=True, exist_ok=True)
-        catalog = {"schema": 1, "packs": []}
-        for toml in sorted(args.packs_root.glob("*/pack.toml")):
-            cfg = tomllib.loads(toml.read_text(encoding="utf-8"))
-            pid = cfg.get("id", toml.parent.name)
-            ver = cfg.get("version", "1.0.0")
-            out_file = args.out_dir / f"{pid}-v{ver}.ofpack"
-            meta = build_ofpack(toml, out_file, "zstd")
-            validate_ofpack(out_file)
-            catalog["packs"].append(meta)
-        args.catalog_json.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
-        print(f"Built {len(catalog['packs'])} packs and wrote {args.catalog_json}")
+        if args.scan_ofpacks or args.out_dir is None:
+            cat = generate_catalog_from_ofpacks(args.packs_root, args.catalog_json)
+            print(f"Indexed {len(cat['packs'])} .ofpack archives into {args.catalog_json}")
+        else:
+            args.out_dir.mkdir(parents=True, exist_ok=True)
+            catalog = {"schema": 1, "packs": []}
+            for toml in sorted(args.packs_root.glob("*/pack.toml")):
+                cfg = tomllib.loads(toml.read_text(encoding="utf-8"))
+                pid = cfg.get("id", toml.parent.name)
+                ver = cfg.get("version", "1.0.0")
+                out_file = args.out_dir / f"{pid}-v{ver}.ofpack"
+                meta = build_ofpack(toml, out_file, "zstd", 19)
+                validate_ofpack(out_file)
+                catalog["packs"].append(meta)
+            args.catalog_json.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
+            print(f"Built {len(catalog['packs'])} packs and wrote {args.catalog_json}")
 
 
 if __name__ == "__main__":
