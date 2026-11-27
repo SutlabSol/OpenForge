@@ -1447,7 +1447,29 @@ static void config_path(char *path, size_t size)
 		return;
 	base = SDL_GetBasePath();
 #ifdef OPENFORGE_BUILD
-	snprintf(path, size, "%sopenforge.toml", base ? base : "");
+	/* SDL_GetBasePath ends in a directory separator on every desktop platform. */
+	if (base && *base)
+	{
+		size_t blen = strlen(base);
+		char last = base[blen - 1];
+		char const *sep = (last == '/' || last == '\\') ? "" :
+#ifdef _WIN32
+			"\\";
+#else
+			"/";
+#endif
+		snprintf(path, size, "%s%sOpenForge%sopenforge.toml", base, sep,
+#ifdef _WIN32
+			"\\"
+#else
+			"/"
+#endif
+		);
+	}
+	else
+	{
+		snprintf(path, size, "OpenForge/openforge.toml");
+	}
 #else
 	snprintf(path, size, "%sconfig.toml", base ? base : "");
 #endif
@@ -1500,6 +1522,25 @@ static char *config_read_file(const char *path, size_t *size)
 
 static int config_write_file(const char *path, const char *text)
 {
+#ifdef OPENFORGE_BUILD
+	{
+		char dir_buf[1024];
+		char const *slash1 = strrchr(path, '/');
+		char const *slash2 = strrchr(path, '\\');
+		char const *sep = (slash1 > slash2) ? slash1 : slash2;
+		if (sep && (size_t)(sep - path) > 0 && (size_t)(sep - path) < sizeof(dir_buf))
+		{
+			size_t len = (size_t)(sep - path);
+			memcpy(dir_buf, path, len);
+			dir_buf[len] = '\0';
+#ifdef _WIN32
+			_mkdir(dir_buf);
+#else
+			mkdir(dir_buf, 0755);
+#endif
+		}
+	}
+#endif
 #ifdef HALO_ARM64_GUEST
 	FILE *file = fopen(path, "wb");
 	int written;
@@ -2418,8 +2459,8 @@ static void config_load(void)
 #endif
 	text = config_read_file(path, &size);
 #if defined(OPENFORGE_BUILD) && !defined(HALO_ANDROID) && !defined(HALO_WEB)
-	/* Seed openforge.toml read-only from sibling vanilla config.toml on first launch
-	so display/audio/input preferences carry over without touching OpenCE's file. */
+	/* Seed OpenForge/openforge.toml from legacy root openforge.toml or sibling vanilla config.toml
+	on first launch so display/audio/input preferences carry over without touching OpenCE's file. */
 	if (!text)
 	{
 		const char *base = SDL_GetBasePath();
@@ -2427,13 +2468,17 @@ static void config_load(void)
 
 		if (base && *base)
 		{
-			snprintf(seed_path, sizeof(seed_path), "%sconfig.toml", base);
+			snprintf(seed_path, sizeof(seed_path), "%sopenforge.toml", base);
 			if (strcmp(seed_path, path) != 0)
-			{
 				text = config_read_file(seed_path, &size);
-				if (text && !config_answer_only && config_write_file(path, text))
-					platform_log("settings: seeded %s from sibling %s", path, seed_path);
+			if (!text)
+			{
+				snprintf(seed_path, sizeof(seed_path), "%sconfig.toml", base);
+				if (strcmp(seed_path, path) != 0)
+					text = config_read_file(seed_path, &size);
 			}
+			if (text && !config_answer_only && config_write_file(path, text))
+				platform_log("settings: seeded %s from sibling %s", path, seed_path);
 		}
 	}
 #endif
@@ -2789,7 +2834,23 @@ void config_folder(char *path, size_t size)
 		separator = strrchr(file, '\\');
 #endif
 	if (separator)
+	{
 		separator[1] = 0;
+#ifdef OPENFORGE_BUILD
+		/* OpenForge stores openforge.toml in <base>/OpenForge/ while shared vanilla
+		   runtime files (brokers.txt, masters.txt) reside in <base>/. */
+		if (!getenv("HALO_CONFIG_FILE") && !config_argument("--config", NULL, 0))
+		{
+			size_t len = strlen(file);
+			if (len >= 10 &&
+				(_stricmp(file + len - 10, "OpenForge\\") == 0 ||
+				 _stricmp(file + len - 10, "OpenForge/") == 0))
+			{
+				file[len - 10] = 0;
+			}
+		}
+#endif
+	}
 	else
 		file[0] = 0;
 	snprintf(path, size, "%s", file);

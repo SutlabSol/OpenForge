@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Packages a complete Windows OpenForge release archive with strict manifest verification."""
+"""Packages a clean side-by-side Windows OpenForge add-on archive with strict manifest verification."""
 
 import argparse
 import zipfile
@@ -9,69 +9,96 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD_WIN = ROOT / "build/windows"
 VERSION_H = ROOT / "port/openforge/include/openforge_version.h"
 
-MANDATORY_ROOT_FILES = [
-    (BUILD_WIN / "OpenForge.exe", "OpenForge.exe"),
-    (BUILD_WIN / "SDL3.dll", "SDL3.dll"),
-    (BUILD_WIN / "brokers.txt", "brokers.txt"),
-    (BUILD_WIN / "masters.txt", "masters.txt"),
-    (ROOT / "README.md", "README.md"),
-    (ROOT / "LICENSE", "LICENSE"),
-    (ROOT / "AUTHORS.md", "AUTHORS.md"),
-]
+FORBIDDEN_VANILLA_ROOT_FILES = {
+    "halo.exe",
+    "SDL3.dll",
+    "brokers.txt",
+    "masters.txt",
+    "config.toml",
+    "README.md",
+    "LICENSE",
+    "AUTHORS.md",
+    "credits.md",
+    "openforge_markers.bin",
+    "openforge.toml",
+}
 
 
 def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.0.0"
+    return "1.0.1"
 
 
 def build_release_zip(out_zip: Path) -> None:
-    for src, _ in MANDATORY_ROOT_FILES:
-        if not src.is_file():
-            raise FileNotFoundError(f"Missing required release file: {src}")
+    exe_path = BUILD_WIN / "OpenForge.exe"
+    if not exe_path.is_file():
+        raise FileNotFoundError(f"Missing required release binary: {exe_path}")
 
-    markers = BUILD_WIN / "openforge_markers.bin"
+    markers = BUILD_WIN / "OpenForge/openforge_markers.bin"
+    if not markers.is_file():
+        markers = ROOT / "port/openforge/assets/openforge_markers.bin"
     if not markers.is_file():
         raise FileNotFoundError(f"Missing required markers binary: {markers}")
 
+    ver = read_version()
     out_zip.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for src, arc in MANDATORY_ROOT_FILES:
-            zf.write(src, arc)
-        zf.write(markers, "openforge_markers.bin")
+        zf.write(exe_path, "OpenForge.exe")
+        zf.write(markers, "OpenForge/openforge_markers.bin")
 
-        # Include OpenForge_data UI/assets/markers cleanly (excluding personal caches/saves/packs)
+        # Package ONLY OpenForge's own UI/markers/runtime assets under OpenForge/
         of_assets = ROOT / "port/openforge/assets"
         for f in sorted(of_assets.rglob("*")):
             if not f.is_file():
                 continue
             rel = f.relative_to(of_assets).as_posix()
+            if rel == "openforge_markers.bin":
+                continue
             if rel.startswith(("projects/", "cache/", "backups/", "exports/")):
                 continue
-            zf.write(f, f"OpenForge_data/{rel}")
+            zf.write(f, f"OpenForge/{rel}")
 
-        credits_text = "# OpenForge Credits\nBuilt atop OpenCE (GPL-3.0). See LICENSE and AUTHORS.md.\n"
-        zf.writestr("credits.md", credits_text)
-        zf.writestr("OpenForge_data/credits.md", credits_text)
+        credits_text = (
+            f"# OpenForge v{ver} Credits\n"
+            "Built atop OpenCE (GPL-3.0). See your OpenCE folder's LICENSE and AUTHORS.md.\n"
+        )
+        zf.writestr("OpenForge/credits.md", credits_text)
+
+        readme_text = (
+            f"# OpenForge v{ver} — Side-by-Side Drop-In Add-On\n\n"
+            "Extract the contents of this archive directly into your existing OpenCE folder\n"
+            "(alongside halo.exe, SDL3.dll, brokers.txt, masters.txt, and config.toml).\n\n"
+            "Zero existing OpenCE files are overwritten.\n"
+            "All OpenForge configs, asset packs, tag caches, and UI assets live inside OpenForge/.\n\n"
+            "Quick Keys:\n"
+            "- [F9] Cross-Map Tag Browser (Stock Xbox / Custom CE / MCC v13)\n"
+            "- [F8] Mission Studio  |  [Ctrl+F8] Debug HUD  |  [Alt+B] Cutscene Timeline\n"
+            "- [F6] Vanilla Test Mode Toggle  |  [Ctrl+F6] Start from Selected Channel\n"
+        )
+        zf.writestr("OpenForge/README_OpenForge.md", readme_text)
 
     with zipfile.ZipFile(out_zip, "r") as zf:
         names = set(zf.namelist())
-        for _, arc in MANDATORY_ROOT_FILES:
-            assert arc in names, f"Archive missing {arc}"
-        assert "openforge_markers.bin" in names
-        assert "credits.md" in names
-        assert "OpenForge_data/credits.md" in names
-        assert any(n.startswith("OpenForge_data/ui/") for n in names), "Missing OpenForge_data/ui/"
+        assert "OpenForge.exe" in names, "Archive missing OpenForge.exe"
+        assert "OpenForge/openforge_markers.bin" in names, "Archive missing OpenForge/openforge_markers.bin"
+        assert "OpenForge/credits.md" in names, "Archive missing OpenForge/credits.md"
+        assert "OpenForge/README_OpenForge.md" in names, "Archive missing OpenForge/README_OpenForge.md"
+        assert "OpenForge/ui/openforge_ui.xml" in names, "Archive missing OpenForge/ui/openforge_ui.xml"
+        assert any(n.startswith("OpenForge/cached_tags/markers/") for n in names), "Missing marker .ftag files"
+        forbidden_present = sorted(names & FORBIDDEN_VANILLA_ROOT_FILES)
+        assert not forbidden_present, f"Archive must NOT bundle vanilla root files: {forbidden_present}"
+        non_scoped = sorted(n for n in names if n != "OpenForge.exe" and not n.startswith("OpenForge/"))
+        assert not non_scoped, f"Archive contains files outside OpenForge/: {non_scoped}"
         bad = zf.testzip()
         if bad is not None:
             raise RuntimeError(f"ZIP CRC error on {bad}")
-        print(f"Verified OpenForge release archive ({len(names)} files): {out_zip}")
+        print(f"Verified side-by-side OpenForge add-on archive ({len(names)} files): {out_zip}")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Package complete OpenForge Windows release ZIP")
+    ap = argparse.ArgumentParser(description="Package side-by-side OpenForge Windows add-on ZIP")
     ap.add_argument("--out", type=Path, default=None)
     args = ap.parse_args()
     ver = read_version()

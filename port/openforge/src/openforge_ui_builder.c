@@ -15,6 +15,7 @@
 #include "sound/sound_definitions.h"
 #include "interface/ui_widget.h"
 #include "openforge_engine.h"
+#include "openforge_ui_panels.h"
 #include "openforge_ui_builder.h"
 #include "zlib.h"
 
@@ -69,10 +70,11 @@ static int s_ui_init = 0;
 static int s_ui_menu_session = 0;
 static int s_ui_tab = OF_UI_TAB_SCENE_SKY;
 static int s_ui_row[OF_UI_TAB_COUNT];
+static int s_ui_scroll[OF_UI_TAB_COUNT];
 static int s_ui_synced_from_live = 0;
 
 static char const *const s_ui_tab_names[OF_UI_TAB_COUNT] = {
-	"SCENE/SKY", "CAMERA", "SCENERY", "AUDIO", "EXPORT"
+	"Scene/Sky", "Camera", "Scenery", "Audio", "Export"
 };
 
 static char const *const s_preset_names[OF_UI_PRESET_COUNT] = {
@@ -363,6 +365,11 @@ int openforge_ui_builder_active(void)
 	return s_ui_menu_session || (g_forge_session_enabled && g_forge.active_modal == _forge_modal_ui_builder);
 }
 
+int openforge_ui_builder_wants_clear_backdrop(void)
+{
+	return s_ui.safe_zones_visible || s_ui.cam_preview_active;
+}
+
 void openforge_ui_builder_toggle_safe_zones(void)
 {
 	ui_ensure_init();
@@ -582,7 +589,7 @@ void openforge_ui_builder_input(int up, int down, int left, int right, int tab_p
 		{
 			char err[256] = "";
 			if (openforge_ui_builder_export_mod("OpenForge_CustomUI", err, sizeof(err)))
-				snprintf(s_ui.status, sizeof(s_ui.status), "Exported mods/OpenForge_CustomUI & OpenForge_data/exports/ui!");
+				snprintf(s_ui.status, sizeof(s_ui.status), "Exported mods/OpenForge_CustomUI & OpenForge/exports/ui!");
 			else
 				snprintf(s_ui.status, sizeof(s_ui.status), "Mod Export Failed: %s", err[0] ? err : "error");
 		}
@@ -714,124 +721,119 @@ static void draw_safe_zone_overlay(short wx0, short wy0, short wx1, short wy1, l
 
 void openforge_ui_builder_draw(short win_x0, short win_y0, short win_x1, short win_y1, long font_index)
 {
-	short box_w = 520;
-	short box_h = 372;
-	short px0, py0, px1, py1, tab_w;
-	int i, rows, extra_cnt = 0;
+	struct of_panel_layout lay;
+	enum of_panel_style style;
+	int i, vis, rows, extra_cnt = 0;
+	int *scroll;
 
 	ui_ensure_init();
 	if (s_ui.safe_zones_visible)
 		draw_safe_zone_overlay(win_x0, win_y0, win_x1, win_y1, font_index);
 
-	/* Dock slightly right if Safe-Zone overlay is visible, else centered */
-	px0 = s_ui.safe_zones_visible ? (short)(win_x1 - box_w - 22) : (short)((win_x0 + win_x1 - box_w) / 2);
-	py0 = (short)((win_y0 + win_y1 - box_h) / 2);
-	if (px0 < win_x0 + 12) px0 = (short)(win_x0 + 12);
-	px1 = (short)(px0 + box_w);
-	py1 = (short)(py0 + box_h);
-
-	openforge_ui_draw_panel_box(px0, py0, box_w, box_h);
-	openforge_ui_draw_str(1, font_index, (short)(px0 + 16), (short)(py0 + 5),
-		"UI.MAP SCENE BUILDER (XBOX V5)", 0xFFFFFFFFu);
-
-	tab_w = (short)((box_w - 28) / OF_UI_TAB_COUNT);
-	for (i = 0; i < OF_UI_TAB_COUNT; i++)
-	{
-		short tx = (short)(px0 + 14 + i * tab_w);
-		openforge_ui_draw_button(font_index, tx, (short)(py0 + 30), (short)(tab_w - 3), 22,
-			i == s_ui_tab, s_ui_tab_names[i]);
-	}
-	openforge_ui_draw_line((short)(px0 + 14), (short)(py0 + 56), (short)(px1 - 14), (short)(py0 + 56), 2);
+	style = s_ui.safe_zones_visible ? OF_PANEL_LEFT_INSPECTOR : OF_PANEL_CENTER_BROWSER;
+	of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1,
+		style, OF_UI_TAB_COUNT, 0, 0, &lay);
 
 	for (i = 0; i < OPENFORGE_UIMAP_MAX_SCENERY; i++)
 		if (s_ui.extra_scenery[i].active) extra_cnt++;
 
 	rows = ui_tab_row_count(s_ui_tab);
-	for (i = 0; i < rows; i++)
+	of_panel_draw_frame(&lay, font_index,
+		"UI.MAP SCENE BUILDER", "Xbox v5",
+		s_ui_tab_names, s_ui_tab, s_ui.status,
+		"[Q/E] Tab  [L/R] Edit  [F3] Safe Zones  [F4] Cam  [ESC] Back");
+
+	scroll = &s_ui_scroll[s_ui_tab];
+	if (*scroll > s_ui_row[s_ui_tab])
+		*scroll = s_ui_row[s_ui_tab];
+	if (s_ui_row[s_ui_tab] >= *scroll + lay.max_visible_rows)
+		*scroll = s_ui_row[s_ui_tab] - lay.max_visible_rows + 1;
+	if (*scroll < 0)
+		*scroll = 0;
+
+	for (vis = 0; vis < lay.max_visible_rows; vis++)
 	{
-		short ry = (short)(py0 + 64 + i * 26);
-		int sel = (i == s_ui_row[s_ui_tab]);
-		uint32_t col = sel ? 0xFFFFFFFFu : 0xFF6EC6FFu;
+		int row = *scroll + vis;
+		int sel;
+		uint32_t col;
 		char lbl[96] = "", val[96] = "";
 		struct openforge_ui_cam_edit const *cam = &s_ui.cams[s_ui.selected_cam];
 
+		if (row >= rows)
+			break;
+		sel = (row == s_ui_row[s_ui_tab]);
+		col = sel ? 0xFFFFFFFFu : 0xFF9CD4FFu;
+
 		if (s_ui_tab == OF_UI_TAB_SCENE_SKY)
 		{
-			switch (i)
+			switch (row)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "MOOD PRESET:"); snprintf(val, sizeof(val), "< %s >", s_preset_names[s_ui.preset]); break;
-			case 1: snprintf(lbl, sizeof(lbl), "OVERRIDE UI SKY/FOG:"); snprintf(val, sizeof(val), "%s", s_ui.sky_override ? "ON" : "OFF"); break;
-			case 2: snprintf(lbl, sizeof(lbl), "FOG RED:"); snprintf(val, sizeof(val), "%.2f", s_ui.fog_color[0]); break;
-			case 3: snprintf(lbl, sizeof(lbl), "FOG GREEN:"); snprintf(val, sizeof(val), "%.2f", s_ui.fog_color[1]); break;
-			case 4: snprintf(lbl, sizeof(lbl), "FOG BLUE:"); snprintf(val, sizeof(val), "%.2f", s_ui.fog_color[2]); break;
-			case 5: snprintf(lbl, sizeof(lbl), "FOG DENSITY:"); snprintf(val, sizeof(val), "%.2f", s_ui.fog_density); break;
-			case 6: snprintf(lbl, sizeof(lbl), "FOG OPAQUE DIST:"); snprintf(val, sizeof(val), "%.0f", s_ui.fog_opaque); break;
-			case 7: snprintf(lbl, sizeof(lbl), "TOGGLE [F3] SAFE-ZONE OVERLAY"); snprintf(val, sizeof(val), "%s", s_ui.safe_zones_visible ? "ON" : "OFF"); break;
+			case 0: snprintf(lbl, sizeof(lbl), "Mood Preset"); snprintf(val, sizeof(val), "< %s >", s_preset_names[s_ui.preset]); break;
+			case 1: snprintf(lbl, sizeof(lbl), "Override UI Sky / Fog"); snprintf(val, sizeof(val), "%s", s_ui.sky_override ? "ON" : "OFF"); break;
+			case 2: snprintf(lbl, sizeof(lbl), "Fog Red"); snprintf(val, sizeof(val), "%.2f", s_ui.fog_color[0]); break;
+			case 3: snprintf(lbl, sizeof(lbl), "Fog Green"); snprintf(val, sizeof(val), "%.2f", s_ui.fog_color[1]); break;
+			case 4: snprintf(lbl, sizeof(lbl), "Fog Blue"); snprintf(val, sizeof(val), "%.2f", s_ui.fog_color[2]); break;
+			case 5: snprintf(lbl, sizeof(lbl), "Fog Density"); snprintf(val, sizeof(val), "%.2f", s_ui.fog_density); break;
+			case 6: snprintf(lbl, sizeof(lbl), "Fog Opaque Dist"); snprintf(val, sizeof(val), "%.0f", s_ui.fog_opaque); break;
+			case 7: snprintf(lbl, sizeof(lbl), "[F3] Safe-Zone Overlay"); snprintf(val, sizeof(val), "%s", s_ui.safe_zones_visible ? "ON" : "OFF"); break;
 			}
 		}
 		else if (s_ui_tab == OF_UI_TAB_CAMERA)
 		{
-			switch (i)
+			switch (row)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "CAMERA POINT (%d/%d):", s_ui.selected_cam + 1, s_ui.cam_count); snprintf(val, sizeof(val), "< %s >", cam->name); break;
-			case 1: snprintf(lbl, sizeof(lbl), "POS X:"); snprintf(val, sizeof(val), "%.2f", cam->pos[0]); break;
-			case 2: snprintf(lbl, sizeof(lbl), "POS Y:"); snprintf(val, sizeof(val), "%.2f", cam->pos[1]); break;
-			case 3: snprintf(lbl, sizeof(lbl), "POS Z:"); snprintf(val, sizeof(val), "%.2f", cam->pos[2]); break;
-			case 4: snprintf(lbl, sizeof(lbl), "YAW (RAD):"); snprintf(val, sizeof(val), "%.2f", cam->rot[0]); break;
-			case 5: snprintf(lbl, sizeof(lbl), "PITCH (RAD):"); snprintf(val, sizeof(val), "%.2f", cam->rot[1]); break;
-			case 6: snprintf(lbl, sizeof(lbl), "ROLL (RAD):"); snprintf(val, sizeof(val), "%.2f", cam->rot[2]); break;
-			case 7: snprintf(lbl, sizeof(lbl), "FIELD OF VIEW:"); snprintf(val, sizeof(val), "%.1f DEG", cam->fov_deg); break;
-			case 8: snprintf(lbl, sizeof(lbl), "TOGGLE [F4] LIVE PREVIEW"); snprintf(val, sizeof(val), "%s", s_ui.cam_preview_active ? "ACTIVE" : "OFF"); break;
-			case 9: snprintf(lbl, sizeof(lbl), "PREVIEW SPLINE LOOP:"); snprintf(val, sizeof(val), "%s", s_ui.cam_preview_loop ? "RING LOOP" : "SELECTED PT"); break;
+			case 0: snprintf(lbl, sizeof(lbl), "Camera Point (%d/%d)", s_ui.selected_cam + 1, s_ui.cam_count); snprintf(val, sizeof(val), "< %s >", cam->name); break;
+			case 1: snprintf(lbl, sizeof(lbl), "Pos X"); snprintf(val, sizeof(val), "%.2f", cam->pos[0]); break;
+			case 2: snprintf(lbl, sizeof(lbl), "Pos Y"); snprintf(val, sizeof(val), "%.2f", cam->pos[1]); break;
+			case 3: snprintf(lbl, sizeof(lbl), "Pos Z"); snprintf(val, sizeof(val), "%.2f", cam->pos[2]); break;
+			case 4: snprintf(lbl, sizeof(lbl), "Yaw (rad)"); snprintf(val, sizeof(val), "%.2f", cam->rot[0]); break;
+			case 5: snprintf(lbl, sizeof(lbl), "Pitch (rad)"); snprintf(val, sizeof(val), "%.2f", cam->rot[1]); break;
+			case 6: snprintf(lbl, sizeof(lbl), "Roll (rad)"); snprintf(val, sizeof(val), "%.2f", cam->rot[2]); break;
+			case 7: snprintf(lbl, sizeof(lbl), "Field of View"); snprintf(val, sizeof(val), "%.1f deg", cam->fov_deg); break;
+			case 8: snprintf(lbl, sizeof(lbl), "[F4] Live Cam Preview"); snprintf(val, sizeof(val), "%s", s_ui.cam_preview_active ? "ACTIVE" : "OFF"); break;
+			case 9: snprintf(lbl, sizeof(lbl), "Preview Spline Mode"); snprintf(val, sizeof(val), "%s", s_ui.cam_preview_loop ? "RING LOOP" : "SELECTED PT"); break;
 			}
 		}
 		else if (s_ui_tab == OF_UI_TAB_SCENERY)
 		{
-			switch (i)
+			switch (row)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "HALO RING POS X:"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_pos[0]); break;
-			case 1: snprintf(lbl, sizeof(lbl), "HALO RING POS Y:"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_pos[1]); break;
-			case 2: snprintf(lbl, sizeof(lbl), "HALO RING POS Z:"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_pos[2]); break;
-			case 3: snprintf(lbl, sizeof(lbl), "HALO RING YAW:"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_rot[0]); break;
-			case 4: snprintf(lbl, sizeof(lbl), "HALO RING PITCH:"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_rot[1]); break;
-			case 5: snprintf(lbl, sizeof(lbl), "HALO RING ROLL:"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_rot[2]); break;
-			case 6: snprintf(lbl, sizeof(lbl), "ADD EXTRA SCENERY [ENTER]"); snprintf(val, sizeof(val), "%d EXTRA", extra_cnt); break;
-			case 7: snprintf(lbl, sizeof(lbl), "REMOVE LAST EXTRA SCENERY"); break;
+			case 0: snprintf(lbl, sizeof(lbl), "Halo Ring Pos X"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_pos[0]); break;
+			case 1: snprintf(lbl, sizeof(lbl), "Halo Ring Pos Y"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_pos[1]); break;
+			case 2: snprintf(lbl, sizeof(lbl), "Halo Ring Pos Z"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_pos[2]); break;
+			case 3: snprintf(lbl, sizeof(lbl), "Halo Ring Yaw"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_rot[0]); break;
+			case 4: snprintf(lbl, sizeof(lbl), "Halo Ring Pitch"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_rot[1]); break;
+			case 5: snprintf(lbl, sizeof(lbl), "Halo Ring Roll"); snprintf(val, sizeof(val), "%.2f", s_ui.ring_rot[2]); break;
+			case 6: snprintf(lbl, sizeof(lbl), "Add Extra Scenery [ENTER]"); snprintf(val, sizeof(val), "%d EXTRA", extra_cnt); break;
+			case 7: snprintf(lbl, sizeof(lbl), "Remove Last Scenery [ENTER]"); snprintf(val, sizeof(val), extra_cnt > 0 ? "READY" : "NONE"); break;
 			}
 		}
 		else if (s_ui_tab == OF_UI_TAB_AUDIO)
 		{
-			switch (i)
+			switch (row)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "MUTE TITLE MUSIC:"); snprintf(val, sizeof(val), "%s", s_ui.music_muted ? "MUTED" : "AUDIBLE"); break;
-			case 1: snprintf(lbl, sizeof(lbl), "TITLE MUSIC GAIN:"); snprintf(val, sizeof(val), "%.2fX", s_ui.music_gain); break;
-			case 2: snprintf(lbl, sizeof(lbl), "RESET TITLE AUDIO [ENTER]"); break;
+			case 0: snprintf(lbl, sizeof(lbl), "Mute Title Music"); snprintf(val, sizeof(val), "%s", s_ui.music_muted ? "MUTED" : "AUDIBLE"); break;
+			case 1: snprintf(lbl, sizeof(lbl), "Title Music Gain"); snprintf(val, sizeof(val), "%.2fx", s_ui.music_gain); break;
+			case 2: snprintf(lbl, sizeof(lbl), "Reset Title Audio [ENTER]"); snprintf(val, sizeof(val), "1.00x"); break;
 			}
 		}
 		else if (s_ui_tab == OF_UI_TAB_EXPORT)
 		{
 			int has_bak = openforge_ui_builder_has_stock_backup(NULL);
 			uint32_t est_bytes = s_ui.last_inflated_bytes + (uint32_t)extra_cnt * 72u + 512u;
-			switch (i)
+			switch (row)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "STOCK BACKUP:"); snprintf(val, sizeof(val), "%s", has_bak ? "ui.map.stock.bak PRESENT" : "WILL CREATE ON APPLY"); break;
-			case 1: snprintf(lbl, sizeof(lbl), "INFLATED BUDGET (35MB CAP):"); snprintf(val, sizeof(val), "%.2f / 35.00 MB", (double)est_bytes / (1024.0 * 1024.0)); break;
-			case 2: snprintf(lbl, sizeof(lbl), "EXPORT & APPLY TO maps/ui.map [ENTER]"); break;
-			case 3: snprintf(lbl, sizeof(lbl), "RESTORE STOCK ui.map [ENTER]"); break;
-			case 4: snprintf(lbl, sizeof(lbl), "EXPORT NON-DESTRUCTIVE MOD [ENTER]"); snprintf(val, sizeof(val), "mods/OpenForge_CustomUI"); break;
+			case 0: snprintf(lbl, sizeof(lbl), "Stock Backup"); snprintf(val, sizeof(val), "%s", has_bak ? "ui.map.stock.bak OK" : "Created on Apply"); break;
+			case 1: snprintf(lbl, sizeof(lbl), "Budget (35 MB Cap)"); snprintf(val, sizeof(val), "%.2f / 35.00 MB", (double)est_bytes / (1024.0 * 1024.0)); break;
+			case 2: snprintf(lbl, sizeof(lbl), "Apply to maps/ui.map [ENTER]"); snprintf(val, sizeof(val), "XBOX v5"); break;
+			case 3: snprintf(lbl, sizeof(lbl), "Restore Stock ui.map [ENTER]"); snprintf(val, sizeof(val), has_bak ? "READY" : "NO BAK"); break;
+			case 4: snprintf(lbl, sizeof(lbl), "Export Mod Folder [ENTER]"); snprintf(val, sizeof(val), "mods/OpenForge_CustomUI"); break;
 			}
 		}
 
-		openforge_ui_draw_row_bar(sel, (short)(px0 + 16), ry, (short)(px1 - 16), (short)(ry + 24));
-		openforge_ui_draw_str_box(1, font_index, (short)(px0 + 24), (short)(ry + 2), (short)(px0 + 310), (short)(ry + 24), 0, lbl, col);
-		if (val[0])
-			openforge_ui_draw_str_box(0, font_index, (short)(px0 + 300), (short)(ry + 3), (short)(px1 - 24), (short)(ry + 24), 1, val, col);
+		of_panel_draw_row(&lay, font_index, vis, sel, lbl, val, col);
 	}
-
-	if (s_ui.status[0])
-		openforge_ui_draw_str_box(0, font_index, (short)(px0 + 16), (short)(py1 - 52), (short)(px1 - 16), (short)(py1 - 32), 0, s_ui.status, 0xFFFFD060u);
-	openforge_ui_draw_str_box(0, font_index, (short)(px0 + 16), (short)(py1 - 28), (short)(px1 - 16), (short)(py1 - 8), 2,
-		"[Q/E] TABS  [<-/->] EDIT  [F3] SAFE ZONES  [F4] CAM  [ESC] BACK", 0xFFFFFFFFu);
+	of_panel_draw_scrollbar(&lay, rows, *scroll);
 }
 
 /* ---------- Xbox v5 IO, Validation, Rebuild, Backup & Restore */
@@ -1406,10 +1408,10 @@ int openforge_ui_builder_export_mod(char const *mod_name_opt, char *err_buf, siz
 	if (openforge_ui_builder_has_stock_backup(maps_dir))
 		snprintf(src_ui, sizeof(src_ui), "%s", bak_ui);
 
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data\\exports", NULL);
-	CreateDirectoryA("OpenForge_data\\exports\\ui", NULL);
-	snprintf(exp_dir, sizeof(exp_dir), "OpenForge_data\\exports\\ui\\%s", mod_name);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge\\exports", NULL);
+	CreateDirectoryA("OpenForge\\exports\\ui", NULL);
+	snprintf(exp_dir, sizeof(exp_dir), "OpenForge\\exports\\ui\\%s", mod_name);
 	CreateDirectoryA(exp_dir, NULL);
 	snprintf(exp_ui, sizeof(exp_ui), "%s\\ui.map", exp_dir);
 

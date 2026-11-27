@@ -165,7 +165,7 @@ void forge_controls_load(void)
 	forge_controls_init_defaults();
 	s_controls_loaded = 1;
 
-	fp = fopen("OpenForge_data/openforge_controls.ini", "r");
+	fp = fopen("OpenForge/openforge_controls.ini", "r");
 	if (!fp)
 		return;
 	while (fgets(line, sizeof(line), fp))
@@ -237,7 +237,7 @@ void forge_controls_load(void)
 
 void forge_controls_save(void)
 {
-	FILE *fp = fopen("OpenForge_data/openforge_controls.ini", "w");
+	FILE *fp = fopen("OpenForge/openforge_controls.ini", "w");
 	int i;
 	if (!fp)
 		return;
@@ -918,7 +918,7 @@ static long get_large_forge_font(long fallback_font)
 }
 
 /* ============================================================================
- * Editable Forge UI Theme & PNG Background System (OpenForge_data/ui/openforge_ui.xml)
+ * Editable Forge UI Theme & PNG Background System (OpenForge/ui/openforge_ui.xml)
  * ============================================================================ */
 
 enum forge_ui_area_id
@@ -1072,7 +1072,7 @@ static void sync_and_register_area_png(struct forge_ui_area_style *st, int area_
 	if (!st->use_image || !st->bg_image[0] || _stricmp(st->bg_image, "none") == 0)
 		return;
 
-	snprintf(src_path, sizeof(src_path), "OpenForge_data/ui/%s", st->bg_image);
+	snprintf(src_path, sizeof(src_path), "OpenForge/ui/%s", st->bg_image);
 	in_f = fopen(src_path, "rb");
 	if (!in_f)
 		return;
@@ -1193,7 +1193,7 @@ static void forge_ui_theme_load(int is_hot_reload)
 	s_ui_theme.areas[_forge_ui_area_markers].text_color = 0xFF2896FFu;
 	s_ui_theme.areas[_forge_ui_area_markers].selected_color = 0xFFFFFFFFu;
 
-	f = fopen("OpenForge_data/ui/openforge_ui.xml", "rb");
+	f = fopen("OpenForge/ui/openforge_ui.xml", "rb");
 	if (f)
 	{
 		long sz;
@@ -11945,7 +11945,7 @@ void forge_3d_draw_hud(
 	if (ui_widgets_active())
 		return;
 
-	/* Ensure customizable UI theme & PNG backgrounds from OpenForge_data/ui/ are loaded */
+	/* Ensure customizable UI theme & PNG backgrounds from OpenForge/ui/ are loaded */
 	forge_ui_theme_ensure_loaded();
 
 	s_hit_count = 0;

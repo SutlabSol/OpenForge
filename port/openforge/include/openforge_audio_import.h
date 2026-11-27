@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 #define OPENFORGE_MAX_AUDIO_CLIPS 64
-#define OPENFORGE_AUDIO_IMPORT_DIR "OpenForge_data/audio_imports"
+#define OPENFORGE_AUDIO_IMPORT_DIR "OpenForge/audio_imports"
 
 struct openforge_audio_clip
 {
@@ -65,7 +65,7 @@ int openforge_audio_import_file(
 /* Remove clip and stop any active preview */
 void openforge_audio_remove(int idx);
 
-/* Scan OpenForge_data/audio_imports for .wav / .ogg files */
+/* Scan OpenForge/audio_imports for .wav / .ogg files */
 int openforge_audio_scan_import_folder(char out_paths[][512], int max_paths);
 
 /* Audition via SDL3 audio stream (or stop playback) */

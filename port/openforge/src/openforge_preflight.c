@@ -325,9 +325,9 @@ int openforge_preflight_package_campaign_zip(
 	char readme_txt[1024];
 
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data\\exports", NULL);
-	snprintf(zip_path, sizeof(zip_path), "OpenForge_data\\exports\\%s.zip", bname);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge\\exports", NULL);
+	snprintf(zip_path, sizeof(zip_path), "OpenForge\\exports\\%s.zip", bname);
 	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", zip_path);
 
 	if (map_paths_opt && map_count_opt > 0)
@@ -696,7 +696,7 @@ void openforge_phase6_studio_draw(short win_x0, short win_y0, short win_x1, shor
 			switch (i)
 			{
 			case 0: snprintf(lbl, sizeof(lbl), "INSTALLED PACK (%d):", pstats.pack_count);
-					snprintf(val, sizeof(val), "< %s >", pk ? pk->name : "NONE IN OpenForge_data\\packs"); break;
+					snprintf(val, sizeof(val), "< %s >", pk ? pk->name : "NONE IN OpenForge\\packs"); break;
 			case 1: snprintf(lbl, sizeof(lbl), "PACK STATE & DEDUP:");
 					snprintf(val, sizeof(val), "%s (%lu HITS)", (pk && pk->enabled) ? "ENABLED" : "DISABLED",
 						(unsigned long)pstats.total_dedup_hits); break;

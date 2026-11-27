@@ -1,6 +1,6 @@
 /*
  * OpenForge Standalone Studio ("OpenForge.exe")
- * Runtime Tag Catalog, Cached Tag Folder System (OpenForge_data/cached_tags/),
+ * Runtime Tag Catalog, Cached Tag Folder System (OpenForge/cached_tags/),
  * Dynamic Runtime Tag Table Expansion, Multiplayer Asset Guard, Custom Tag Extraction,
  * Standalone Map Baking, Dynamic Network Version & 343 Guilty Spark Hardware Model Renderer.
  * Strictly modular inside FORGE CODE/ with zero modifications to source/ or port/.
@@ -130,7 +130,22 @@ void *forge_host_fopen(char const *path, char const *mode)
 	if (f)
 		return f;
 
-	return fopen(norm, mode);
+	f = fopen(norm, mode);
+	if (f)
+		return f;
+
+	/* Backwards-compatible fallback to legacy OpenForge_data/ folder when reading */
+	if (mode[0] == 'r' && strncmp(norm, "OpenForge/", 10) == 0)
+	{
+		snprintf(d_xbox, sizeof(d_xbox), "d:\\OpenForge_data\\%s", norm + 10);
+		platform_translate_path(d_xbox, host_path, sizeof(host_path));
+		f = fopen(host_path, mode);
+		if (f)
+			return f;
+		snprintf(d_xbox, sizeof(d_xbox), "OpenForge_data/%s", norm + 10);
+		return fopen(d_xbox, mode);
+	}
+	return NULL;
 }
 
 int forge_host_remove(char const *path)
@@ -1305,42 +1320,89 @@ static void scan_cached_tags_manifest(char const *manifest_path)
 }
 
 /* the palette of the pack: the tags of its maps a Forge map may place, each
-with the map it is first in. Reading every map's tags takes a while, so what
-is found is kept in PALETTE_FILE, whose first line is the pack's content */
-#define FORGE_PACK_PALETTE_FILE "OpenForge_data/cached_tags/pack_palette.txt"
+with the map it is first in. Built in milliseconds directly from the
+OpenForge stock index (zero second full-map decompression pass) and cached
+in PALETTE_FILE. */
+#define FORGE_PACK_PALETTE_FILE "OpenForge/cached_tags/pack_palette.txt"
 
 extern int forge_campaign_actor_wanted(char const *name);
 
-static void forge_pack_palette_add(struct tag_import_donor *donor, char const *map, FILE *out)
+/* PALETTE_FILE made, or kept when it is of this index snapshot */
+static int forge_pack_palette_ready(void)
 {
-	long count = tag_import_tag_count(donor);
-	long i;
+	unsigned long content;
+	char first[64];
+	char want[64];
+	FILE *f;
+	int i, total;
 
-	for (i = 0; i < count; i++)
+	if (!openforge_stock_index_ready())
+		openforge_stock_index_load_cached_only();
+	total = openforge_stock_index_count();
+	if (total <= 0)
 	{
-		uint32_t grp = (uint32_t)tag_import_tag_group(donor, i);
-		char const *tname = tag_import_tag_name(donor, i);
+		/* Fall back to any previously written palette file without stalling on disk scan */
+		f = fopen(FORGE_PACK_PALETTE_FILE, "r");
+		if (f)
+		{
+			fclose(f);
+			return 1;
+		}
+		return 0;
+	}
+	content = ((unsigned long)openforge_stock_index_map_count() << 16) ^ (unsigned long)total;
+	snprintf(want, sizeof(want), "# forge palette %08lx v6\n", content);
+	f = fopen(FORGE_PACK_PALETTE_FILE, "r");
+	if (f)
+	{
+		int same = fgets(first, sizeof(first), f) && !strcmp(first, want);
+
+		fclose(f);
+		if (same)
+			return 1;
+	}
+#if FORGE_HOST_FILES
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge/cached_tags", NULL);
+#endif
+	f = fopen(FORGE_PACK_PALETTE_FILE, "w");
+	if (!f)
+	{
+		platform_log("Forge: could not write %s", FORGE_PACK_PALETTE_FILE);
+		return 0;
+	}
+	fputs(want, f);
+	for (i = 0; i < total; i++)
+	{
+		struct openforge_stock_entry const *e = openforge_stock_index_get(i);
+		uint32_t grp;
+		char const *tname;
+		char const *map;
 		char grp_str[5];
 		int cat_id = -1;
 
-		if (!tname || !tname[0])
+		if (!e || !e->tag_path[0])
 			continue;
-		/* (an effect spot, a decal: no object nor model; before the scenery's
-		rules, which leave out every path with "effect" in it) */
+		/* Classic Forge palette populates Stock Xbox / Custom CE donor tags cleanly */
+		if (e->source_format == _openforge_fmt_mcc_v13)
+			continue;
+		grp = e->group_tag;
+		tname = e->tag_path;
+		map = e->source_map[0] ? e->source_map : "unknown";
+
 		if (grp == 'effe' || grp == 'deca')
 		{
 			if (grp == 'deca' || is_forge_effect_spot_tag(grp, tname))
-				fprintf(out, "%s|%d|0|%s|%s\n", grp == 'deca' ? "deca" : "effe",
+				fprintf(f, "%s|%d|0|%s|%s\n", grp == 'deca' ? "deca" : "effe",
 					grp == 'deca' ? (int)_forge_cat_decals : (int)_forge_cat_effects, tname, map);
 			continue;
 		}
 		if (is_excluded_scenery_or_effect_tag(tname) && !is_forge_particle_emitter_tag(grp, tname))
 			continue;
-		/* (an actor is no object, and places as a spawn: openforge_ai.c) */
 		if (grp == 'actv')
 		{
 			if (forge_campaign_actor_wanted(tname))
-				fprintf(out, "aisp|%d|0|%s|%s\n", (int)_forge_cat_ai_squads, tname, map);
+				fprintf(f, "aisp|%d|0|%s|%s\n", (int)_forge_cat_ai_squads, tname, map);
 			continue;
 		}
 		if (grp == 'weap')
@@ -1372,71 +1434,17 @@ static void forge_pack_palette_add(struct tag_import_donor *donor, char const *m
 		if (cat_id < 0)
 			continue;
 
-		/* (an object with a model, or a light of the list) */
-		if (!is_allowed_forge_light_or_device_tag(grp, tname))
-		{
-			uint8_t const *object = (uint8_t const *)tag_import_tag_data(donor, i, 0x38);
-			int32_t mod_idx = object ? *(int32_t const *)(object + 0x34) : -1;
+		if (!is_allowed_forge_light_or_device_tag(grp, tname) && !(e->flags & OFSI_ENTRY_FLAG_HAS_MODEL))
+			continue;
 
-			if (mod_idx == -1 || (mod_idx & 0xFFFF) >= count)
-				continue;
-		}
 		grp_str[0] = (char)((grp >> 24) & 0xFF);
 		grp_str[1] = (char)((grp >> 16) & 0xFF);
 		grp_str[2] = (char)((grp >> 8) & 0xFF);
 		grp_str[3] = (char)(grp & 0xFF);
 		grp_str[4] = '\0';
-		fprintf(out, "%s|%d|0|%s|%s\n", grp_str, cat_id, tname, map);
+		fprintf(f, "%s|%d|0|%s|%s\n", grp_str, cat_id, tname, map);
 		if (grp == 'mach' && _stricmp(tname, "levels\\a30\\devices\\beam emitter\\beam emitter") == 0)
-			fprintf(out, "mach|%d|0|%s red|%s\n", cat_id, tname, map);
-	}
-}
-
-/* PALETTE_FILE made, or kept when it is of this pack */
-static int forge_pack_palette_ready(void)
-{
-	long pack = port_tag_packs_find(FORGE_PACK);
-	unsigned long content = tag_pack_content(FORGE_PACK);
-	char first[64];
-	char want[64];
-	FILE *f;
-	long map;
-
-	if (pack < 0 || !tag_pack_ready(FORGE_PACK))
-		return 0;
-	/* (v2: with the particle emitters; v3 Keyes' Flood form and the blood and
-	Flood effects; v4 those effects again, which v3 left out, and the decals;
-	v5 the effects that show nothing left out) */
-	snprintf(want, sizeof(want), "# forge palette %08lx v5\n", content);
-	f = fopen(FORGE_PACK_PALETTE_FILE, "r");
-	if (f)
-	{
-		int same = fgets(first, sizeof(first), f) && !strcmp(first, want);
-
-		fclose(f);
-		if (same)
-			return 1;
-	}
-#if FORGE_HOST_FILES
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data/cached_tags", NULL);
-#endif
-	f = fopen(FORGE_PACK_PALETTE_FILE, "w");
-	if (!f)
-	{
-		platform_log("Forge: could not write %s", FORGE_PACK_PALETTE_FILE);
-		return 0;
-	}
-	fputs(want, f);
-	for (map = 0; map < port_tag_packs_map_count(pack); map++)
-	{
-		char const *name = port_tag_packs_map(pack, map);
-		struct tag_import_donor *donor = tag_import_pack_open(FORGE_PACK, name);
-
-		if (!donor)
-			continue;
-		forge_pack_palette_add(donor, name, f);
-		tag_import_pack_close(donor);
+			fprintf(f, "mach|%d|0|%s red|%s\n", cat_id, tname, map);
 	}
 	fclose(f);
 	return 1;
@@ -1723,7 +1731,7 @@ void forge_runtime_reload_catalogs(void)
 	/* Imported cross-map tags pinned via [F9] Tag Browser */
 	s_catalog_origin = _forge_origin_custom;
 	{
-		FILE *imp_f = fopen("OpenForge_data/cached_tags/imported_tags.txt", "r");
+		FILE *imp_f = fopen("OpenForge/cached_tags/imported_tags.txt", "r");
 		if (imp_f)
 		{
 			char line[768];
@@ -1813,11 +1821,11 @@ int forge_import_tag_to_palette(
 	else if (group_tag == 'deca') cat = _forge_cat_decals;
 
 #ifdef _WIN32
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data/cached_tags", NULL);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge/cached_tags", NULL);
 #endif
 
-	f = fopen("OpenForge_data/cached_tags/imported_tags.txt", "r");
+	f = fopen("OpenForge/cached_tags/imported_tags.txt", "r");
 	if (f)
 	{
 		while (ex_cnt < 64 && fgets(existing[ex_cnt], sizeof(existing[ex_cnt]), f))
@@ -1846,7 +1854,7 @@ int forge_import_tag_to_palette(
 			(source_map && source_map[0]) ? source_map : "stock",
 			(source_file && source_file[0]) ? source_file : "maps",
 			source_format);
-		f = fopen("OpenForge_data/cached_tags/imported_tags.txt", "w");
+		f = fopen("OpenForge/cached_tags/imported_tags.txt", "w");
 		if (f)
 		{
 			fprintf(f, "# OpenForge cross-map imported palette tags\n");
@@ -2104,8 +2112,8 @@ void forge_runtime_init(void)
 	g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 
 #if FORGE_HOST_FILES
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data/custom_tags", NULL);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge/custom_tags", NULL);
 #endif
 	tag_pack_request(FORGE_PACK);
 	forge_runtime_reload_catalogs();
@@ -6130,12 +6138,12 @@ static long load_native_ocetags_package_runtime(
 #if FORGE_HOST_FILES
 	static char const *const s_ocetags_dirs[] = {
 		"OpenForge/custom_tags",
-		"OpenForge_data/cached_tags",
-		"OpenForge_data/custom_tags",
+		"OpenForge/cached_tags",
+		"OpenForge/custom_tags",
 		"custom_tags",
-		"OpenForge_data/ocetags",
-		"OpenForge_data/cached_tags",
-		"OpenForge_data",
+		"OpenForge/ocetags",
+		"OpenForge/cached_tags",
+		"OpenForge",
 		"ocetags",
 		"custom_maps",
 		"maps",
@@ -8444,9 +8452,9 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 	if (!f && !mcc_level_name(map_name))
 	{
 		static char const *const state_map_cands[] = {
-			"OpenForge_data/maps/%s.map",
-			"OpenForge_data/maps/%s/%s.map",
-			"OpenForge_data/maps/%s/%s.map",
+			"OpenForge/maps/%s.map",
+			"OpenForge/maps/%s/%s.map",
+			"OpenForge/maps/%s/%s.map",
 			"forge_maps/%s.map",
 			"forge_maps/%s/%s.map"
 		};
@@ -8499,11 +8507,11 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 	/* 2. Legacy fallback for maps saved before embedded state (never an MCC map's: Forge saved none so) */
 	if (mcc_level_name(map_name))
 		return;
-	snprintf(txt_path, sizeof(txt_path), "OpenForge_data/maps/%s/%s.txt", leaf, leaf);
+	snprintf(txt_path, sizeof(txt_path), "OpenForge/maps/%s/%s.txt", leaf, leaf);
 	f = fopen(txt_path, "rb");
 	if (!f)
 	{
-		snprintf(txt_path, sizeof(txt_path), "OpenForge_data/maps/%s/%s.txt", leaf, leaf);
+		snprintf(txt_path, sizeof(txt_path), "OpenForge/maps/%s/%s.txt", leaf, leaf);
 		f = fopen(txt_path, "rb");
 	}
 	if (!f)
@@ -8885,7 +8893,7 @@ static long get_or_create_translucent_marker_shader(int color_preset, int is_hig
 /* the objective markers' meshes (.ftag), zlib-compressed: openforge_markers.bin
 (port/assets/forge/openforge_markers.bin, beside config.toml, where every build
 puts it: tools/linux_build.py's GAME_DATA_FILES), read when they are first
-wanted and written out to OpenForge_data/cached_tags/markers for the loader. Its
+wanted and written out to OpenForge/cached_tags/markers for the loader. Its
 layout, little-endian: "FGMK", 32-bit version (1) and count; each marker its
 name and its alias (a byte's length, then the name), its size, its packed
 size and its packed bytes */
@@ -8902,19 +8910,42 @@ static uint32_t forge_markers_u32(unsigned char const *bytes)
 /* writes out each marker of openforge_markers.bin that markers_dir has not */
 static void forge_markers_write_missing(char const *markers_dir)
 {
+	char cfg_dir[1024];
 	char path[1024];
+	char const *candidates[4];
+	char cand0[1024], cand1[1024], cand2[1024], cand3[1024];
 	size_t size = 0, offset;
-	unsigned char *file;
+	unsigned char *file = NULL;
 	uint32_t count, index;
+	int c;
 
-	config_folder(path, sizeof(path));
-	snprintf(path + strlen(path), sizeof(path) - strlen(path), "%s", FORGE_MARKERS_FILE);
-	file = (unsigned char *)config_file_read(path, &size);
-	if (!file || size < 12 || memcmp(file, "FGMK", 4) || forge_markers_u32(file + 4) != 1)
+	cfg_dir[0] = '\0';
+	config_folder(cfg_dir, sizeof(cfg_dir));
+	snprintf(cand0, sizeof(cand0), "%sOpenForge/%s", cfg_dir, FORGE_MARKERS_FILE);
+	snprintf(cand1, sizeof(cand1), "OpenForge/%s", FORGE_MARKERS_FILE);
+	snprintf(cand2, sizeof(cand2), "%sOpenForge_data/%s", cfg_dir, FORGE_MARKERS_FILE);
+	snprintf(cand3, sizeof(cand3), "%s%s", cfg_dir, FORGE_MARKERS_FILE);
+	candidates[0] = cand0;
+	candidates[1] = cand1;
+	candidates[2] = cand2;
+	candidates[3] = cand3;
+	snprintf(path, sizeof(path), "%s", cand0);
+	for (c = 0; c < 4; c++)
+	{
+		size = 0;
+		file = (unsigned char *)config_file_read(candidates[c], &size);
+		if (file && size >= 12 && !memcmp(file, "FGMK", 4) && forge_markers_u32(file + 4) == 1)
+		{
+			snprintf(path, sizeof(path), "%s", candidates[c]);
+			break;
+		}
+		free(file);
+		file = NULL;
+	}
+	if (!file)
 	{
 		platform_log("Forge: the markers' file %s %s, so objectives have no meshes", path,
-			!file ? "cannot be read" : "is not one this game reads");
-		free(file);
+			"cannot be read");
 		return;
 	}
 	count = forge_markers_u32(file + 8);
@@ -8972,15 +9003,15 @@ static void forge_markers_write_missing(char const *markers_dir)
 static void ensure_objective_marker_meshes_loaded(void)
 {
 	static char const *const s_files[NUMBER_OF_MARKER_MESH_KINDS] = {
-		"OpenForge_data/cached_tags/markers/player_spawn.ftag",
-		"OpenForge_data/cached_tags/markers/teleporter_origin.ftag",
-		"OpenForge_data/cached_tags/markers/teleporter_destination.ftag",
-		"OpenForge_data/cached_tags/markers/race_marker.ftag",
-		"OpenForge_data/cached_tags/markers/oddball_marker.ftag",
-		"OpenForge_data/cached_tags/markers/ctf_flag_marker.ftag",
-		"OpenForge_data/cached_tags/markers/koth_marker.ftag",
-		"OpenForge_data/cached_tags/markers/koth_beam.ftag",
-		"OpenForge_data/cached_tags/markers/firefight_spawn.ftag"
+		"OpenForge/cached_tags/markers/player_spawn.ftag",
+		"OpenForge/cached_tags/markers/teleporter_origin.ftag",
+		"OpenForge/cached_tags/markers/teleporter_destination.ftag",
+		"OpenForge/cached_tags/markers/race_marker.ftag",
+		"OpenForge/cached_tags/markers/oddball_marker.ftag",
+		"OpenForge/cached_tags/markers/ctf_flag_marker.ftag",
+		"OpenForge/cached_tags/markers/koth_marker.ftag",
+		"OpenForge/cached_tags/markers/koth_beam.ftag",
+		"OpenForge/cached_tags/markers/firefight_spawn.ftag"
 	};
 	int k;
 
@@ -8990,11 +9021,11 @@ static void ensure_objective_marker_meshes_loaded(void)
 	s_marker_meshes_loaded_flag = 1;
 
 #if FORGE_HOST_FILES
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data/cached_tags", NULL);
-	CreateDirectoryA("OpenForge_data/cached_tags/markers", NULL);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge/cached_tags", NULL);
+	CreateDirectoryA("OpenForge/cached_tags/markers", NULL);
 #endif
-	forge_markers_write_missing("OpenForge_data/cached_tags/markers");
+	forge_markers_write_missing("OpenForge/cached_tags/markers");
 
 	for (k = 0; k < NUMBER_OF_MARKER_MESH_KINDS; k++)
 	{
@@ -9014,7 +9045,7 @@ static void ensure_objective_marker_meshes_loaded(void)
 		}
 		else if (k == _marker_mesh_firefight_spawn &&
 			load_hw_parts_from_ftag_file(
-				"OpenForge_data/cached_tags/markers/player_spawn.ftag",
+				"OpenForge/cached_tags/markers/player_spawn.ftag",
 				s_marker_meshes.meshes[k].parts,
 				FORGE_MAX_HW_PARTS,
 				&s_marker_meshes.meshes[k].part_count,
@@ -11028,9 +11059,9 @@ void forge_snap_points_fill_normal_from_dir(struct forge_snap_point *pt, int nor
 void forge_snap_points_load_all(void)
 {
 	static char const *const s_paths[] = {
-		"OpenForge_data/cached_tags/snap_points.txt",
-		"OpenForge_data/cached_tags/snap_points.txt",
-		"OpenForge_data/custom_tags/snap_points.txt"
+		"OpenForge/cached_tags/snap_points.txt",
+		"OpenForge/cached_tags/snap_points.txt",
+		"OpenForge/custom_tags/snap_points.txt"
 	};
 	FILE *fp = NULL;
 	char line[512];
@@ -11097,10 +11128,10 @@ int forge_snap_points_save_all(void)
 	int i, p;
 
 #if FORGE_HOST_FILES
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data/cached_tags", NULL);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge/cached_tags", NULL);
 #endif
-	fp = fopen("OpenForge_data/cached_tags/snap_points.txt", "wb");
+	fp = fopen("OpenForge/cached_tags/snap_points.txt", "wb");
 	if (!fp)
 		return 0;
 

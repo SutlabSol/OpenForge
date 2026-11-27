@@ -727,12 +727,12 @@ int openforge_audio_scan_import_folder(char out_paths[][512], int max_paths)
 	int count = 0;
 #ifdef _WIN32
 	static char const *const patterns[2] = {
-		"OpenForge_data\\audio_imports\\*.wav",
-		"OpenForge_data\\audio_imports\\*.ogg"
+		"OpenForge\\audio_imports\\*.wav",
+		"OpenForge\\audio_imports\\*.ogg"
 	};
 	int p;
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data\\audio_imports", NULL);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge\\audio_imports", NULL);
 	for (p = 0; p < 2 && count < max_paths; p++)
 	{
 		WIN32_FIND_DATAA fd;

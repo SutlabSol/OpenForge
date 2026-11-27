@@ -17,8 +17,9 @@ Also provides lazy single-map donor loading (tag_import_pack_*) on demand.
 extern "C" {
 #endif
 
-#define OPENFORGE_STOCK_MAX_ENTRIES 8192
-#define OPENFORGE_STOCK_MAX_MAPS 128
+#define OPENFORGE_STOCK_MAX_ENTRIES 16384
+#define OPENFORGE_STOCK_MAX_MAPS 256
+#define OFSI_ENTRY_FLAG_HAS_MODEL 1u
 
 enum openforge_map_format
 {
@@ -50,10 +51,12 @@ struct openforge_stock_entry
 	uint32_t source_format;
 	uint32_t datum_index;
 	uint32_t tag_offset;
+	uint32_t flags;
 };
 
 struct tag_import_donor;
 
+int openforge_stock_index_load_cached_only(void);
 void openforge_stock_index_scan(int force_rescan);
 int openforge_stock_index_ready(void);
 int openforge_stock_index_map_count(void);

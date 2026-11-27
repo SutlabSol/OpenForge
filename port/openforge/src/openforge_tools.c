@@ -419,9 +419,9 @@ int openforge_tools_save_prefab_to_file(
 	}
 	else
 	{
-		CreateDirectoryA("OpenForge_data", NULL);
-		CreateDirectoryA("OpenForge_data\\templates", NULL);
-		snprintf(full_path, sizeof(full_path), "OpenForge_data\\templates\\%s.oftpl", slug);
+		CreateDirectoryA("OpenForge", NULL);
+		CreateDirectoryA("OpenForge\\templates", NULL);
+		snprintf(full_path, sizeof(full_path), "OpenForge\\templates\\%s.oftpl", slug);
 	}
 
 	f = fopen(full_path, "wb");
@@ -503,16 +503,16 @@ void openforge_tools_scan_prefabs(void)
 	WIN32_FIND_DATAA fd;
 	HANDLE h;
 	s_prefab_count = 0;
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data\\templates", NULL);
-	h = FindFirstFileA("OpenForge_data\\templates\\*.oftpl", &fd);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge\\templates", NULL);
+	h = FindFirstFileA("OpenForge\\templates\\*.oftpl", &fd);
 	if (h == INVALID_HANDLE_VALUE) return;
 	do
 	{
 		if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && s_prefab_count < OF_TOOLS_MAX_PREFABS)
 		{
 			char full[540], err[64];
-			snprintf(full, sizeof(full), "OpenForge_data\\templates\\%s", fd.cFileName);
+			snprintf(full, sizeof(full), "OpenForge\\templates\\%s", fd.cFileName);
 			if (openforge_tools_load_prefab_file(full, &s_prefabs[s_prefab_count], err, sizeof(err)))
 				s_prefab_count++;
 		}

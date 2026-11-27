@@ -50,7 +50,7 @@ char *main_get_map_name(void);
 char const *forge_get_active_map_name(void);
 void *forge_host_fopen(char const *path, char const *mode);
 int forge_host_remove(char const *path);
-/* Forge's own files and folders (OpenForge_data: beside the game on Windows,
+/* Forge's own files and folders (OpenForge: beside the game on Windows,
 under the data root on the other builds) through the Win32 calls the port's
 file layer has on every build (port/linux/src/xbox_files.c): its
 #if FORGE_HOST_FILES blocks, Windows' alone before OpenForge reached

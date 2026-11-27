@@ -51,6 +51,13 @@ int openforge_test_mode_from_editor_active(void)
 	return s_test_state.from_editor && openforge_test_mode_active();
 }
 
+void openforge_test_mode_reset_on_main_menu(void)
+{
+	s_test_state.from_editor = 0;
+	s_test_state.restore_pending = 0;
+	s_test_state.editor_map[0] = '\0';
+}
+
 int openforge_test_mode_enter_from_channel(int channel_id)
 {
 	char base_path[512];

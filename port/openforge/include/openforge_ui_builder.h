@@ -102,6 +102,7 @@ void openforge_ui_builder_apply_preset(int preset_id);
 void openforge_ui_builder_enter(void);
 void openforge_ui_builder_exit(void);
 int openforge_ui_builder_active(void);
+int openforge_ui_builder_wants_clear_backdrop(void);
 
 void openforge_ui_builder_toggle_safe_zones(void);
 void openforge_ui_builder_toggle_cam_preview(void);

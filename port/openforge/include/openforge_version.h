@@ -3,10 +3,12 @@
 
 #define OPENFORGE_VERSION_MAJOR 1
 #define OPENFORGE_VERSION_MINOR 0
-#define OPENFORGE_VERSION_PATCH 0
-#define OPENFORGE_VERSION_STRING "1.0.0"
+#define OPENFORGE_VERSION_PATCH 1
+#define OPENFORGE_VERSION_STRING "1.0.1"
 #define OPENFORGE_APP_NAME "OpenForge"
 #define OPENFORGE_WINDOW_TITLE "OpenForge v" OPENFORGE_VERSION_STRING
+#define OPENFORGE_DATA_DIR "OpenForge"
+#define OPENFORGE_LEGACY_DATA_DIR "OpenForge_data"
 
 /* Co-Op Forge isolated protocol version (distinct from vanilla OpenCE).
    Test Map mode dynamically switches to vanilla HALO_PORT_NETWORK_VERSION. */

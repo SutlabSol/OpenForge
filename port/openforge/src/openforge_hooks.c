@@ -308,11 +308,11 @@ static int is_forge_created_map_file(char const *map_path, char const *leaf_no_e
 		user_created = 1;
 	}
 
-	snprintf(txt_path, sizeof(txt_path), "OpenForge_data/maps/%s/%s.txt", leaf_no_ext, leaf_no_ext);
+	snprintf(txt_path, sizeof(txt_path), "OpenForge/maps/%s/%s.txt", leaf_no_ext, leaf_no_ext);
 	f = fopen(txt_path, "rb");
 	if (!f)
 	{
-		snprintf(txt_path, sizeof(txt_path), "OpenForge_data/maps/%s/%s.txt", leaf_no_ext, leaf_no_ext);
+		snprintf(txt_path, sizeof(txt_path), "OpenForge/maps/%s/%s.txt", leaf_no_ext, leaf_no_ext);
 		f = fopen(txt_path, "rb");
 	}
 	if (!f)
@@ -347,11 +347,11 @@ static int is_custom_map_leaf_forge_made(char const *leaf_no_ext)
 	char check_path[512];
 	FILE *f;
 	static char const *const s_forge_check_fmts[] = {
-		"OpenForge_data/maps/%s.map",
-		"OpenForge_data/maps/%s/%s.map",
-		"OpenForge_data/maps/%s/%s.txt",
-		"OpenForge_data/maps/%s/%s.txt",
-		"OpenForge_data/maps/%s/%s.map",
+		"OpenForge/maps/%s.map",
+		"OpenForge/maps/%s/%s.map",
+		"OpenForge/maps/%s/%s.txt",
+		"OpenForge/maps/%s/%s.txt",
+		"OpenForge/maps/%s/%s.map",
 		"forge_maps/%s.map",
 		"forge_maps/%s/%s.txt",
 		"forge_maps/%s/%s.map"
@@ -445,11 +445,11 @@ static void scan_forge_edit_maps(int wanted_tab)
 	s_forge_menu.first = 0;
 	s_forge_menu.chosen = 0;
 
-	/* Scan OpenForge_data/maps, OpenForge_data/maps, and forge_maps subfolders & .map files */
+	/* Scan OpenForge/maps, OpenForge/maps, and forge_maps subfolders & .map files */
 	{
 		static char const *const forge_scan_dirs[] = {
 			"OpenForge\\forge_maps\\*",
-			"OpenForge_data\\forge_maps\\*",
+			"OpenForge\\forge_maps\\*",
 			"forge_maps\\*"
 		};
 		int di;
@@ -504,9 +504,9 @@ static void scan_forge_edit_maps(int wanted_tab)
 				else
 				{
 					static char const *const map_cands[] = {
-						"OpenForge_data/maps/%s.map",
-						"OpenForge_data/maps/%s/%s.map",
-						"OpenForge_data/maps/%s/%s.map",
+						"OpenForge/maps/%s.map",
+						"OpenForge/maps/%s/%s.map",
+						"OpenForge/maps/%s/%s.map",
 						"forge_maps/%s.map",
 						"forge_maps/%s/%s.map"
 					};
@@ -1494,6 +1494,12 @@ int openforge_handle_menu_event(char const *name)
 		forge_runtime_init();
 		return 1;
 	}
+	if (!strcmp(name, "openforge test mode exit"))
+	{
+		openforge_set_test_mode(0);
+		g_forge_session_enabled = 0;
+		return 1;
+	}
 	if (!strcmp(name, "openforge test mode select") ||
 		!strcmp(name, "openforge test solo") ||
 		!strcmp(name, "openforge test coop") ||
@@ -1520,8 +1526,20 @@ int openforge_handle_menu_event(char const *name)
 	}
 	if (!strcmp(name, "openforge rebuild stock cache"))
 	{
+		char msg[256];
+		static wchar_t wmsg[256];
+		size_t c;
 		openforge_stock_index_scan(1);
+		forge_runtime_reload_catalogs();
 		ui_play_audio_feedback_sound(2);
+		snprintf(msg, sizeof(msg),
+			"\rCross-Map Tag Cache Rebuilt\rIndexed %d unique tags across %d maps\r(Stock Xbox / Custom CE / MCC v13).",
+			openforge_stock_index_count(),
+			openforge_stock_index_map_count());
+		for (c = 0; msg[c] && c + 1 < sizeof(wmsg) / sizeof(wmsg[0]); c++)
+			wmsg[c] = (wchar_t)(unsigned char)msg[c];
+		wmsg[c] = 0;
+		display_error_text_deferred(wmsg, 0);
 		return 1;
 	}
 	if (!strcmp(name, "openforge packs rescan"))
@@ -1551,10 +1569,19 @@ int openforge_handle_menu_event(char const *name)
 		}
 		else
 		{
+			char short_err[72] = "Operation failed";
+			if (err[0])
+			{
+				char const *tail = strrchr(err, '\\');
+				if (!tail || strlen(err) <= 64)
+					snprintf(short_err, sizeof(short_err), "%.64s", err);
+				else
+					snprintf(short_err, sizeof(short_err), "missing ...%s", tail);
+			}
 			ui_play_audio_feedback_sound(1);
 			snprintf(msg, sizeof(msg), "\rUI.map %s Failed\r%s",
 				is_restore ? "Restore" : "Apply",
-				err[0] ? err : "Operation failed");
+				short_err);
 		}
 		for (c = 0; msg[c] && c + 1 < sizeof(wmsg) / sizeof(wmsg[0]); c++)
 			wmsg[c] = (wchar_t)(unsigned char)msg[c];
@@ -2466,6 +2493,14 @@ void network_chat_update(void)
 					extern void openforge_tag_browser_enter(void);
 					openforge_tag_browser_enter();
 				}
+				else if (strcmp(vshot, "uimap_modal") == 0 && s_menu_shot_frames == 8)
+				{
+					openforge_ui_builder_enter();
+				}
+				else if (strcmp(vshot, "asset_packs_modal") == 0 && s_menu_shot_frames == 8)
+				{
+					openforge_packs_enter();
+				}
 				else if ((strcmp(vshot, "a30_inspector") == 0 || strcmp(vshot, "a30_timeline") == 0) && s_menu_shot_frames == 8)
 				{
 					extern void ui_widgets_close_all(void);
@@ -2487,12 +2522,18 @@ void network_chat_update(void)
 				return;
 			}
 		}
-		g_last_forge_map_name[0] = 0;
+		if (g_last_forge_map_name[0] != 0)
+		{
+			g_last_forge_map_name[0] = 0;
+			g_forge_session_enabled = 0;
+			openforge_set_test_mode(0);
+			openforge_test_mode_reset_on_main_menu();
+			forge_reset_transient_session_state(1);
+			if (global_scenario_try_and_get() != NULL)
+				openforge_mission_set_campaign_sandbox(0, 0, 0, 0, 0);
+		}
 		g_forge.active_modal = _forge_modal_none;
 		g_forge.mode = _forge_mode_play;
-		forge_reset_transient_session_state(0);
-		if (global_scenario_try_and_get() != NULL)
-			openforge_mission_set_campaign_sandbox(0, 0, 0, 0, 0);
 		return;
 	}
 
@@ -2723,17 +2764,22 @@ void interface_draw_screen(void)
 	orig_interface_draw_screen();
 	if (openforge_ui_builder_active() && forge_is_main_menu_active())
 	{
+		extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 		rectangle2d window = render.camera.window_bounds;
 		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
 		rasterizer_hud_begin();
+		if (!openforge_ui_builder_wants_clear_backdrop())
+			openforge_ui_draw_rect(window.x0, window.y0, window.x1, window.y1, 0x58030812u);
 		openforge_ui_builder_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
 		rasterizer_hud_end();
 	}
 	else if (openforge_packs_active() && forge_is_main_menu_active())
 	{
+		extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 		rectangle2d window = render.camera.window_bounds;
 		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
 		rasterizer_hud_begin();
+		openforge_ui_draw_rect(window.x0, window.y0, window.x1, window.y1, 0x58030812u);
 		openforge_packs_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
 		rasterizer_hud_end();
 	}
@@ -3409,12 +3455,12 @@ static char const *resolve_forge_maps_redirect_path(char const *path, char *out_
 			fclose(tf);
 			return path;
 		}
-		snprintf(disk_check, sizeof(disk_check), "OpenForge_data\\forge_maps\\%s", leaf);
+		snprintf(disk_check, sizeof(disk_check), "OpenForge\\forge_maps\\%s", leaf);
 		tf = fopen(disk_check, "rb");
 		if (tf)
 		{
 			fclose(tf);
-			snprintf(out_buf, out_sz, "%sOpenForge_data\\forge_maps\\%s", has_d ? "d:\\" : "", leaf);
+			snprintf(out_buf, out_sz, "%sOpenForge\\forge_maps\\%s", has_d ? "d:\\" : "", leaf);
 			return out_buf;
 		}
 		return path;
@@ -3428,12 +3474,12 @@ static char const *resolve_forge_maps_redirect_path(char const *path, char *out_
 	memcpy(sub_dir, leaf, base_len);
 	sub_dir[base_len] = '\0';
 
-	/* If custom.bmp exists inside OpenForge_data\maps\<name>\custom.bmp, OpenForge_data\maps\<name>\custom.bmp, or forge_maps\<name>\custom.bmp, prefer it as the custom map preview! */
+	/* If custom.bmp exists inside OpenForge\maps\<name>\custom.bmp, OpenForge\maps\<name>\custom.bmp, or forge_maps\<name>\custom.bmp, prefer it as the custom map preview! */
 	if (dot && _stricmp(dot, ".bmp") == 0)
 	{
 		static char const *const s_bmp_dirs[] = {
 			"OpenForge\\forge_maps",
-			"OpenForge_data\\forge_maps",
+			"OpenForge\\forge_maps",
 			"forge_maps"
 		};
 		int bd;
@@ -3470,7 +3516,7 @@ static char const *resolve_forge_maps_redirect_path(char const *path, char *out_
 	{
 		static char const *const s_map_dirs[] = {
 			"OpenForge\\forge_maps",
-			"OpenForge_data\\forge_maps",
+			"OpenForge\\forge_maps",
 			"forge_maps"
 		};
 		int md;
@@ -3553,9 +3599,9 @@ static FILE *try_open_embedded_map_sidecar(char const *filename)
 	if (!mf)
 	{
 		static char const *const sidecar_cands[] = {
-			"OpenForge_data/maps/%s.map",
-			"OpenForge_data/maps/%s/%s.map",
-			"OpenForge_data/maps/%s/%s.map",
+			"OpenForge/maps/%s.map",
+			"OpenForge/maps/%s/%s.map",
+			"OpenForge/maps/%s/%s.map",
 			"forge_maps/%s.map",
 			"forge_maps/%s/%s.map"
 		};
@@ -3709,12 +3755,12 @@ static BOOL forge_ce_advance_forge_dirs(LPWIN32_FIND_DATAA data)
 {
 	static char const *const find_patterns[3] = {
 		"OpenForge\\forge_maps\\*.*",
-		"OpenForge_data\\forge_maps\\*.*",
+		"OpenForge\\forge_maps\\*.*",
 		"d:\\forge_maps\\*.*"
 	};
 	static char const *const find_roots[3] = {
 		"OpenForge\\forge_maps",
-		"OpenForge_data\\forge_maps",
+		"OpenForge\\forge_maps",
 		"forge_maps"
 	};
 	WIN32_FIND_DATAA dir_data;

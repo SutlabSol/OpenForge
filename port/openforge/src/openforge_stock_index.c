@@ -3,7 +3,7 @@ OPENFORGE_STOCK_INDEX.C
 
 Lazy on-demand stock (Xbox v5), Custom Edition (v609 / PC v7), and MCC (v13)
 map tag catalog index plus single-map donor reader with persistent FNV1a-64
-binary cache in OpenForge_data/cached_tags/stock_index_v1.bin.
+binary cache in OpenForge/cached_tags/stock_index_v1.bin.
 */
 
 #include "cseries.h"
@@ -32,10 +32,12 @@ binary cache in OpenForge_data/cached_tags/stock_index_v1.bin.
 #include "zlib_prefixed.h"
 
 #define OFSI_CACHE_MAGIC   0x4953464Fu /* 'OFSI' */
-#define OFSI_CACHE_VERSION 2u
+#define OFSI_CACHE_VERSION 3u
 #define OFSI_MAX_TAG_BUF   (48u * 1024u * 1024u)
-#define OFSI_CACHE_FILE    "OpenForge_data/cached_tags/stock_index_v1.bin"
-#define OFSI_DROPSHIP_FILE "OpenForge_data/cached_tags/dropship_vehicles.txt"
+#define OFSI_HASH_BUCKETS  32768
+#define OFSI_CACHE_FILE    "OpenForge/cached_tags/stock_index_v1.bin"
+#define OFSI_LEGACY_CACHE_FILE "OpenForge_data/cached_tags/stock_index_v1.bin"
+#define OFSI_DROPSHIP_FILE "OpenForge/cached_tags/dropship_vehicles.txt"
 
 struct ofsi_cache_hdr
 {
@@ -48,11 +50,15 @@ struct ofsi_cache_hdr
 
 struct ofsi_scan_cand
 {
+	char xbox_path[512];
 	char full_path[512];
 	char leaf_name[128];
 	uint64_t size;
 	uint64_t mtime;
 };
+
+extern void platform_translate_path(char const *xbox_path, char *host_path, unsigned long host_path_size);
+extern void *forge_host_fopen(char const *path, char const *mode);
 
 static struct openforge_stock_map_info s_maps[OPENFORGE_STOCK_MAX_MAPS];
 static int s_map_count = 0;
@@ -60,6 +66,7 @@ static struct openforge_stock_entry *s_entries = NULL;
 static int s_entry_count = 0;
 static int s_scanned = 0;
 static uint64_t s_last_fingerprint = 0;
+static int s_hash_buckets[OFSI_HASH_BUCKETS];
 
 struct tag_import_donor
 {
@@ -133,6 +140,28 @@ static int is_indexable_group_tag(uint32_t grp)
 	}
 }
 
+static void reset_hash_table(void)
+{
+	int i;
+	for (i = 0; i < OFSI_HASH_BUCKETS; i++)
+		s_hash_buckets[i] = -1;
+}
+
+static uint64_t hash_entry_key(uint32_t group_tag, uint32_t source_format, char const *tag_path)
+{
+	uint64_t h = 14695981039346656037ULL;
+	char const *p;
+	h = fnv1a_update(h, &group_tag, sizeof(group_tag));
+	h = fnv1a_update(h, &source_format, sizeof(source_format));
+	for (p = tag_path; p && *p; p++)
+	{
+		unsigned char c = (unsigned char)tolower((unsigned char)*p);
+		h ^= (uint64_t)c;
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
 static void add_entry_unique(
 	uint32_t group_tag,
 	char const *tag_path,
@@ -140,22 +169,30 @@ static void add_entry_unique(
 	char const *source_file,
 	uint32_t source_format,
 	uint32_t datum_index,
-	uint32_t tag_offset)
+	uint32_t tag_offset,
+	uint32_t flags)
 {
-	int i;
+	uint32_t slot;
 	struct openforge_stock_entry *e;
 
 	if (!tag_path || !tag_path[0] || !s_entries || s_entry_count >= OPENFORGE_STOCK_MAX_ENTRIES)
 		return;
-	for (i = 0; i < s_entry_count; i++)
+	slot = (uint32_t)(hash_entry_key(group_tag, source_format, tag_path) & (OFSI_HASH_BUCKETS - 1));
+	while (s_hash_buckets[slot] >= 0)
 	{
-		if (s_entries[i].group_tag == group_tag &&
-			s_entries[i].source_format == source_format &&
-			_stricmp(s_entries[i].tag_path, tag_path) == 0)
+		int existing_idx = s_hash_buckets[slot];
+		struct openforge_stock_entry *ex = &s_entries[existing_idx];
+		if (ex->group_tag == group_tag &&
+			ex->source_format == source_format &&
+			_stricmp(ex->tag_path, tag_path) == 0)
 		{
+			if ((flags & OFSI_ENTRY_FLAG_HAS_MODEL) && !(ex->flags & OFSI_ENTRY_FLAG_HAS_MODEL))
+				ex->flags |= OFSI_ENTRY_FLAG_HAS_MODEL;
 			return;
 		}
+		slot = (slot + 1u) & (OFSI_HASH_BUCKETS - 1);
 	}
+	s_hash_buckets[slot] = s_entry_count;
 	e = &s_entries[s_entry_count++];
 	memset(e, 0, sizeof(*e));
 	e->group_tag = group_tag;
@@ -165,6 +202,13 @@ static void add_entry_unique(
 	e->source_format = source_format;
 	e->datum_index = datum_index;
 	e->tag_offset = tag_offset;
+	e->flags = flags;
+}
+
+static int group_is_object(uint32_t grp)
+{
+	return grp == 'scen' || grp == 'vehi' || grp == 'weap' || grp == 'eqip' ||
+		grp == 'bipd' || grp == 'mach' || grp == 'ctrl' || grp == 'lifi';
 }
 
 static void parse_tag_table_from_buffer(
@@ -199,6 +243,7 @@ static void parse_tag_table_from_buffer(
 		uint32_t datum = read_u32_le(entry + 0x0C);
 		uint32_t name_va = read_u32_le(entry + 0x10);
 		uint32_t data_va = read_u32_le(entry + 0x14);
+		uint32_t entry_flags = 0u;
 		size_t name_off;
 		char name_buf[256];
 		size_t k;
@@ -217,7 +262,17 @@ static void parse_tag_table_from_buffer(
 			k++;
 		}
 		name_buf[k] = 0;
-		add_entry_unique(grp, name_buf, map_name, file_path, format_ver, datum, data_va);
+		if (group_is_object(grp) && data_va >= magic_base)
+		{
+			size_t data_off = (size_t)(data_va - magic_base);
+			if (data_off + 0x38u <= tag_buf_len)
+			{
+				int32_t mod_idx = (int32_t)read_u32_le(tag_buf + data_off + 0x34);
+				if (mod_idx != -1 && (uint32_t)(mod_idx & 0xFFFFu) < tag_count)
+					entry_flags |= OFSI_ENTRY_FLAG_HAS_MODEL;
+			}
+		}
+		add_entry_unique(grp, name_buf, map_name, file_path, format_ver, datum, data_va, entry_flags);
 	}
 }
 
@@ -231,7 +286,7 @@ static void scan_mcc_map_file(FILE *fp, char const *full_path, char const *leaf_
 		return;
 
 	rewind(fp);
-	rt = mcc_forge_browser_open(fp, full_path);
+	rt = mcc_forge_browser_open_index_only(fp, full_path);
 	if (!rt)
 		return;
 
@@ -253,9 +308,24 @@ static void scan_mcc_map_file(FILE *fp, char const *full_path, char const *leaf_
 		uint32_t grp = (uint32_t)mcc_forge_browser_tag_group(rt, i);
 		char const *nm = mcc_forge_browser_tag_name(rt, i);
 		uint32_t hdl = (uint32_t)mcc_forge_browser_tag_handle(rt, i);
+		uint32_t flags = 0u;
 		if (!is_indexable_group_tag(grp) || !nm || !nm[0])
 			continue;
-		add_entry_unique(grp, nm, info->map_name, full_path, _openforge_fmt_mcc_v13, hdl, 0u);
+		if (group_is_object(grp))
+		{
+			unsigned char const *obj = (unsigned char const *)mcc_forge_browser_tag_data(rt, i, 0x38u);
+			if (obj)
+			{
+				int32_t mod_idx = (int32_t)read_u32_le(obj + 0x34);
+				if (mod_idx != -1 && (unsigned long)(mod_idx & 0xFFFFu) < cnt)
+					flags |= OFSI_ENTRY_FLAG_HAS_MODEL;
+			}
+			else
+			{
+				flags |= OFSI_ENTRY_FLAG_HAS_MODEL;
+			}
+		}
+		add_entry_unique(grp, nm, info->map_name, full_path, _openforge_fmt_mcc_v13, hdl, 0u, flags);
 	}
 
 	mcc_forge_browser_close(rt);
@@ -358,22 +428,21 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 		}
 		free(buf);
 	}
-	else
+	else if (tag_off >= 2048u)
 	{
 		z_stream zs;
 		unsigned char inbuf[32768];
+		unsigned char discard[65536];
+		unsigned char *tag_buf = (unsigned char *)malloc((size_t)tag_sz);
+		size_t stream_pos = 2048u;
 		size_t target_end = (size_t)tag_off + (size_t)tag_sz;
-		unsigned char *outbuf = (unsigned char *)malloc(target_end);
-		size_t total_out = 0;
 
-		if (outbuf && fseek(fp, 2048, SEEK_SET) == 0)
+		if (tag_buf && fseek(fp, 2048, SEEK_SET) == 0)
 		{
 			memset(&zs, 0, sizeof(zs));
 			if (inflateInit(&zs) == Z_OK)
 			{
-				memcpy(outbuf, hdr, 2048);
-				total_out = 2048;
-				while (total_out < target_end)
+				while (stream_pos < target_end)
 				{
 					size_t got = fread(inbuf, 1, sizeof(inbuf), fp);
 					int rc = Z_OK;
@@ -381,12 +450,25 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 						break;
 					zs.next_in = inbuf;
 					zs.avail_in = (uInt)got;
-					while (zs.avail_in > 0 && total_out < target_end)
+					while (zs.avail_in > 0 && stream_pos < target_end)
 					{
-						zs.next_out = outbuf + total_out;
-						zs.avail_out = (uInt)(target_end - total_out);
+						size_t step;
+						if (stream_pos < (size_t)tag_off)
+						{
+							step = (size_t)tag_off - stream_pos;
+							if (step > sizeof(discard))
+								step = sizeof(discard);
+							zs.next_out = discard;
+						}
+						else
+						{
+							size_t tag_written = stream_pos - (size_t)tag_off;
+							step = (size_t)tag_sz - tag_written;
+							zs.next_out = tag_buf + tag_written;
+						}
+						zs.avail_out = (uInt)step;
 						rc = inflate(&zs, Z_NO_FLUSH);
-						total_out = target_end - (size_t)zs.avail_out;
+						stream_pos += step - (size_t)zs.avail_out;
 						if (rc != Z_OK)
 							break;
 					}
@@ -395,24 +477,24 @@ static void scan_map_file(char const *full_path, char const *leaf_name)
 				}
 				inflateEnd(&zs);
 			}
-			if (total_out >= (size_t)tag_off + 64u)
+			if (stream_pos > (size_t)tag_off + 64u)
 			{
+				size_t tag_got = stream_pos - (size_t)tag_off;
 				uint32_t magic = (ver == _openforge_fmt_xbox_v5) ? 0x803A6000u : 0x40440000u;
-				uint32_t tags_va = read_u32_le(outbuf + tag_off + 0x00);
+				uint32_t tags_va = read_u32_le(tag_buf + 0x00);
 				if (ver == _openforge_fmt_xbox_v5 && tags_va >= 0x24u && (tags_va - 0x24u) != magic)
 					magic = tags_va - 0x24u;
-				info->tag_count = read_u32_le(outbuf + tag_off + 0x0C);
-				parse_tag_table_from_buffer(outbuf + tag_off, total_out - (size_t)tag_off,
-					magic, ver, info->map_name, full_path);
+				info->tag_count = read_u32_le(tag_buf + 0x0C);
+				parse_tag_table_from_buffer(tag_buf, tag_got, magic, ver, info->map_name, full_path);
 			}
 		}
-		free(outbuf);
+		free(tag_buf);
 	}
 	fclose(fp);
 }
 
 static void collect_dir_recursive(
-	char const *dir_path,
+	char const *xbox_dir,
 	int depth,
 	struct ofsi_scan_cand *cands,
 	int *cand_count,
@@ -423,22 +505,23 @@ static void collect_dir_recursive(
 	WIN32_FIND_DATAA fd;
 	HANDLE h;
 
-	if (!dir_path || !dir_path[0] || depth > 3 || *cand_count >= max_cands)
+	if (!xbox_dir || !xbox_dir[0] || depth > 3 || *cand_count >= max_cands)
 		return;
 
-	snprintf(pattern, sizeof(pattern), "%s\\*", dir_path);
+	snprintf(pattern, sizeof(pattern), "%s\\*", xbox_dir);
 	h = FindFirstFileA(pattern, &fd);
 	if (h == INVALID_HANDLE_VALUE)
 		return;
 	do
 	{
-		char full[512];
+		char xbox_full[512];
+		char host_full[512];
 		if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
 			continue;
-		snprintf(full, sizeof(full), "%s\\%s", dir_path, fd.cFileName);
+		snprintf(xbox_full, sizeof(xbox_full), "%s\\%s", xbox_dir, fd.cFileName);
 		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 		{
-			collect_dir_recursive(full, depth + 1, cands, cand_count, max_cands);
+			collect_dir_recursive(xbox_full, depth + 1, cands, cand_count, max_cands);
 		}
 		else
 		{
@@ -448,9 +531,10 @@ static void collect_dir_recursive(
 				*cand_count < max_cands)
 			{
 				int dup = 0, k;
+				platform_translate_path(xbox_full, host_full, sizeof(host_full));
 				for (k = 0; k < *cand_count; k++)
 				{
-					if (_stricmp(cands[k].full_path, full) == 0)
+					if (_stricmp(cands[k].full_path, host_full) == 0)
 					{
 						dup = 1;
 						break;
@@ -459,7 +543,8 @@ static void collect_dir_recursive(
 				if (!dup)
 				{
 					struct ofsi_scan_cand *c = &cands[(*cand_count)++];
-					snprintf(c->full_path, sizeof(c->full_path), "%s", full);
+					snprintf(c->xbox_path, sizeof(c->xbox_path), "%s", xbox_full);
+					snprintf(c->full_path, sizeof(c->full_path), "%s", host_full);
 					snprintf(c->leaf_name, sizeof(c->leaf_name), "%s", fd.cFileName);
 					c->size = ((uint64_t)fd.nFileSizeHigh << 32) | (uint64_t)fd.nFileSizeLow;
 					c->mtime = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | (uint64_t)fd.ftLastWriteTime.dwLowDateTime;
@@ -470,7 +555,7 @@ static void collect_dir_recursive(
 	while (FindNextFileA(h, &fd));
 	CloseHandle(h);
 #else
-	(void)dir_path; (void)depth; (void)cands; (void)cand_count; (void)max_cands;
+	(void)xbox_dir; (void)depth; (void)cands; (void)cand_count; (void)max_cands;
 #endif
 }
 
@@ -481,18 +566,22 @@ static int cmp_scan_cand(void const *a, void const *b)
 	return _stricmp(ca->full_path, cb->full_path);
 }
 
-static int load_binary_cache(uint64_t fingerprint)
+static int load_binary_cache_unchecked(char const *path)
 {
 	FILE *f;
 	struct ofsi_cache_hdr hdr;
 
-	f = fopen(OFSI_CACHE_FILE, "rb");
+	if (!s_entries)
+		s_entries = (struct openforge_stock_entry *)calloc(OPENFORGE_STOCK_MAX_ENTRIES, sizeof(*s_entries));
+	if (!s_entries)
+		return 0;
+
+	f = (FILE *)forge_host_fopen(path, "rb");
 	if (!f)
 		return 0;
 	if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
 		hdr.magic != OFSI_CACHE_MAGIC ||
 		hdr.version != OFSI_CACHE_VERSION ||
-		hdr.dir_fingerprint != fingerprint ||
 		hdr.map_count > OPENFORGE_STOCK_MAX_MAPS ||
 		hdr.entry_count > OPENFORGE_STOCK_MAX_ENTRIES)
 	{
@@ -512,8 +601,34 @@ static int load_binary_cache(uint64_t fingerprint)
 	fclose(f);
 	s_map_count = (int)hdr.map_count;
 	s_entry_count = (int)hdr.entry_count;
-	s_last_fingerprint = fingerprint;
+	s_last_fingerprint = hdr.dir_fingerprint;
 	return 1;
+}
+
+static int load_binary_cache(uint64_t fingerprint)
+{
+	if (!load_binary_cache_unchecked(OFSI_CACHE_FILE))
+		return 0;
+	if (s_last_fingerprint != fingerprint)
+	{
+		s_map_count = 0;
+		s_entry_count = 0;
+		return 0;
+	}
+	return 1;
+}
+
+int openforge_stock_index_load_cached_only(void)
+{
+	if (s_scanned)
+		return 1;
+	if (load_binary_cache_unchecked(OFSI_CACHE_FILE) ||
+		load_binary_cache_unchecked(OFSI_LEGACY_CACHE_FILE))
+	{
+		s_scanned = 1;
+		return 1;
+	}
+	return 0;
 }
 
 static void write_binary_cache_and_dropships(uint64_t fingerprint)
@@ -523,8 +638,8 @@ static void write_binary_cache_and_dropships(uint64_t fingerprint)
 	int i;
 
 #ifdef _WIN32
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data/cached_tags", NULL);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge/cached_tags", NULL);
 #endif
 
 	memset(&hdr, 0, sizeof(hdr));
@@ -533,7 +648,7 @@ static void write_binary_cache_and_dropships(uint64_t fingerprint)
 	hdr.dir_fingerprint = fingerprint;
 	hdr.map_count = (uint32_t)s_map_count;
 	hdr.entry_count = (uint32_t)s_entry_count;
-	f = fopen(OFSI_CACHE_FILE, "wb");
+	f = (FILE *)forge_host_fopen(OFSI_CACHE_FILE, "wb");
 	if (f)
 	{
 		fwrite(&hdr, 1, sizeof(hdr), f);
@@ -544,7 +659,7 @@ static void write_binary_cache_and_dropships(uint64_t fingerprint)
 		fclose(f);
 	}
 
-	f = fopen(OFSI_DROPSHIP_FILE, "w");
+	f = (FILE *)forge_host_fopen(OFSI_DROPSHIP_FILE, "w");
 	if (f)
 	{
 		fprintf(f, "# OpenForge Indexed Vehicles & Dropships (%d tags across %d maps)\n", s_entry_count, s_map_count);
@@ -565,8 +680,6 @@ static void write_binary_cache_and_dropships(uint64_t fingerprint)
 
 void openforge_stock_index_scan(int force_rescan)
 {
-	char const *data_root;
-	char buf[512];
 	struct ofsi_scan_cand *cands;
 	int cand_count = 0, i;
 	uint64_t fp_hash = 14695981039346656037ULL;
@@ -582,19 +695,12 @@ void openforge_stock_index_scan(int force_rescan)
 	if (!cands)
 		return;
 
-	data_root = getenv("HALO_DATA_ROOT");
-	if (data_root && data_root[0])
-	{
-		snprintf(buf, sizeof(buf), "%s\\maps", data_root);
-		collect_dir_recursive(buf, 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
-		snprintf(buf, sizeof(buf), "%s\\custom_maps", data_root);
-		collect_dir_recursive(buf, 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
-		snprintf(buf, sizeof(buf), "%s\\mcc_maps", data_root);
-		collect_dir_recursive(buf, 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
-	}
-	collect_dir_recursive("maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
-	collect_dir_recursive("custom_maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
-	collect_dir_recursive("mcc_maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
+	/* Xbox VFS paths resolve through platform_translate_path() to HALO_DATA_ROOT,
+	   paths.custom_maps, Custom Edition h:\\maps, and local/workshop mcc_maps. */
+	collect_dir_recursive("d:\\maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
+	collect_dir_recursive("d:\\custom_maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
+	collect_dir_recursive("d:\\mcc_maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
+	collect_dir_recursive("h:\\maps", 0, cands, &cand_count, OPENFORGE_STOCK_MAX_MAPS * 2);
 
 	qsort(cands, (size_t)cand_count, sizeof(*cands), cmp_scan_cand);
 	for (i = 0; i < cand_count; i++)
@@ -606,6 +712,7 @@ void openforge_stock_index_scan(int force_rescan)
 
 	s_map_count = 0;
 	s_entry_count = 0;
+	reset_hash_table();
 
 	if (!force_rescan && load_binary_cache(fp_hash))
 	{
@@ -614,6 +721,7 @@ void openforge_stock_index_scan(int force_rescan)
 		return;
 	}
 
+	reset_hash_table();
 	for (i = 0; i < cand_count && s_map_count < OPENFORGE_STOCK_MAX_MAPS; i++)
 		scan_map_file(cands[i].full_path, cands[i].leaf_name);
 

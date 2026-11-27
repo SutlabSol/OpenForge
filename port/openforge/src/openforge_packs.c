@@ -2,7 +2,7 @@
  * OPENFORGE_PACKS.C
  *
  * Phase 6: Content-Addressed Zstd Community Asset Pack (.ofpack) Store,
- * Dedup Shared Pool (OpenForge_data/cache/shared.ofti + shared.oftp),
+ * Dedup Shared Pool (OpenForge/cache/shared.ofti + shared.oftp),
  * Palette/Baker Integration & Creator Export Wizard.
  */
 
@@ -10,6 +10,7 @@
 #include "openforge_version.h"
 #include "openforge_variants.h"
 #include "openforge_engine.h"
+#include "openforge_ui_panels.h"
 #include "openforge_packs.h"
 #include "../../linux/game/mcc_sha256.h"
 #include "zlib.h"
@@ -43,6 +44,7 @@ extern void openforge_ui_draw_line(short x0, short y0, short x1, short y1, short
 extern void openforge_ui_draw_row_bar(int sel, short x0, short y0, short x1, short y1);
 extern void openforge_ui_draw_button(long font, short x, short y, short w, short h, int sel, char const *label);
 extern void forge_runtime_reload_catalogs(void);
+extern void ui_widgets_inhibit_processing(boolean inhibit);
 
 struct ofti_disk_rec
 {
@@ -61,6 +63,7 @@ static struct
 	int ui_active;
 	int ui_tab;
 	int ui_row[3];
+	int ui_scroll[3];
 	char status[160];
 
 	struct openforge_pack_info packs[OF_PACK_MAX_PACKS];
@@ -201,11 +204,11 @@ static void pk_ensure_dirs(char const *cache_dir_opt)
 		CreateDirectoryA(cache_dir_opt, NULL);
 		return;
 	}
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data\\packs", NULL);
-	CreateDirectoryA("OpenForge_data\\cache", NULL);
-	CreateDirectoryA("OpenForge_data\\templates", NULL);
-	CreateDirectoryA("OpenForge_data\\exports", NULL);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge\\packs", NULL);
+	CreateDirectoryA("OpenForge\\cache", NULL);
+	CreateDirectoryA("OpenForge\\templates", NULL);
+	CreateDirectoryA("OpenForge\\exports", NULL);
 }
 
 static void pk_parse_manifest_kv(char const *txt, uint32_t len, struct openforge_pack_info *pk)
@@ -247,7 +250,7 @@ static void pk_parse_manifest_kv(char const *txt, uint32_t len, struct openforge
 
 static void pk_cache_paths(char const *cache_dir_opt, char *out_ofti, size_t sz1, char *out_oftp, size_t sz2)
 {
-	char const *dir = (cache_dir_opt && cache_dir_opt[0]) ? cache_dir_opt : "OpenForge_data\\cache";
+	char const *dir = (cache_dir_opt && cache_dir_opt[0]) ? cache_dir_opt : "OpenForge\\cache";
 	snprintf(out_ofti, sz1, "%s\\shared.ofti", dir);
 	snprintf(out_oftp, sz2, "%s\\shared.oftp", dir);
 }
@@ -706,7 +709,7 @@ static void pk_scan_catalog_json(void)
 	uint8_t *raw = NULL;
 	uint32_t sz = 0, p = 0;
 	s_pk.catalog_count = 0;
-	if (!pk_read_file("OpenForge_data\\catalog.json", &raw, &sz) || !raw)
+	if (!pk_read_file("OpenForge\\catalog.json", &raw, &sz) || !raw)
 		return;
 	while (p < sz && s_pk.catalog_count < OF_PACK_MAX_CATALOG)
 	{
@@ -777,7 +780,7 @@ void openforge_packs_scan(int force)
 	s_pk.pack_count = 0;
 	s_pk.entry_count = 0;
 
-	h = FindFirstFileA("OpenForge_data\\packs\\*.ofpack", &fd);
+	h = FindFirstFileA("OpenForge\\packs\\*.ofpack", &fd);
 	if (h != INVALID_HANDLE_VALUE)
 	{
 		do
@@ -785,7 +788,7 @@ void openforge_packs_scan(int force)
 			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
 			{
 				char full[540], err[128];
-				snprintf(full, sizeof(full), "OpenForge_data\\packs\\%s", fd.cFileName);
+				snprintf(full, sizeof(full), "OpenForge\\packs\\%s", fd.cFileName);
 				pk_load_ofpack_internal(full, 1, NULL, err, sizeof(err));
 			}
 		} while (FindNextFileA(h, &fd));
@@ -1077,7 +1080,7 @@ int openforge_packs_export_selection(
 	mcc_sha256_end(&sha, digest);
 	memcpy(buf + 64u, digest, 32u);
 
-	snprintf(full_path, sizeof(full_path), "OpenForge_data\\packs\\%s-v1.0.0.ofpack", pid);
+	snprintf(full_path, sizeof(full_path), "OpenForge\\packs\\%s-v1.0.0.ofpack", pid);
 	f = fopen(full_path, "wb");
 	if (!f || fwrite(buf, 1, total_sz, f) != total_sz)
 	{
@@ -1102,13 +1105,21 @@ void openforge_packs_enter(void)
 	openforge_packs_scan(1);
 	s_pk.ui_active = 1;
 	s_pk.ui_tab = 0;
+	s_pk.ui_scroll[0] = 0;
+	s_pk.ui_scroll[1] = 0;
+	s_pk.ui_scroll[2] = 0;
+	ui_widgets_inhibit_processing(TRUE);
 	snprintf(s_pk.status, sizeof(s_pk.status), "Pack Vault ready (%d packs, %lu unique chunks)",
 		s_pk.pack_count, (unsigned long)s_pk.cache_rec_count);
 }
 
 void openforge_packs_exit(void)
 {
-	s_pk.ui_active = 0;
+	if (s_pk.ui_active)
+	{
+		s_pk.ui_active = 0;
+		ui_widgets_inhibit_processing(FALSE);
+	}
 }
 
 int openforge_packs_active(void)
@@ -1122,7 +1133,7 @@ void openforge_packs_input(int up, int down, int left, int right, int tab_prev, 
 	(void)left;
 	(void)right;
 	if (!s_pk.initialized) openforge_packs_init();
-	if (back) { s_pk.ui_active = 0; return; }
+	if (back) { openforge_packs_exit(); return; }
 	if (tab_prev) s_pk.ui_tab = (s_pk.ui_tab + 2) % 3;
 	if (tab_next) s_pk.ui_tab = (s_pk.ui_tab + 1) % 3;
 
@@ -1130,8 +1141,13 @@ void openforge_packs_input(int up, int down, int left, int right, int tab_prev, 
 	else if (s_pk.ui_tab == 1) rows = s_pk.catalog_count > 0 ? s_pk.catalog_count : 1;
 	else rows = 2;
 
+	if (s_pk.ui_row[s_pk.ui_tab] >= rows) s_pk.ui_row[s_pk.ui_tab] = rows - 1;
 	if (up) s_pk.ui_row[s_pk.ui_tab] = (s_pk.ui_row[s_pk.ui_tab] + rows - 1) % rows;
 	if (down) s_pk.ui_row[s_pk.ui_tab] = (s_pk.ui_row[s_pk.ui_tab] + 1) % rows;
+	if (s_pk.ui_scroll[s_pk.ui_tab] > s_pk.ui_row[s_pk.ui_tab])
+		s_pk.ui_scroll[s_pk.ui_tab] = s_pk.ui_row[s_pk.ui_tab];
+	if (s_pk.ui_row[s_pk.ui_tab] >= s_pk.ui_scroll[s_pk.ui_tab] + OF_PANEL_MAX_VISIBLE_ROWS)
+		s_pk.ui_scroll[s_pk.ui_tab] = s_pk.ui_row[s_pk.ui_tab] - OF_PANEL_MAX_VISIBLE_ROWS + 1;
 
 	if (enter)
 	{
@@ -1147,14 +1163,14 @@ void openforge_packs_input(int up, int down, int left, int right, int tab_prev, 
 			else
 			{
 				openforge_packs_scan(1);
-				snprintf(s_pk.status, sizeof(s_pk.status), "Rescanned OpenForge_data\\packs (%d packs)", s_pk.pack_count);
+				snprintf(s_pk.status, sizeof(s_pk.status), "Rescanned OpenForge\\packs (%d packs)", s_pk.pack_count);
 			}
 		}
 		else if (s_pk.ui_tab == 1 && s_pk.ui_row[1] < s_pk.catalog_count)
 		{
 			struct openforge_catalog_pack const *c = &s_pk.catalog[s_pk.ui_row[1]];
 			char path[300], err[128];
-			snprintf(path, sizeof(path), "OpenForge_data\\packs\\%s", c->file_rel);
+			snprintf(path, sizeof(path), "OpenForge\\packs\\%s", c->file_rel);
 			if (openforge_packs_install_file(path, NULL, err, sizeof(err)))
 			{
 				openforge_packs_scan(1);
@@ -1178,6 +1194,7 @@ void openforge_packs_input(int up, int down, int left, int right, int tab_prev, 
 			else
 			{
 				openforge_packs_scan(1);
+				snprintf(s_pk.status, sizeof(s_pk.status), "Refreshed Pack Registry (%d packs)", s_pk.pack_count);
 			}
 		}
 	}
@@ -1207,90 +1224,92 @@ void openforge_packs_update(float dt)
 
 void openforge_packs_draw(short win_x0, short win_y0, short win_x1, short win_y1, long font_index)
 {
-	short box_w = 540, box_h = 372;
-	short px0 = (short)((win_x0 + win_x1 - box_w) / 2);
-	short py0 = (short)((win_y0 + win_y1 - box_h) / 2);
-	short px1 = (short)(px0 + box_w), py1 = (short)(py0 + box_h);
-	char const *tabs[3] = { "INSTALLED (.OFPACK)", "CATALOG.JSON", "CREATOR EXPORT" };
-	short tab_w = (short)((box_w - 28) / 3);
-	int i, rows;
+	struct of_panel_layout lay;
+	char const *tabs[3] = { "Installed (.ofpack)", "Catalog.json", "Creator Export" };
+	char hdr_right[48], stats_line[160], trunc[160];
+	int i, vis, rows;
+	int *scroll;
 	struct openforge_pack_vault_stats st;
 
 	if (!s_pk.initialized) openforge_packs_init();
 	openforge_packs_get_stats(&st);
 
-	openforge_ui_draw_panel_box(px0, py0, box_w, box_h);
-	openforge_ui_draw_str(1, font_index, (short)(px0 + 16), (short)(py0 + 5),
-		"COMMUNITY ASSET PACK VAULT (.OFPACK / ZSTD)", 0xFFFFFFFFu);
+	of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1,
+		OF_PANEL_CENTER_BROWSER, 3, 0, 1, &lay);
 
-	for (i = 0; i < 3; i++)
-	{
-		openforge_ui_draw_button(font_index, (short)(px0 + 14 + i * tab_w), (short)(py0 + 30),
-			(short)(tab_w - 4), 22, i == s_pk.ui_tab, tabs[i]);
-	}
-	openforge_ui_draw_line((short)(px0 + 14), (short)(py0 + 56), (short)(px1 - 14), (short)(py0 + 56), 2);
+	snprintf(hdr_right, sizeof(hdr_right), "%d Packs", s_pk.pack_count);
+	of_panel_draw_frame(&lay, font_index,
+		"COMMUNITY ASSET PACK VAULT", hdr_right,
+		tabs, s_pk.ui_tab, s_pk.status,
+		"[Q/E] Tab  [UP/DN] Select  [ENTER] Toggle/Install/Export  [ESC] Close");
+
+	snprintf(stats_line, sizeof(stats_line),
+		"Dedup Pool: %lu chunks (%llu KB)  |  Dedup Saved: %lu hits (%llu B)",
+		(unsigned long)st.unique_cache_chunks,
+		(unsigned long long)(st.shared_pool_bytes / 1024ULL),
+		(unsigned long)st.total_dedup_hits,
+		(unsigned long long)st.total_dedup_bytes_saved);
+	of_panel_truncate_text(stats_line, (int)(lay.subbar_rect.x1 - lay.subbar_rect.x0), 0, trunc, sizeof(trunc));
+	openforge_ui_draw_str_box(0, font_index,
+		lay.subbar_rect.x0, lay.subbar_rect.y0, lay.subbar_rect.x1, lay.subbar_rect.y1,
+		0, trunc, 0xFFB8E2FFu);
 
 	rows = s_pk.ui_tab == 0 ? (s_pk.pack_count + 1) : (s_pk.ui_tab == 1 ? (s_pk.catalog_count > 0 ? s_pk.catalog_count : 1) : 2);
-	if (rows > 9) rows = 9;
-	for (i = 0; i < rows; i++)
+	scroll = &s_pk.ui_scroll[s_pk.ui_tab];
+	if (*scroll > s_pk.ui_row[s_pk.ui_tab])
+		*scroll = s_pk.ui_row[s_pk.ui_tab];
+	if (s_pk.ui_row[s_pk.ui_tab] >= *scroll + lay.max_visible_rows)
+		*scroll = s_pk.ui_row[s_pk.ui_tab] - lay.max_visible_rows + 1;
+	if (*scroll < 0)
+		*scroll = 0;
+
+	for (vis = 0; vis < lay.max_visible_rows; vis++)
 	{
-		short ry = (short)(py0 + 64 + i * 26);
-		int sel = (i == s_pk.ui_row[s_pk.ui_tab]);
-		uint32_t col = sel ? 0xFFFFFFFFu : 0xFF6EC6FFu;
+		int row = *scroll + vis;
+		int sel;
+		uint32_t col;
 		char lbl[96] = "", val[64] = "";
+
+		if (row >= rows)
+			break;
+		sel = (row == s_pk.ui_row[s_pk.ui_tab]);
+		col = sel ? 0xFFFFFFFFu : 0xFF9CD4FFu;
 
 		if (s_pk.ui_tab == 0)
 		{
-			if (i < s_pk.pack_count)
+			if (row < s_pk.pack_count)
 			{
-				struct openforge_pack_info const *p = &s_pk.packs[i];
+				struct openforge_pack_info const *p = &s_pk.packs[row];
 				snprintf(lbl, sizeof(lbl), "%s (v%s)", p->name, p->version);
-				snprintf(val, sizeof(val), "%s  %lu TAGS", p->enabled ? "ON" : "OFF", (unsigned long)p->entry_count);
+				snprintf(val, sizeof(val), "%s | %lu TAGS", p->enabled ? "ON" : "OFF", (unsigned long)p->entry_count);
 			}
 			else
 			{
-				snprintf(lbl, sizeof(lbl), "RESCAN OpenForge_data\\packs [ENTER]");
+				snprintf(lbl, sizeof(lbl), "Rescan OpenForge\\packs [ENTER]");
 				snprintf(val, sizeof(val), "%d PACKS", s_pk.pack_count);
 			}
 		}
 		else if (s_pk.ui_tab == 1)
 		{
-			if (i < s_pk.catalog_count)
+			if (row < s_pk.catalog_count)
 			{
-				struct openforge_catalog_pack const *c = &s_pk.catalog[i];
+				struct openforge_catalog_pack const *c = &s_pk.catalog[row];
 				snprintf(lbl, sizeof(lbl), "%s (%s)", c->name, c->author[0] ? c->author : "Community");
 				snprintf(val, sizeof(val), "%s", c->installed ? "INSTALLED" : "INSTALL [ENTER]");
 			}
 			else
 			{
-				snprintf(lbl, sizeof(lbl), "NO CATALOG ENTRIES FOUND");
+				snprintf(lbl, sizeof(lbl), "No Catalog Entries Found");
 				snprintf(val, sizeof(val), "catalog.json");
 			}
 		}
 		else
 		{
-			if (i == 0) { snprintf(lbl, sizeof(lbl), "EXPORT SELECTION AS .OFPACK [ENTER]"); snprintf(val, sizeof(val), "v1.0.0"); }
-			else { snprintf(lbl, sizeof(lbl), "REFRESH PACK REGISTRY [ENTER]"); snprintf(val, sizeof(val), "%d TAGS", st.total_entries); }
+			if (row == 0) { snprintf(lbl, sizeof(lbl), "Export Selection (.ofpack) [ENTER]"); snprintf(val, sizeof(val), "v%s", OPENFORGE_VERSION_STRING); }
+			else { snprintf(lbl, sizeof(lbl), "Refresh Pack Registry [ENTER]"); snprintf(val, sizeof(val), "%d TAGS", st.total_entries); }
 		}
 
-		openforge_ui_draw_row_bar(sel, (short)(px0 + 16), ry, (short)(px1 - 16), (short)(ry + 24));
-		openforge_ui_draw_str_box(1, font_index, (short)(px0 + 24), (short)(ry + 2), (short)(px0 + 340), (short)(ry + 24), 0, lbl, col);
-		if (val[0])
-			openforge_ui_draw_str_box(0, font_index, (short)(px0 + 340), (short)(ry + 3), (short)(px1 - 24), (short)(ry + 24), 1, val, col);
+		of_panel_draw_row(&lay, font_index, vis, sel, lbl, val, col);
 	}
-
-	{
-		char stats_line[160];
-		snprintf(stats_line, sizeof(stats_line),
-			"DEDUP POOL: %lu CHUNKS (%llu KB) | DEDUP SAVED: %lu HITS (%llu B)",
-			(unsigned long)st.unique_cache_chunks,
-			(unsigned long long)(st.shared_pool_bytes / 1024ULL),
-			(unsigned long)st.total_dedup_hits,
-			(unsigned long long)st.total_dedup_bytes_saved);
-		openforge_ui_draw_str_box(0, font_index, (short)(px0 + 16), (short)(py1 - 74), (short)(px1 - 16), (short)(py1 - 54), 0, stats_line, 0xFF6EC6FFu);
-	}
-	if (s_pk.status[0])
-		openforge_ui_draw_str_box(0, font_index, (short)(px0 + 16), (short)(py1 - 52), (short)(px1 - 16), (short)(py1 - 32), 0, s_pk.status, 0xFFFFD060u);
-	openforge_ui_draw_str_box(0, font_index, (short)(px0 + 16), (short)(py1 - 28), (short)(px1 - 16), (short)(py1 - 8), 2,
-		"[Q/E] TABS  [ENTER] TOGGLE/INSTALL/EXPORT  [ESC] CLOSE", 0xFFFFFFFFu);
+	of_panel_draw_scrollbar(&lay, rows, *scroll);
 }

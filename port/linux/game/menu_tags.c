@@ -411,7 +411,7 @@ static char const *const port_function_names[] =
 	"port map vote open", "port map vote choose",
 	"port controller clear", "port controller cancel",
 #ifdef OPENFORGE_BUILD
-	"openforge edit mode select", "openforge coop select", "openforge test mode select",
+	"openforge edit mode select", "openforge coop select", "openforge test mode select", "openforge test mode exit",
 	"openforge test solo", "openforge test coop", "openforge test mp",
 	"openforge uimap launch", "openforge uimap apply", "openforge uimap restore",
 	"openforge packs open", "openforge packs rescan",

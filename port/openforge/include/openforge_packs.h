@@ -120,7 +120,7 @@ void openforge_packs_get_stats(struct openforge_pack_vault_stats *out);
 /* Registers placed [PACK] entries into openforge_variants before CE map bake */
 int openforge_packs_register_placed_variants(struct forge_scenario_edit_state const *edits);
 
-/* Creator Export Selection Wizard -> .ofpack in OpenForge_data/packs/ */
+/* Creator Export Selection Wizard -> .ofpack in OpenForge/packs/ */
 int openforge_packs_export_selection(
 	char const *pack_id_opt,
 	char const *pack_name_opt,

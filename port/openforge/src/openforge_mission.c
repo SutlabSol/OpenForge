@@ -223,7 +223,7 @@ static void ensure_mission_init(void)
 		}
 	}
 	snprintf(s_mission.custom_hsc_path, sizeof(s_mission.custom_hsc_path),
-		"OpenForge_data/projects/mission_custom.hsc");
+		"OpenForge/projects/mission_custom.hsc");
 }
 
 struct openforge_mission_state *openforge_mission_get_mut(void)
@@ -750,9 +750,9 @@ int openforge_mission_save_squad_template(int enc_idx, int sq_idx, char const *n
 	if (!sq->active)
 		return 0;
 
-	CreateDirectoryA("OpenForge_data", NULL);
-	CreateDirectoryA("OpenForge_data/squad_templates", NULL);
-	snprintf(path, sizeof(path), "OpenForge_data/squad_templates/%s.ofsquad", name);
+	CreateDirectoryA("OpenForge", NULL);
+	CreateDirectoryA("OpenForge/squad_templates", NULL);
+	snprintf(path, sizeof(path), "OpenForge/squad_templates/%s.ofsquad", name);
 	f = fopen(path, "w");
 	if (!f)
 		return 0;
@@ -788,7 +788,7 @@ int openforge_mission_load_squad_template(int enc_idx, int sq_idx, char const *n
 		!name || !name[0])
 		return 0;
 
-	snprintf(path, sizeof(path), "OpenForge_data/squad_templates/%s.ofsquad", name);
+	snprintf(path, sizeof(path), "OpenForge/squad_templates/%s.ofsquad", name);
 	f = fopen(path, "r");
 	if (!f)
 	{
@@ -1673,7 +1673,7 @@ void openforge_mission_input(int up, int down, int left, int right, int tab_prev
 					forge_set_status("Audio Import Error: %s", err);
 			}
 			else
-				forge_set_status("Place .wav / .ogg files in OpenForge_data/audio_imports/");
+				forge_set_status("Place .wav / .ogg files in OpenForge/audio_imports/");
 		}
 		else if (s_mui.row == 2 && enter)
 		{

@@ -365,11 +365,11 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         name="openforge_stage_data",
         command=(
             "$python -c \"import os, shutil, pathlib; "
-            "dst = pathlib.Path('build/windows/OpenForge_data'); dst.mkdir(parents=True, exist_ok=True); "
+            "dst = pathlib.Path('build/windows/OpenForge'); dst.mkdir(parents=True, exist_ok=True); "
             "src = pathlib.Path('port/openforge/assets'); "
             "[(shutil.copytree(src / d, dst / d, dirs_exist_ok=True) if (src / d).is_dir() else (dst / d).mkdir(exist_ok=True)) for d in ('ui', 'cached_tags', 'custom_tags', 'maps', 'projects', 'backups')]; "
             "m = src / 'openforge_markers.bin'; "
-            "(shutil.copyfile(m, pathlib.Path('build/windows/openforge_markers.bin')) if m.is_file() else None); "
+            "(shutil.copyfile(m, dst / 'openforge_markers.bin') if m.is_file() else None); "
             "pathlib.Path(r'$out').write_text('ok', encoding='utf-8')\""
         ),
         description="OPENFORGE STAGE DATA $out",

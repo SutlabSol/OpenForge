@@ -414,7 +414,7 @@ static int forge_source_map_open(char const *path, struct forge_source_map *map)
 	map->map_name[31] = 0;
 	map->scenario_type = read_s16(hdr_peek + 0x60);
 
-	/* Transparently handle zlib-compressed Xbox v5 maps (or compressed CE v609 base maps in OpenForge_data/maps/) */
+	/* Transparently handle zlib-compressed Xbox v5 maps (or compressed CE v609 base maps in OpenForge/maps/) */
 	if ((map->version == CACHE_VERSION_XBOX || map->version == CACHE_VERSION_CE) &&
 		(uint64_t)map->tag_data_offset + (uint64_t)map->tag_data_size > (uint64_t)sz)
 	{
@@ -1809,7 +1809,7 @@ static int cb_load_matching_ocetags_json(
 		"OpenForge/custom_tags",
 		"custom_tags",
 		"OpenForge/ocetags",
-		"OpenForge_data/cached_tags",
+		"OpenForge/cached_tags",
 		"OpenForge",
 		"ocetags",
 		"custom_maps",
@@ -3492,10 +3492,10 @@ static int cb_find_xbox_donor_map_for_tag(
 								{
 									char tmp_donor[512];
 									FILE *df;
-									FORGE_MKDIR("OpenForge_data/cached_tags");
-									FORGE_MKDIR("OpenForge_data/cached_tags/xbox_cache");
+									FORGE_MKDIR("OpenForge/cached_tags");
+									FORGE_MKDIR("OpenForge/cached_tags/xbox_cache");
 									snprintf(tmp_donor, sizeof(tmp_donor),
-										"OpenForge_data/cached_tags/xbox_cache/_fxtg_bake_donor.map");
+										"OpenForge/cached_tags/xbox_cache/_fxtg_bake_donor.map");
 									df = fopen(tmp_donor, "wb");
 									if (df)
 									{

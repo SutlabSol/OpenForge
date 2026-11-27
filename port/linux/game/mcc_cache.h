@@ -33,6 +33,7 @@ void const *mcc_cache_bitmap_pixels(struct bitmap_data const *bitmap, unsigned l
 #include <stdio.h>
 struct mcc_runtime;
 struct mcc_runtime *mcc_forge_browser_open(FILE *fp, char const *map_path);
+struct mcc_runtime *mcc_forge_browser_open_index_only(FILE *fp, char const *map_path);
 void mcc_forge_browser_close(struct mcc_runtime *rt);
 unsigned long mcc_forge_browser_tag_count(struct mcc_runtime const *rt);
 unsigned long mcc_forge_browser_tag_group(struct mcc_runtime const *rt, unsigned long index);

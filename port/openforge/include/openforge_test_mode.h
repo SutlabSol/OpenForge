@@ -27,6 +27,9 @@ int openforge_test_mode_toggle(void);
 /* Called from forge frame tick so [F6] works both in editor and in test mode. */
 void openforge_test_mode_tick(void);
 
+/* Clears editor test-mode tracking when returning to Main Menu. */
+void openforge_test_mode_reset_on_main_menu(void);
+
 /* Returns non-zero if a test session launched from the editor is active. */
 int openforge_test_mode_from_editor_active(void);
 

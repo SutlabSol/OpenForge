@@ -30,6 +30,7 @@ extern void orig_hud_draw_bitmap_direct(
 
 extern void openforge_ui_draw_panel_box(short x0, short y0, short w, short h);
 extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
+extern void ui_widgets_inhibit_processing(boolean inhibit);
 
 enum
 {
@@ -150,6 +151,7 @@ void openforge_tag_browser_enter(void)
 	s_tb.active = 1;
 	s_tb.is_main_menu = 1;
 	s_tb.need_rebuild = 1;
+	ui_widgets_inhibit_processing(TRUE);
 	snprintf(s_tb.status, sizeof(s_tb.status), "%d tags across %d maps ready",
 		openforge_stock_index_count(), openforge_stock_index_map_count());
 	rebuild_filtered();
@@ -170,6 +172,8 @@ void openforge_tag_browser_open_modal(void)
 
 void openforge_tag_browser_close(void)
 {
+	if (s_tb.active && s_tb.is_main_menu)
+		ui_widgets_inhibit_processing(FALSE);
 	s_tb.active = 0;
 	openforge_tag_preview_clear();
 	if (!s_tb.is_main_menu && g_forge.active_modal == _forge_modal_tag_browser)

@@ -112,27 +112,31 @@ void firefight_ordnance_preview_refusals(char *text, long size) { if (text && si
 int tag_pack_ready(char const *name)
 {
 	(void)name;
-	openforge_stock_index_scan(0);
+	if (!openforge_stock_index_ready())
+		openforge_stock_index_load_cached_only();
 	return 1;
 }
 
 void tag_pack_request(char const *name)
 {
 	(void)name;
-	openforge_stock_index_scan(0);
+	if (!openforge_stock_index_ready())
+		openforge_stock_index_load_cached_only();
 }
 
 unsigned long tag_pack_content(char const *name)
 {
 	(void)name;
-	openforge_stock_index_scan(0);
+	if (!openforge_stock_index_ready())
+		openforge_stock_index_load_cached_only();
 	return (unsigned long)openforge_stock_index_map_count();
 }
 
 long port_tag_packs_find(char const *name)
 {
 	(void)name;
-	openforge_stock_index_scan(0);
+	if (!openforge_stock_index_ready())
+		openforge_stock_index_load_cached_only();
 	return openforge_stock_index_map_count() > 0 ? 0 : -1;
 }
 

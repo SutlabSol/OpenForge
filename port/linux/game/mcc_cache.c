@@ -504,7 +504,7 @@ void const *mcc_cache_bitmap_pixels(struct bitmap_data const *bitmap,unsigned lo
 
 #ifdef OPENFORGE_BUILD
 /* port: read-only MCC v13 tag/bitmap/raw donor browser helper (never mutates mcc_loaded_cache) */
-struct mcc_runtime *mcc_forge_browser_open(FILE *fp, char const *map_path)
+static struct mcc_runtime *mcc_forge_browser_open_internal(FILE *fp, char const *map_path, int load_resources)
 {
     struct mcc_runtime *rt;
     struct mcc_cache_identity id;
@@ -607,8 +607,19 @@ struct mcc_runtime *mcc_forge_browser_open(FILE *fp, char const *map_path)
     rt->used = id.tag_data_size;
     rt->capacity = id.tag_data_size;
     rt->tag_index = rt->tags + 40;
-    mcc_resources_select(rt, rt->tags);
+    if (load_resources)
+        mcc_resources_select(rt, rt->tags);
     return rt;
+}
+
+struct mcc_runtime *mcc_forge_browser_open(FILE *fp, char const *map_path)
+{
+    return mcc_forge_browser_open_internal(fp, map_path, 1);
+}
+
+struct mcc_runtime *mcc_forge_browser_open_index_only(FILE *fp, char const *map_path)
+{
+    return mcc_forge_browser_open_internal(fp, map_path, 0);
 }
 
 void mcc_forge_browser_close(struct mcc_runtime *rt)
