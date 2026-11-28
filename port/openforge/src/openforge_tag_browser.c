@@ -16,6 +16,7 @@
 #include "openforge_packs.h"
 #include "openforge_ui_panels.h"
 #include "openforge_tag_preview.h"
+#include "openforge_tag_gc.h"
 #include "openforge_tag_browser.h"
 
 #include <ctype.h>
@@ -52,7 +53,21 @@ enum
 {
 	TB_VIEW_LIBRARY = 0,
 	TB_VIEW_MAPS = 1,
-	TB_VIEW_INSPECT = 2
+	TB_VIEW_INSPECT = 2,
+	TB_VIEW_MAP_TAGS = 3
+};
+
+enum
+{
+	TB_MTAB_ALL = 0,
+	TB_MTAB_VEHI,
+	TB_MTAB_SCEN,
+	TB_MTAB_WEAP,
+	TB_MTAB_DEVC,
+	TB_MTAB_SKY,
+	TB_MTAB_WTHR,
+	TB_MTAB_SHDR,
+	TB_MTAB_COUNT
 };
 
 enum
@@ -89,6 +104,10 @@ static char const *const s_tab_names[TB_TAB_COUNT] = {
 	"All", "Scen", "Vehi", "Weap", "Bipd", "Devc", "FX/Snd"
 };
 
+static char const *const s_mtab_names[TB_MTAB_COUNT] = {
+	"All", "Vehi", "Scen", "Weap", "Devc", "Sky", "Wthr", "Shdr"
+};
+
 static char const *const s_maptab_names[TB_MAPTAB_COUNT] = {
 	"All Maps", "Xbox v5", "Custom CE", "MCC / Shop"
 };
@@ -96,6 +115,8 @@ static char const *const s_maptab_names[TB_MAPTAB_COUNT] = {
 static char const *const s_src_names[TB_SRC_COUNT] = {
 	"All Sources", "Xbox v5", "Custom CE", "MCC v13"
 };
+
+#define TB_MAX_MAP_TAGS 1024
 
 static struct
 {
@@ -126,6 +147,31 @@ static struct
 	int insp_filtered[OPENFORGE_INSPECT_MAX_ENTRIES];
 	int insp_filtered_count;
 	uint8_t insp_selected[OPENFORGE_INSPECT_MAX_ENTRIES];
+
+	/* View 3: Loaded Map Tags & Safe GC / Swap Manager */
+	struct openforge_live_map_tag map_tags[TB_MAX_MAP_TAGS];
+	int map_tags_total;
+	int map_tags_loaded;
+	char map_tags_src_file[512];
+	uint32_t map_tags_src_fmt;
+	int map_tag_tab;
+	int map_tag_cursor;
+	int map_tag_scroll;
+	int map_tag_filtered[TB_MAX_MAP_TAGS];
+	int map_tag_filtered_count;
+	int budget_valid;
+	uint32_t budget_used;
+	uint32_t budget_bsp;
+	uint32_t budget_limit;
+	int budget_live_tags;
+	int budget_tombstones;
+	int impact_valid;
+	uint32_t impact_group;
+	char impact_path[256];
+	struct openforge_tag_gc_impact impact;
+	int replace_mode;
+	uint32_t replace_group;
+	char replace_old_path[256];
 
 	int need_rebuild;
 	char search_query[64];
@@ -168,6 +214,22 @@ static int entry_matches_tab(uint32_t g, int tab)
 	}
 }
 
+static int map_tag_matches_tab(uint32_t g, int tab)
+{
+	switch (tab)
+	{
+	case TB_MTAB_ALL:  return 1;
+	case TB_MTAB_VEHI: return (g == 'vehi');
+	case TB_MTAB_SCEN: return (g == 'scen');
+	case TB_MTAB_WEAP: return (g == 'weap' || g == 'eqip' || g == 'proj');
+	case TB_MTAB_DEVC: return (g == 'mach' || g == 'ctrl' || g == 'lifi' || g == 'ligh');
+	case TB_MTAB_SKY:  return (g == 'sky ');
+	case TB_MTAB_WTHR: return (g == 'rain' || g == 'wind' || g == 'lsnd' || g == 'ssce' || g == 'effe');
+	case TB_MTAB_SHDR: return (g == 'senv' || g == 'schi' || g == 'scex' || g == 'soso' || g == 'sgla' || g == 'smet' || g == 'sotr');
+	default:           return 1;
+	}
+}
+
 static char const *format_tag_group(uint32_t g, char out[5])
 {
 	out[0] = (char)((g >> 24) & 0xFFu);
@@ -185,6 +247,23 @@ static char const *format_source_badge(uint32_t fmt)
 	return "XBOX";
 }
 
+static void refresh_selected_map_tag_impact(void)
+{
+	struct openforge_live_map_tag const *mt;
+	if (s_tb.view != TB_VIEW_MAP_TAGS || s_tb.map_tag_filtered_count <= 0 ||
+		s_tb.map_tag_cursor < 0 || s_tb.map_tag_cursor >= s_tb.map_tag_filtered_count)
+	{
+		s_tb.impact_valid = 0;
+		return;
+	}
+	mt = &s_tb.map_tags[s_tb.map_tag_filtered[s_tb.map_tag_cursor]];
+	if (s_tb.impact_valid && s_tb.impact_group == mt->group_tag && _stricmp(s_tb.impact_path, mt->tag_path) == 0)
+		return;
+	s_tb.impact_group = mt->group_tag;
+	snprintf(s_tb.impact_path, sizeof(s_tb.impact_path), "%s", mt->tag_path);
+	s_tb.impact_valid = openforge_tag_gc_analyze_live(mt->group_tag, mt->tag_path, &s_tb.impact);
+}
+
 static void update_preview_for_current_view(void)
 {
 	struct openforge_stock_entry const *e = NULL;
@@ -192,6 +271,17 @@ static void update_preview_for_current_view(void)
 		e = openforge_stock_index_get(s_tb.filtered[s_tb.cursor]);
 	else if (s_tb.view == TB_VIEW_INSPECT && s_tb.insp_filtered_count > 0 && s_tb.insp_cursor < s_tb.insp_filtered_count)
 		e = openforge_map_inspect_get(s_tb.insp_filtered[s_tb.insp_cursor]);
+	else if (s_tb.view == TB_VIEW_MAP_TAGS && s_tb.map_tag_filtered_count > 0 &&
+		s_tb.map_tag_cursor >= 0 && s_tb.map_tag_cursor < s_tb.map_tag_filtered_count)
+	{
+		struct openforge_live_map_tag const *mt = &s_tb.map_tags[s_tb.map_tag_filtered[s_tb.map_tag_cursor]];
+		if (s_tb.map_tags_src_file[0])
+			openforge_tag_preview_select(mt->group_tag, mt->tag_path, s_tb.map_tags_src_file, s_tb.map_tags_src_fmt);
+		else
+			openforge_tag_preview_clear();
+		refresh_selected_map_tag_impact();
+		return;
+	}
 
 	if (e)
 		openforge_tag_preview_select(e->group_tag, e->tag_path, e->source_file, e->source_format);
@@ -212,7 +302,8 @@ static void rebuild_library_filtered(void)
 		struct openforge_stock_entry const *e = openforge_stock_index_get(i);
 		char gtxt[5];
 		if (!e) continue;
-		if (!entry_matches_tab(e->group_tag, s_tb.tab)) continue;
+		if (s_tb.replace_mode && e->group_tag != s_tb.replace_group) continue;
+		if (!s_tb.replace_mode && !entry_matches_tab(e->group_tag, s_tb.tab)) continue;
 		if (s_tb.src_filter == TB_SRC_XBOX && e->source_format != _openforge_fmt_xbox_v5) continue;
 		if (s_tb.src_filter == TB_SRC_CE_PC && e->source_format != _openforge_fmt_ce_v609 && e->source_format != _openforge_fmt_pc_retail) continue;
 		if (s_tb.src_filter == TB_SRC_MCC && e->source_format != _openforge_fmt_mcc_v13) continue;
@@ -235,6 +326,43 @@ static void rebuild_library_filtered(void)
 	if (s_tb.scroll > s_tb.cursor) s_tb.scroll = s_tb.cursor;
 	s_tb.need_rebuild = 0;
 	if (s_tb.view == TB_VIEW_LIBRARY)
+		update_preview_for_current_view();
+}
+
+static void rebuild_map_tags_filtered(void)
+{
+	int i;
+	if (!s_tb.map_tags_loaded)
+	{
+		s_tb.map_tags_total = openforge_tag_gc_live_list(
+			s_tb.map_tags, TB_MAX_MAP_TAGS,
+			s_tb.map_tags_src_file, sizeof(s_tb.map_tags_src_file), &s_tb.map_tags_src_fmt);
+		s_tb.budget_valid = openforge_tag_gc_live_budget(
+			&s_tb.budget_used, &s_tb.budget_bsp, &s_tb.budget_limit,
+			&s_tb.budget_live_tags, &s_tb.budget_tombstones);
+		s_tb.map_tags_loaded = 1;
+	}
+	s_tb.map_tag_filtered_count = 0;
+	for (i = 0; i < s_tb.map_tags_total; i++)
+	{
+		struct openforge_live_map_tag const *mt = &s_tb.map_tags[i];
+		char gtxt[5];
+		if (!map_tag_matches_tab(mt->group_tag, s_tb.map_tag_tab))
+			continue;
+		if (s_tb.search_query[0])
+		{
+			format_tag_group(mt->group_tag, gtxt);
+			if (!tb_stristr(mt->tag_path, s_tb.search_query) && !tb_stristr(gtxt, s_tb.search_query))
+				continue;
+		}
+		s_tb.map_tag_filtered[s_tb.map_tag_filtered_count++] = i;
+	}
+	if (s_tb.map_tag_cursor >= s_tb.map_tag_filtered_count)
+		s_tb.map_tag_cursor = s_tb.map_tag_filtered_count > 0 ? (s_tb.map_tag_filtered_count - 1) : 0;
+	if (s_tb.map_tag_cursor < 0) s_tb.map_tag_cursor = 0;
+	if (s_tb.map_tag_scroll > s_tb.map_tag_cursor) s_tb.map_tag_scroll = s_tb.map_tag_cursor;
+	s_tb.need_rebuild = 0;
+	if (s_tb.view == TB_VIEW_MAP_TAGS)
 		update_preview_for_current_view();
 }
 
@@ -327,6 +455,7 @@ static void format_import_dedup_status(int imported, struct openforge_dedup_repo
 static int s_tb_prev_up, s_tb_prev_dn, s_tb_prev_lt, s_tb_prev_rt, s_tb_prev_pgup, s_tb_prev_pgdn;
 static int s_tb_prev_q, s_tb_prev_e, s_tb_prev_tab, s_tb_prev_ret, s_tb_prev_f5, s_tb_prev_esc, s_tb_prev_bk;
 static int s_tb_prev_m, s_tb_prev_spc, s_tb_prev_a, s_tb_prev_i, s_tb_prev_slash, s_tb_prev_f;
+static int s_tb_prev_del, s_tb_prev_r, s_tb_prev_1, s_tb_prev_2, s_tb_prev_3;
 static uint8_t s_tb_prev_char_keys[128];
 static unsigned long s_tb_hold_up_ms = 0, s_tb_hold_dn_ms = 0;
 
@@ -352,6 +481,11 @@ static void tb_reset_key_state(void)
 	s_tb_prev_i    = (GetAsyncKeyState('I') & 0x8000) != 0;
 	s_tb_prev_slash = (GetAsyncKeyState(VK_OEM_2) & 0x8000) != 0;
 	s_tb_prev_f    = (GetAsyncKeyState('F') & 0x8000) != 0;
+	s_tb_prev_del  = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
+	s_tb_prev_r    = (GetAsyncKeyState('R') & 0x8000) != 0;
+	s_tb_prev_1    = (GetAsyncKeyState('1') & 0x8000) != 0;
+	s_tb_prev_2    = (GetAsyncKeyState('2') & 0x8000) != 0;
+	s_tb_prev_3    = (GetAsyncKeyState('3') & 0x8000) != 0;
 	s_tb_hold_up_ms = 0;
 	s_tb_hold_dn_ms = 0;
 	for (vk = 0; vk < 128; vk++)
@@ -371,6 +505,13 @@ static void tb_rebuild_current_view(void)
 		s_tb.insp_cursor = 0;
 		s_tb.insp_scroll = 0;
 		rebuild_inspect_filtered();
+	}
+	else if (s_tb.view == TB_VIEW_MAP_TAGS)
+	{
+		s_tb.map_tag_cursor = 0;
+		s_tb.map_tag_scroll = 0;
+		s_tb.impact_valid = 0;
+		rebuild_map_tags_filtered();
 	}
 	else
 	{
@@ -413,6 +554,22 @@ static void tb_move_cursor_delta(int delta)
 			s_tb.insp_scroll = s_tb.insp_cursor - OF_PANEL_MAX_VISIBLE_ROWS + 1;
 		update_preview_for_current_view();
 	}
+	else if (s_tb.view == TB_VIEW_MAP_TAGS)
+	{
+		if (s_tb.map_tag_filtered_count <= 0) return;
+		if (delta == -1) s_tb.map_tag_cursor = (s_tb.map_tag_cursor > 0) ? (s_tb.map_tag_cursor - 1) : (s_tb.map_tag_filtered_count - 1);
+		else if (delta == 1) s_tb.map_tag_cursor = (s_tb.map_tag_cursor + 1) % s_tb.map_tag_filtered_count;
+		else
+		{
+			s_tb.map_tag_cursor += delta;
+			if (s_tb.map_tag_cursor < 0) s_tb.map_tag_cursor = 0;
+			if (s_tb.map_tag_cursor >= s_tb.map_tag_filtered_count) s_tb.map_tag_cursor = s_tb.map_tag_filtered_count - 1;
+		}
+		if (s_tb.map_tag_cursor < s_tb.map_tag_scroll) s_tb.map_tag_scroll = s_tb.map_tag_cursor;
+		if (s_tb.map_tag_cursor >= s_tb.map_tag_scroll + OF_PANEL_MAX_VISIBLE_ROWS)
+			s_tb.map_tag_scroll = s_tb.map_tag_cursor - OF_PANEL_MAX_VISIBLE_ROWS + 1;
+		update_preview_for_current_view();
+	}
 	else
 	{
 		if (s_tb.filtered_count <= 0) return;
@@ -438,12 +595,15 @@ void openforge_tag_browser_enter(void)
 	s_tb.active = 1;
 	s_tb.is_main_menu = 1;
 	s_tb.view = TB_VIEW_LIBRARY;
+	s_tb.replace_mode = 0;
+	s_tb.map_tags_loaded = 0;
+	s_tb.impact_valid = 0;
 	s_tb.search_query[0] = '\0';
 	s_tb.search_active = 0;
 	s_tb.need_rebuild = 1;
 	ui_widgets_inhibit_processing(TRUE);
 	tb_reset_key_state();
-	snprintf(s_tb.status, sizeof(s_tb.status), "Xbox cache: %d tags (%d maps) | Press [/] Search or [M] Maps",
+	snprintf(s_tb.status, sizeof(s_tb.status), "Xbox cache: %d tags (%d maps) | [/] Search | [M] Maps",
 		openforge_stock_index_count(), openforge_stock_index_map_count());
 	rebuild_library_filtered();
 }
@@ -455,12 +615,15 @@ void openforge_tag_browser_open_modal(void)
 	s_tb.active = 1;
 	s_tb.is_main_menu = 0;
 	s_tb.view = TB_VIEW_LIBRARY;
+	s_tb.replace_mode = 0;
+	s_tb.map_tags_loaded = 0;
+	s_tb.impact_valid = 0;
 	s_tb.search_query[0] = '\0';
 	s_tb.search_active = 0;
 	s_tb.need_rebuild = 1;
 	g_forge.active_modal = _forge_modal_tag_browser;
 	tb_reset_key_state();
-	snprintf(s_tb.status, sizeof(s_tb.status), "Xbox cache ready (%d tags) | [/] Search  [M] CE/MCC Maps",
+	snprintf(s_tb.status, sizeof(s_tb.status), "Cache: %d tags | [1] Lib  [2] Map Tags & Safe GC  [3] Maps",
 		openforge_stock_index_count());
 	rebuild_library_filtered();
 }
@@ -471,6 +634,7 @@ void openforge_tag_browser_close(void)
 		ui_widgets_inhibit_processing(FALSE);
 	s_tb.active = 0;
 	s_tb.view = TB_VIEW_LIBRARY;
+	s_tb.replace_mode = 0;
 	s_tb.search_query[0] = '\0';
 	s_tb.search_active = 0;
 	openforge_map_inspect_close();
@@ -498,7 +662,52 @@ void openforge_tag_browser_input(
 	{
 		if (s_tb.view == TB_VIEW_MAPS) rebuild_maps_filtered();
 		else if (s_tb.view == TB_VIEW_INSPECT) rebuild_inspect_filtered();
+		else if (s_tb.view == TB_VIEW_MAP_TAGS) rebuild_map_tags_filtered();
 		else rebuild_library_filtered();
+	}
+
+	/* ---------- VIEW 3: Loaded Map Tags & Safe Delete / Swap Manager */
+	if (s_tb.view == TB_VIEW_MAP_TAGS)
+	{
+		if (back)
+		{
+			if (s_tb.search_query[0])
+			{
+				s_tb.search_query[0] = '\0';
+				tb_rebuild_current_view();
+				return;
+			}
+			s_tb.view = TB_VIEW_LIBRARY;
+			s_tb.replace_mode = 0;
+			rebuild_library_filtered();
+			return;
+		}
+		if (tab_prev)
+		{
+			s_tb.map_tag_tab = (s_tb.map_tag_tab + TB_MTAB_COUNT - 1) % TB_MTAB_COUNT;
+			s_tb.map_tag_cursor = 0; s_tb.map_tag_scroll = 0;
+			rebuild_map_tags_filtered();
+			return;
+		}
+		if (tab_next)
+		{
+			s_tb.map_tag_tab = (s_tb.map_tag_tab + 1) % TB_MTAB_COUNT;
+			s_tb.map_tag_cursor = 0; s_tb.map_tag_scroll = 0;
+			rebuild_map_tags_filtered();
+			return;
+		}
+		if (rescan)
+		{
+			s_tb.map_tags_loaded = 0;
+			s_tb.impact_valid = 0;
+			openforge_tag_gc_invalidate_live_cache();
+			rebuild_map_tags_filtered();
+			snprintf(s_tb.status, sizeof(s_tb.status), "Reloaded live map tag graph (%d tags)", s_tb.map_tags_total);
+			return;
+		}
+		if (up) tb_move_cursor_delta(-1);
+		if (down) tb_move_cursor_delta(1);
+		return;
 	}
 
 	/* ---------- VIEW 1: Installed Maps Browser */
@@ -713,6 +922,14 @@ void openforge_tag_browser_input(
 			tb_rebuild_current_view();
 			return;
 		}
+		if (s_tb.replace_mode)
+		{
+			s_tb.replace_mode = 0;
+			s_tb.view = TB_VIEW_MAP_TAGS;
+			rebuild_map_tags_filtered();
+			snprintf(s_tb.status, sizeof(s_tb.status), "Cancelled tag swap picker.");
+			return;
+		}
 		openforge_tag_browser_close();
 		return;
 	}
@@ -720,6 +937,7 @@ void openforge_tag_browser_input(
 	{
 		int cnt = openforge_installed_maps_refresh();
 		s_tb.view = TB_VIEW_MAPS;
+		s_tb.replace_mode = 0;
 		s_tb.map_cursor = 0;
 		s_tb.map_scroll = 0;
 		s_tb.search_query[0] = '\0';
@@ -784,9 +1002,31 @@ void openforge_tag_browser_input(
 			s_tb.scroll = s_tb.cursor - OF_PANEL_MAX_VISIBLE_ROWS + 1;
 		update_preview_for_current_view();
 	}
-	if (enter && s_tb.filtered_count > 0)
+	if ((enter || (s_tb.replace_mode && key_space)) && s_tb.filtered_count > 0)
 	{
 		struct openforge_stock_entry const *e = openforge_stock_index_get(s_tb.filtered[s_tb.cursor]);
+		if (e && s_tb.replace_mode)
+		{
+			char const *new_leaf = strrchr(e->tag_path, '\\');
+			new_leaf = new_leaf ? (new_leaf + 1) : e->tag_path;
+			if (openforge_tag_gc_queue_swap(
+					s_tb.replace_group, s_tb.replace_old_path,
+					e->tag_path, e->source_file[0] ? e->source_file : NULL, 1))
+			{
+				snprintf(s_tb.status, sizeof(s_tb.status),
+					"QUEUED SWAP -> '%s' [%s] (old auto-purged on Save/Test)",
+					new_leaf, format_source_badge(e->source_format));
+			}
+			else
+			{
+				snprintf(s_tb.status, sizeof(s_tb.status), "Could not queue tag swap (limit reached)");
+			}
+			s_tb.replace_mode = 0;
+			s_tb.view = TB_VIEW_MAP_TAGS;
+			s_tb.impact_valid = 0;
+			rebuild_map_tags_filtered();
+			return;
+		}
 		if (e)
 		{
 			struct openforge_dedup_report rep;
@@ -810,6 +1050,7 @@ void openforge_tag_browser_poll_and_dispatch(void)
 	int c_up, c_dn, c_lt, c_rt, c_pgup, c_pgdn;
 	int c_q, c_e, c_tab, c_ret, c_f5, c_esc, c_bk;
 	int c_m, c_spc, c_a, c_i, c_slash, c_f;
+	int c_del, c_r, c_1, c_2, c_3;
 	int fire_up = 0, fire_dn = 0;
 
 	if (!s_tb.active)
@@ -834,6 +1075,11 @@ void openforge_tag_browser_poll_and_dispatch(void)
 	c_i     = (GetAsyncKeyState('I') & 0x8000) != 0;
 	c_slash = (GetAsyncKeyState(VK_OEM_2) & 0x8000) != 0;
 	c_f     = (GetAsyncKeyState('F') & 0x8000) != 0;
+	c_del   = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
+	c_r     = (GetAsyncKeyState('R') & 0x8000) != 0;
+	c_1     = (GetAsyncKeyState('1') & 0x8000) != 0;
+	c_2     = (GetAsyncKeyState('2') & 0x8000) != 0;
+	c_3     = (GetAsyncKeyState('3') & 0x8000) != 0;
 
 	/* Hold auto-repeat for UP / DOWN so long lists scroll smoothly */
 	if (c_up)
@@ -947,14 +1193,86 @@ void openforge_tag_browser_poll_and_dispatch(void)
 	}
 	else
 	{
-		openforge_tag_browser_input(
-			fire_up, fire_dn,
-			c_lt && !s_tb_prev_lt, c_rt && !s_tb_prev_rt,
-			c_q && !s_tb_prev_q, c_e && !s_tb_prev_e,
-			c_tab && !s_tb_prev_tab, c_ret && !s_tb_prev_ret,
-			c_f5 && !s_tb_prev_f5, (c_esc && !s_tb_prev_esc) || (c_bk && !s_tb_prev_bk),
-			c_m && !s_tb_prev_m, c_spc && !s_tb_prev_spc,
-			c_a && !s_tb_prev_a, c_i && !s_tb_prev_i);
+		int handled_view_hotkey = 0;
+		if (c_1 && !s_tb_prev_1)
+		{
+			s_tb.view = TB_VIEW_LIBRARY;
+			s_tb.replace_mode = 0;
+			s_tb.search_query[0] = '\0';
+			rebuild_library_filtered();
+			handled_view_hotkey = 1;
+		}
+		else if (c_2 && !s_tb_prev_2 && !s_tb.is_main_menu)
+		{
+			s_tb.view = TB_VIEW_MAP_TAGS;
+			s_tb.replace_mode = 0;
+			s_tb.search_query[0] = '\0';
+			s_tb.impact_valid = 0;
+			rebuild_map_tags_filtered();
+			snprintf(s_tb.status, sizeof(s_tb.status),
+				"MAP TAGS: [DEL] Safe Delete + 3-Tier GC  [R] Replace/Swap  [Q/E] Filter");
+			handled_view_hotkey = 1;
+		}
+		else if (c_3 && !s_tb_prev_3)
+		{
+			int cnt = openforge_installed_maps_refresh();
+			s_tb.view = TB_VIEW_MAPS;
+			s_tb.replace_mode = 0;
+			s_tb.search_query[0] = '\0';
+			openforge_tag_preview_clear();
+			rebuild_maps_filtered();
+			snprintf(s_tb.status, sizeof(s_tb.status), "%d installed maps found - [/] Search  [ENTER] Open", cnt);
+			handled_view_hotkey = 1;
+		}
+		else if (s_tb.view == TB_VIEW_MAP_TAGS && s_tb.map_tag_filtered_count > 0 &&
+			s_tb.map_tag_cursor >= 0 && s_tb.map_tag_cursor < s_tb.map_tag_filtered_count)
+		{
+			struct openforge_live_map_tag const *mt = &s_tb.map_tags[s_tb.map_tag_filtered[s_tb.map_tag_cursor]];
+			if (c_del && !s_tb_prev_del)
+			{
+				if (openforge_tag_gc_is_deleted(mt->group_tag, mt->tag_path))
+				{
+					openforge_tag_gc_unqueue_target(mt->group_tag, mt->tag_path);
+					snprintf(s_tb.status, sizeof(s_tb.status), "Unqueued delete: %s", mt->tag_path);
+				}
+				else if (openforge_tag_gc_queue_delete(mt->group_tag, mt->tag_path))
+				{
+					snprintf(s_tb.status, sizeof(s_tb.status), "QUEUED DELETE + 3-TIER GC: %s (bakes on Save/Test)", mt->tag_path);
+				}
+				else
+				{
+					snprintf(s_tb.status, sizeof(s_tb.status), "Delete queue full (%d max)", OPENFORGE_TAG_GC_MAX_PENDING);
+				}
+				s_tb.impact_valid = 0;
+				refresh_selected_map_tag_impact();
+				handled_view_hotkey = 1;
+			}
+			else if (c_r && !s_tb_prev_r)
+			{
+				s_tb.replace_mode = 1;
+				s_tb.replace_group = mt->group_tag;
+				snprintf(s_tb.replace_old_path, sizeof(s_tb.replace_old_path), "%s", mt->tag_path);
+				s_tb.view = TB_VIEW_LIBRARY;
+				s_tb.search_query[0] = '\0';
+				s_tb.cursor = 0; s_tb.scroll = 0;
+				rebuild_library_filtered();
+				snprintf(s_tb.status, sizeof(s_tb.status),
+					"SWAP PICKER: Pick replacement for '%s' -> [ENTER] Swap", mt->tag_path);
+				handled_view_hotkey = 1;
+			}
+		}
+
+		if (!handled_view_hotkey)
+		{
+			openforge_tag_browser_input(
+				fire_up, fire_dn,
+				c_lt && !s_tb_prev_lt, c_rt && !s_tb_prev_rt,
+				c_q && !s_tb_prev_q, c_e && !s_tb_prev_e,
+				c_tab && !s_tb_prev_tab, c_ret && !s_tb_prev_ret,
+				c_f5 && !s_tb_prev_f5, (c_esc && !s_tb_prev_esc) || (c_bk && !s_tb_prev_bk),
+				c_m && !s_tb_prev_m, c_spc && !s_tb_prev_spc,
+				c_a && !s_tb_prev_a, c_i && !s_tb_prev_i);
+		}
 	}
 
 	s_tb_prev_up = c_up; s_tb_prev_dn = c_dn;
@@ -964,6 +1282,8 @@ void openforge_tag_browser_poll_and_dispatch(void)
 	s_tb_prev_f5 = c_f5; s_tb_prev_esc = c_esc; s_tb_prev_bk = c_bk;
 	s_tb_prev_m = c_m; s_tb_prev_spc = c_spc; s_tb_prev_a = c_a; s_tb_prev_i = c_i;
 	s_tb_prev_slash = c_slash; s_tb_prev_f = c_f;
+	s_tb_prev_del = c_del; s_tb_prev_r = c_r;
+	s_tb_prev_1 = c_1; s_tb_prev_2 = c_2; s_tb_prev_3 = c_3;
 }
 
 void openforge_tag_browser_update(float dt)
@@ -994,7 +1314,59 @@ static void draw_preview_pane(struct of_panel_layout const *lay, long font_index
 			0xFFFFFFFFu);
 	}
 
-	if (e)
+	if (s_tb.view == TB_VIEW_MAP_TAGS && s_tb.map_tag_filtered_count > 0 &&
+		s_tb.map_tag_cursor >= 0 && s_tb.map_tag_cursor < s_tb.map_tag_filtered_count)
+	{
+		struct openforge_live_map_tag const *mt = &s_tb.map_tags[s_tb.map_tag_filtered[s_tb.map_tag_cursor]];
+		char gtxt[5], line1[96], line2[96], line3[96], line4[96];
+		char const *leaf = strrchr(mt->tag_path, '\\');
+		short ty = (short)(lay->preview_img_rect.y1 + 4);
+		int pw = (int)(lay->preview_rect.x1 - lay->preview_rect.x0) - 12;
+		leaf = leaf ? (leaf + 1) : mt->tag_path;
+
+		snprintf(line1, sizeof(line1), "[%s] %s", format_tag_group(mt->group_tag, gtxt), leaf);
+		of_panel_truncate_text(line1, pw, 0, trunc, sizeof(trunc));
+		if (ty + 13 <= lay->preview_rect.y1 - 4)
+			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
+				(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, 0xFFFFFFFFu);
+
+		ty += 13;
+		if (s_tb.impact_valid && s_tb.impact.valid)
+		{
+			double total_mb = (double)(s_tb.impact.reclaim_raw_bytes +
+				s_tb.impact.reclaim_tag_bytes + s_tb.impact.reclaim_model_bytes) / (1024.0 * 1024.0);
+			snprintf(line2, sizeof(line2), "EXCL:%d (M:%d B:%d S:%d) KEEP:%d",
+				s_tb.impact.total_exclusive_tags, s_tb.impact.count_mod2,
+				s_tb.impact.count_bitm, s_tb.impact.count_snd, s_tb.impact.shared_tags_kept);
+			snprintf(line3, sizeof(line3), "GC RECLAIM: %.2f MB (T1+2+3)", total_mb);
+			if (s_tb.impact.script_warning_count > 0)
+				snprintf(line4, sizeof(line4), "WARN: %d HS script refs!", s_tb.impact.script_warning_count);
+			else
+				snprintf(line4, sizeof(line4), "MODE: 68B 'wind' (IDs Safe)");
+		}
+		else
+		{
+			snprintf(line2, sizeof(line2), "EXCL: (protected / root tag)");
+			snprintf(line3, sizeof(line3), "RECLAIM: 0.00 MB");
+			snprintf(line4, sizeof(line4), "SAFE GC: Cannot delete root");
+		}
+		of_panel_truncate_text(line2, pw, 0, trunc, sizeof(trunc));
+		if (ty + 13 <= lay->preview_rect.y1 - 4)
+			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
+				(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, 0xFF9AC8FFu);
+		ty += 13;
+		of_panel_truncate_text(line3, pw, 0, trunc, sizeof(trunc));
+		if (ty + 13 <= lay->preview_rect.y1 - 4)
+			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
+				(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, 0xFF64FF9Au);
+		ty += 13;
+		of_panel_truncate_text(line4, pw, 0, trunc, sizeof(trunc));
+		if (ty + 13 <= lay->preview_rect.y1 - 4)
+			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
+				(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc,
+				(s_tb.impact_valid && s_tb.impact.script_warning_count > 0) ? 0xFFFFB84Du : 0xFF8AA8C8u);
+	}
+	else if (e)
 	{
 		char gtxt[5], line1[96], line2[96];
 		short ty = (short)(lay->preview_img_rect.y1 + 6);
@@ -1077,7 +1449,73 @@ void openforge_tag_browser_draw(short win_x0, short win_y0, short win_x1, short 
 	{
 		if (s_tb.view == TB_VIEW_MAPS) rebuild_maps_filtered();
 		else if (s_tb.view == TB_VIEW_INSPECT) rebuild_inspect_filtered();
+		else if (s_tb.view == TB_VIEW_MAP_TAGS) rebuild_map_tags_filtered();
 		else rebuild_library_filtered();
+	}
+
+	/* ---------- Draw VIEW 3: Loaded Map Tags & Safe Delete / Swap Manager */
+	if (s_tb.view == TB_VIEW_MAP_TAGS)
+	{
+		char b_txt[160];
+		double used_mb = 0.0, lim_mb = 23.0;
+		of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1,
+			OF_PANEL_CENTER_BROWSER, TB_MTAB_COUNT, 1, 1, &lay);
+
+		snprintf(hdr_right, sizeof(hdr_right), "%d/%d",
+			s_tb.map_tag_filtered_count, s_tb.map_tags_total);
+		of_panel_draw_frame(&lay, font_index,
+			"MAP TAGS & SAFE GC MANAGER", hdr_right,
+			s_mtab_names, s_tb.map_tag_tab, s_tb.status,
+			"[Q/E] Cat  [DEL] Queue Delete+GC  [R] Swap Tag  [1] Lib  [3] Maps  [ESC] Back");
+
+		if (s_tb.budget_valid && s_tb.budget_limit > 0)
+		{
+			used_mb = (double)(s_tb.budget_used + s_tb.budget_bsp) / (1024.0 * 1024.0);
+			lim_mb = (double)s_tb.budget_limit / (1024.0 * 1024.0);
+		}
+		snprintf(b_txt, sizeof(b_txt),
+			"TAG BUDGET: %.1f/%.1f MB | LIVE:%d QUEUED:%d | [1] Lib  [2] Map  [3] Maps",
+			used_mb, lim_mb, s_tb.budget_live_tags, openforge_tag_gc_op_count());
+		draw_search_or_subbar(&lay, font_index, b_txt, s_tb.map_tag_filtered_count);
+
+		if (s_tb.map_tag_scroll > s_tb.map_tag_cursor) s_tb.map_tag_scroll = s_tb.map_tag_cursor;
+		if (s_tb.map_tag_cursor >= s_tb.map_tag_scroll + lay.max_visible_rows)
+			s_tb.map_tag_scroll = s_tb.map_tag_cursor - lay.max_visible_rows + 1;
+		if (s_tb.map_tag_scroll < 0) s_tb.map_tag_scroll = 0;
+
+		for (vis = 0; vis < lay.max_visible_rows; vis++)
+		{
+			int row = s_tb.map_tag_scroll + vis;
+			struct openforge_live_map_tag const *mt;
+			char const *leaf;
+			char const *swap_to;
+			int is_del;
+			char gtxt[5], val[64];
+			uint32_t col;
+			if (row >= s_tb.map_tag_filtered_count) break;
+			mt = &s_tb.map_tags[s_tb.map_tag_filtered[row]];
+			leaf = strrchr(mt->tag_path, '\\');
+			leaf = leaf ? (leaf + 1) : mt->tag_path;
+			is_del = openforge_tag_gc_is_deleted(mt->group_tag, mt->tag_path);
+			swap_to = openforge_tag_gc_swap_target(mt->group_tag, mt->tag_path);
+			format_tag_group(mt->group_tag, gtxt);
+			if (is_del)
+				snprintf(val, sizeof(val), "[DEL QUEUED] %s", gtxt);
+			else if (swap_to)
+			{
+				char const *sl = strrchr(swap_to, '\\');
+				snprintf(val, sizeof(val), "[SWAP->%s]", sl ? (sl + 1) : swap_to);
+			}
+			else
+				snprintf(val, sizeof(val), "[%s] LIVE", gtxt);
+
+			col = (row == s_tb.map_tag_cursor) ? 0xFFFFFFFFu :
+				(is_del ? 0xFFFF6E6Eu : (swap_to ? 0xFFFFD060u : 0xFFD8E6F8u));
+			of_panel_draw_row(&lay, font_index, vis, row == s_tb.map_tag_cursor, leaf, val, col);
+		}
+		of_panel_draw_scrollbar(&lay, s_tb.map_tag_filtered_count, s_tb.map_tag_scroll);
+		draw_preview_pane(&lay, font_index, NULL);
+		return;
 	}
 
 	/* ---------- Draw VIEW 1: Installed Maps Browser */
@@ -1202,13 +1640,21 @@ void openforge_tag_browser_draw(short win_x0, short win_y0, short win_x1, short 
 	snprintf(hdr_right, sizeof(hdr_right), "%d/%d",
 		s_tb.filtered_count, openforge_stock_index_count());
 	of_panel_draw_frame(&lay, font_index,
-		"TAG LIBRARY (XBOX + IMPORTED)", hdr_right,
+		s_tb.replace_mode ? "SWAP PICKER (CHOOSE REPLACEMENT)" : "TAG LIBRARY (XBOX + IMPORTED)",
+		hdr_right,
 		s_tab_names, s_tb.tab, s_tb.status,
-		"[Q/E] Tab  [/] Search  [PGUP/DN] Jump  [M] Maps  [ENTER] Pull  [ESC] Close");
+		s_tb.replace_mode
+			? "[ENTER/SPACE] Select Swap Target  [/] Search  [ESC] Cancel Swap"
+			: (s_tb.is_main_menu
+				? "[Q/E] Tab  [/] Search  [PGUP/DN] Jump  [3] Maps  [ENTER] Pull  [ESC] Close"
+				: "[Q/E] Tab  [/] Search  [2] Map Tags  [3] Maps  [ENTER] Pull  [ESC] Close"));
 
 	mf = (s_tb.map_filter > 0) ? openforge_stock_index_map_get(s_tb.map_filter - 1) : NULL;
-	snprintf(subbar_txt, sizeof(subbar_txt), "Source: <%s>  |  Map: <%s>  |  [/] Search  |  [M] Maps",
-		s_src_names[s_tb.src_filter], mf ? mf->map_name : "All Maps");
+	if (s_tb.replace_mode)
+		snprintf(subbar_txt, sizeof(subbar_txt), "REPLACING: %s  |  [/] Search replacement  |  [ENTER] Confirm Swap", s_tb.replace_old_path);
+	else
+		snprintf(subbar_txt, sizeof(subbar_txt), "Source: <%s>  |  Map: <%s>  |  [1] Lib%s  [3] Maps",
+			s_src_names[s_tb.src_filter], mf ? mf->map_name : "All Maps", s_tb.is_main_menu ? "" : "  [2] Map Tags");
 	draw_search_or_subbar(&lay, font_index, subbar_txt, s_tb.filtered_count);
 
 	if (s_tb.scroll > s_tb.cursor) s_tb.scroll = s_tb.cursor;

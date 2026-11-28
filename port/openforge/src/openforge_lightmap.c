@@ -114,6 +114,13 @@ static void lm_w32(void *p, uint32_t v)
 	b[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
+static void lm_wf32(void *p, float v)
+{
+	uint32_t u;
+	memcpy(&u, &v, 4u);
+	lm_w32(p, u);
+}
+
 static float lm_clampf(float v, float lo, float hi)
 {
 	return v < lo ? lo : (v > hi ? hi : v);
@@ -1525,6 +1532,256 @@ int openforge_lightmap_bake_into_ce(
 			}
 			free(rgba);
 			free(graded);
+		}
+	}
+	return 1;
+}
+
+static void lm_normalize_sun_vec(float const in_v[3], float out_v[3])
+{
+	float len;
+	out_v[0] = in_v ? in_v[0] : 0.45f;
+	out_v[1] = in_v ? in_v[1] : 0.45f;
+	out_v[2] = in_v ? in_v[2] : 0.77f;
+	len = sqrtf(out_v[0] * out_v[0] + out_v[1] * out_v[1] + out_v[2] * out_v[2]);
+	if (len > 0.0001f)
+	{
+		out_v[0] /= len;
+		out_v[1] /= len;
+		out_v[2] /= len;
+	}
+	else
+	{
+		out_v[0] = 0.0f;
+		out_v[1] = 0.0f;
+		out_v[2] = 1.0f;
+	}
+}
+
+int openforge_lightmap_sync_dynamic_normals_live(
+	float const sun_dir[3],
+	float const sun_color[3],
+	float const ambient_color[3],
+	float const shadow_color[3],
+	float shadow_strength)
+{
+	struct structure_bsp *sbsp = global_structure_bsp_get();
+	float dir_toward[3];
+	real_vector3d nvec;
+	uint32_t packed_n;
+	int32_t li, mi, vi;
+
+	if (!sbsp)
+		return 0;
+
+	lm_normalize_sun_vec(sun_dir, dir_toward);
+	nvec.i = dir_toward[0];
+	nvec.j = dir_toward[1];
+	nvec.k = dir_toward[2];
+	packed_n = (uint32_t)compress_real_vector3d_to_int32_clamp(&nvec);
+
+	/* Sync default_lighting (distant_lights[0].direction = FROM sun = -dir_toward) */
+	if (ambient_color)
+	{
+		sbsp->default_lighting.ambient_color.red = ambient_color[0];
+		sbsp->default_lighting.ambient_color.green = ambient_color[1];
+		sbsp->default_lighting.ambient_color.blue = ambient_color[2];
+	}
+	if (sbsp->default_lighting.distant_light_count > 0)
+	{
+		sbsp->default_lighting.distant_lights[0].direction.i = -dir_toward[0];
+		sbsp->default_lighting.distant_lights[0].direction.j = -dir_toward[1];
+		sbsp->default_lighting.distant_lights[0].direction.k = -dir_toward[2];
+		if (sun_color)
+		{
+			sbsp->default_lighting.distant_lights[0].color.red = sun_color[0];
+			sbsp->default_lighting.distant_lights[0].color.green = sun_color[1];
+			sbsp->default_lighting.distant_lights[0].color.blue = sun_color[2];
+		}
+	}
+	if (shadow_color)
+	{
+		float ss = lm_clampf(shadow_strength, 0.0f, 1.0f);
+		sbsp->default_lighting.shadow_color.red = shadow_color[0] * ss;
+		sbsp->default_lighting.shadow_color.green = shadow_color[1] * ss;
+		sbsp->default_lighting.shadow_color.blue = shadow_color[2] * ss;
+		sbsp->default_lighting.shadow_vector.i = -dir_toward[0];
+		sbsp->default_lighting.shadow_vector.j = -dir_toward[1];
+		sbsp->default_lighting.shadow_vector.k = -dir_toward[2];
+	}
+
+	/* Update radiosity normal on every BSP material lightmap vertex so dynamic objects
+	   standing over terrain cast shadows matching sun azimuth/elevation (object_lights.c) */
+	for (li = 0; li < sbsp->lightmaps.count; li++)
+	{
+		struct structure_lightmap *lm = TAG_BLOCK_GET_ELEMENT(&sbsp->lightmaps, li, struct structure_lightmap);
+		if (!lm) continue;
+		for (mi = 0; mi < lm->materials.count; mi++)
+		{
+			struct structure_material *mat = TAG_BLOCK_GET_ELEMENT(&lm->materials, mi, struct structure_material);
+			long vc, lvc;
+			if (!mat) continue;
+			vc = mat->vertices.count;
+			lvc = mat->lightmap_vertices.count;
+			if (vc <= 0 || lvc <= 0) continue;
+
+			if (mat->uncompressed_vertex_data.address &&
+				(uint64_t)mat->uncompressed_vertex_data.size >= (uint64_t)vc * 56u + (uint64_t)lvc * 20u)
+			{
+				uint8_t *base = (uint8_t *)mat->uncompressed_vertex_data.address + (uint64_t)vc * 56u;
+				for (vi = 0; vi < lvc; vi++)
+				{
+					uint8_t *lv = base + (uint64_t)vi * 20u;
+					lm_wf32(lv + 0u, dir_toward[0]);
+					lm_wf32(lv + 4u, dir_toward[1]);
+					lm_wf32(lv + 8u, dir_toward[2]);
+				}
+			}
+			if (mat->compressed_vertex_data.address &&
+				(uint64_t)mat->compressed_vertex_data.size >= (uint64_t)vc * 32u + (uint64_t)lvc * 8u)
+			{
+				uint8_t *base = (uint8_t *)mat->compressed_vertex_data.address + (uint64_t)vc * 32u;
+				for (vi = 0; vi < lvc; vi++)
+					lm_w32(base + (uint64_t)vi * 8u, packed_n);
+			}
+		}
+	}
+	return 1;
+}
+
+int openforge_lightmap_sync_dynamic_normals_ce(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_foff,
+	float const sun_dir[3],
+	float const sun_color[3],
+	float const ambient_color[3],
+	float const shadow_color[3],
+	float shadow_strength)
+{
+	int32_t bsp_cnt, bspi;
+	uint32_t bsp_ref_addr, bsp_arr_foff;
+	float dir_toward[3];
+	real_vector3d nvec;
+	uint32_t packed_n;
+
+	if (!out || !out->data || scnr_foff + sizeof(struct scenario) > out->size)
+		return 0;
+
+	lm_normalize_sun_vec(sun_dir, dir_toward);
+	nvec.i = dir_toward[0];
+	nvec.j = dir_toward[1];
+	nvec.k = dir_toward[2];
+	packed_n = (uint32_t)compress_real_vector3d_to_int32_clamp(&nvec);
+
+	(void)tag_data_offset;
+	bsp_cnt = lm_rs32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, structure_bsp_references) + 0u);
+	bsp_ref_addr = lm_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, structure_bsp_references) + 4u);
+	if (bsp_cnt <= 0 || bsp_ref_addr < OF_CE_TAG_BASE)
+		return 1;
+	bsp_arr_foff = tag_data_offset + (bsp_ref_addr - OF_CE_TAG_BASE);
+
+	for (bspi = 0; bspi < bsp_cnt; bspi++)
+	{
+		uint32_t beo = bsp_arr_foff + (uint32_t)bspi * 32u;
+		uint32_t bsp_foff, bsp_size, bsp_base_va, root_va, root_foff;
+		int32_t lms_cnt, li_idx;
+		uint32_t lms_va, lms_foff;
+		if (beo + 32u > out->size) break;
+		bsp_foff = lm_r32(out->data + beo + 0x00u);
+		bsp_size = lm_r32(out->data + beo + 0x04u);
+		bsp_base_va = lm_r32(out->data + beo + 0x08u);
+		if (bsp_foff < 0x800u || bsp_size < 0x200u || bsp_foff + bsp_size > out->size) continue;
+		root_va = lm_r32(out->data + bsp_foff + 0x00u);
+		if (root_va < bsp_base_va || root_va - bsp_base_va + sizeof(struct structure_bsp) > bsp_size) continue;
+		root_foff = bsp_foff + (root_va - bsp_base_va);
+
+		/* Update CE sbsp->default_lighting */
+		{
+			uint32_t dl = root_foff + (uint32_t)offsetof(struct structure_bsp, default_lighting);
+			if (ambient_color)
+			{
+				lm_wf32(out->data + dl + 0x00u, ambient_color[0]);
+				lm_wf32(out->data + dl + 0x04u, ambient_color[1]);
+				lm_wf32(out->data + dl + 0x08u, ambient_color[2]);
+			}
+			if (lm_rs32(out->data + dl + 0x0Cu) > 0)
+			{
+				if (sun_color)
+				{
+					lm_wf32(out->data + dl + 0x10u, sun_color[0]);
+					lm_wf32(out->data + dl + 0x14u, sun_color[1]);
+					lm_wf32(out->data + dl + 0x18u, sun_color[2]);
+				}
+				lm_wf32(out->data + dl + 0x1Cu, -dir_toward[0]);
+				lm_wf32(out->data + dl + 0x20u, -dir_toward[1]);
+				lm_wf32(out->data + dl + 0x24u, -dir_toward[2]);
+			}
+			if (shadow_color)
+			{
+				float ss = lm_clampf(shadow_strength, 0.0f, 1.0f);
+				lm_wf32(out->data + dl + 0x58u, shadow_color[0] * ss);
+				lm_wf32(out->data + dl + 0x5Cu, shadow_color[1] * ss);
+				lm_wf32(out->data + dl + 0x60u, shadow_color[2] * ss);
+				lm_wf32(out->data + dl + 0x64u, -dir_toward[0]);
+				lm_wf32(out->data + dl + 0x68u, -dir_toward[1]);
+				lm_wf32(out->data + dl + 0x6Cu, -dir_toward[2]);
+			}
+		}
+
+		lms_cnt = lm_rs32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 0u);
+		lms_va = lm_r32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 4u);
+		if (lms_cnt <= 0 || lms_va < bsp_base_va) continue;
+		lms_foff = bsp_foff + (lms_va - bsp_base_va);
+
+		for (li_idx = 0; li_idx < lms_cnt && lms_foff + (uint32_t)(li_idx + 1) * 0x20u <= bsp_foff + bsp_size; li_idx++)
+		{
+			uint32_t lm_foff = lms_foff + (uint32_t)li_idx * 0x20u;
+			int32_t mat_cnt = lm_rs32(out->data + lm_foff + 0x14u);
+			uint32_t mat_va = lm_r32(out->data + lm_foff + 0x18u);
+			int32_t mi;
+			if (mat_cnt <= 0 || mat_va < bsp_base_va) continue;
+			for (mi = 0; mi < mat_cnt; mi++)
+			{
+				uint32_t m_foff = bsp_foff + (mat_va - bsp_base_va) + (uint32_t)mi * (uint32_t)sizeof(struct structure_material);
+				int32_t vc, lvc, vi;
+				uint32_t uv_sz, uv_va, cv_sz, cv_va;
+				if (m_foff + sizeof(struct structure_material) > bsp_foff + bsp_size) break;
+				vc = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, vertices) + (uint32_t)offsetof(struct vertex_buffer, count));
+				lvc = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, lightmap_vertices) + (uint32_t)offsetof(struct vertex_buffer, count));
+				if (vc <= 0 || lvc <= 0) continue;
+
+				uv_sz = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 0u);
+				uv_va = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 0x0Cu);
+				if (uv_va >= bsp_base_va && (uint64_t)uv_sz >= (uint64_t)vc * 56u + (uint64_t)lvc * 20u)
+				{
+					uint32_t uv_foff = bsp_foff + (uv_va - bsp_base_va);
+					if (uv_foff + uv_sz <= bsp_foff + bsp_size)
+					{
+						uint32_t lv_base = uv_foff + (uint32_t)vc * 56u;
+						for (vi = 0; vi < lvc; vi++)
+						{
+							uint32_t lv = lv_base + (uint32_t)vi * 20u;
+							lm_wf32(out->data + lv + 0u, dir_toward[0]);
+							lm_wf32(out->data + lv + 4u, dir_toward[1]);
+							lm_wf32(out->data + lv + 8u, dir_toward[2]);
+						}
+					}
+				}
+
+				cv_sz = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, compressed_vertex_data) + 0u);
+				cv_va = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, compressed_vertex_data) + 0x0Cu);
+				if (cv_va >= bsp_base_va && (uint64_t)cv_sz >= (uint64_t)vc * 32u + (uint64_t)lvc * 8u)
+				{
+					uint32_t cv_foff = bsp_foff + (cv_va - bsp_base_va);
+					if (cv_foff + cv_sz <= bsp_foff + bsp_size)
+					{
+						uint32_t lv_base = cv_foff + (uint32_t)vc * 32u;
+						for (vi = 0; vi < lvc; vi++)
+							lm_w32(out->data + lv_base + (uint32_t)vi * 8u, packed_n);
+					}
+				}
+			}
 		}
 	}
 	return 1;

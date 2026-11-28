@@ -13,6 +13,7 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "objects/damage_resistances.h"
 #include "physics/collision_model_definitions.h"
 #include "scenario/scenario_definitions.h"
+#include "structures/structure_bsp_definitions.h"
 #include "sound/sound_definitions.h"
 #include "memory/data.h"
 #include "cache/cache_files.h"
@@ -35,6 +36,7 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_ui_panels.h"
 #include "openforge_mcc_hud_fix.h"
 #include "openforge_stock_index.h"
+#include "openforge_tag_gc.h"
 
 #include <math.h>
 
@@ -335,6 +337,7 @@ static void of_write_ofproj(
 			(int)v->respawn_seconds, (unsigned)v->color_perm, (unsigned)v->physics_mode);
 	}
 	openforge_env_write_ofproj(f);
+	openforge_tag_gc_write_ofproj(f);
 	openforge_mission_write_ofproj(f);
 	fclose(f);
 }
@@ -798,6 +801,19 @@ int openforge_baker_cli_maybe_run(void)
 				dst_path = argv[i + 2];
 				break;
 			}
+			if (strcmp(argv[i], "--openforge-tag-gc-test") == 0 && i + 3 < argc)
+			{
+				char gc_err[256] = "";
+				int gc_ok = openforge_tag_gc_run_self_test(
+					argv[i + 1], argv[i + 2], argv[i + 3], gc_err, sizeof(gc_err));
+				free(copy);
+				if (!gc_ok)
+				{
+					fprintf(stderr, "OPENFORGE TAG GC TEST FAIL: %s\n", gc_err[0] ? gc_err : "(unknown)");
+					exit(1);
+				}
+				exit(0);
+			}
 			if (strcmp(argv[i], "--openforge-phase6-test") == 0 && i + 4 < argc)
 			{
 				mode = 5;
@@ -836,6 +852,7 @@ int openforge_baker_cli_maybe_run(void)
 	/* Populate deterministic edit state */
 	openforge_variants_clear();
 	openforge_env_level_reset();
+	openforge_tag_gc_reset();
 	openforge_mission_level_reset();
 	openforge_stock_mission_reset();
 	openforge_audio_level_reset();
@@ -1096,16 +1113,56 @@ int openforge_baker_cli_maybe_run(void)
 	else if (mode == 2)
 	{
 		struct openforge_env_state *es = openforge_env_get_mut();
-		openforge_env_apply_twilight_preset();
+		char tmp_proj[560];
+		FILE *tf;
+		openforge_env_apply_winter_blizzard_preset();
 		es->rebake.active = 1;
-		es->rebake.blend = 0.65f;
+		es->rebake.blend = 0.55f;
 		es->lights[0].active = 1;
 		es->lights[0].type = OPENFORGE_LIGHT_POINT;
 		es->lights[0].pos[0] = 40.0f; es->lights[0].pos[1] = -95.0f; es->lights[0].pos[2] = 6.0f;
-		es->lights[0].color[0] = 1.0f; es->lights[0].color[1] = 0.45f; es->lights[0].color[2] = 0.25f;
-		es->lights[0].intensity = 1.5f;
+		es->lights[0].color[0] = 0.70f; es->lights[0].color[1] = 0.85f; es->lights[0].color[2] = 1.00f;
+		es->lights[0].intensity = 1.35f;
 		es->lights[0].radius = 28.0f;
 		es->lights[0].cast_shadows = 1;
+
+		/* Verify full v1.3.0 .ofproj write -> reset -> parse round-trip */
+		snprintf(tmp_proj, sizeof(tmp_proj), "%s.rt_test.ofproj", dst_path);
+		tf = fopen(tmp_proj, "wb");
+		if (!tf)
+		{
+			fprintf(stderr, "OPENFORGE ENV TEST FAIL: cannot open temp .ofproj %s\n", tmp_proj);
+			free(edits);
+			exit(1);
+		}
+		openforge_env_write_ofproj(tf);
+		fclose(tf);
+
+		openforge_env_reset();
+		tf = fopen(tmp_proj, "rb");
+		if (tf)
+		{
+			char lbuf[1024];
+			while (fgets(lbuf, sizeof(lbuf), tf))
+				openforge_env_parse_ofproj_line(lbuf);
+			fclose(tf);
+		}
+		remove(tmp_proj);
+
+		es = openforge_env_get_mut();
+		if (!es->sky_override || _stricmp(es->sky_tag_path, "levels\\b40\\b40 snowy sky") != 0 ||
+			!es->sun_override || fabsf(es->sun_azimuth_deg - 225.0f) > 0.5f ||
+			!es->cloud_override || !es->weather_override || _stricmp(es->weather_tag_path, "levels\\b40\\snow") != 0 ||
+			!es->wind_override || !es->mat_swaps_enabled || !es->mat_swaps[0].active ||
+			!es->frost_override || fabsf(es->frost_strength - 0.38f) > 0.05f || !es->lights[0].active)
+		{
+			fprintf(stderr, "OPENFORGE ENV TEST .OFPROJ ROUND-TRIP FAIL\n");
+			free(edits);
+			exit(1);
+		}
+		printf("  env_ofproj_roundtrip: sky=%d sun=%.0f cloud=%d rain=%d wind=%d mats=%d frost=%d PASS\n",
+			es->sky_override, es->sun_azimuth_deg, es->cloud_override,
+			es->weather_override, es->wind_override, es->mat_swaps_enabled, es->frost_override);
 	}
 	else if (mode == 6)
 	{
@@ -1398,6 +1455,82 @@ int openforge_baker_cli_maybe_run(void)
 			if (enc_cnt <= 0 || pal_cnt <= 0 || !has_ai_saved)
 			{
 				fprintf(stderr, "OPENFORGE BAKE TEST AI PERSISTENCE CHECK FAIL\n");
+				free(out_bytes);
+				exit(1);
+			}
+		}
+		if (mode == 2)
+		{
+			char gc_err[256] = "";
+			int has_snow_sky = 0, has_snow_rain = 0, has_snow_senv = 0;
+			int32_t wp_cnt = 0;
+			int wp_has_rain = 0, bound_clusters = 0;
+			for (i = 0; i < tcnt && toff + 0x28u + (uint32_t)(i + 1) * 32u <= out_size; i++)
+			{
+				uint32_t naddr = b_r32(out_bytes + toff + 0x28u + (uint32_t)i * 32u + 0x10u);
+				if (naddr >= OF_CE_TAG_BASE)
+				{
+					uint32_t noff = toff + (naddr - OF_CE_TAG_BASE);
+					if (noff < out_size)
+					{
+						char const *nm = (char const *)(out_bytes + noff);
+						if (_stricmp(nm, "levels\\b40\\b40 snowy sky") == 0) has_snow_sky = 1;
+						if (_stricmp(nm, "levels\\b40\\snow") == 0) has_snow_rain = 1;
+						if (_stricmp(nm, "levels\\b40\\shaders\\b40_cliff_snow") == 0) has_snow_senv = 1;
+					}
+				}
+			}
+			{
+				uint32_t scnr_handle = b_r32(out_bytes + toff + 0x04u);
+				uint16_t scnr_idx = (uint16_t)(scnr_handle & 0xFFFFu);
+				uint32_t scnr_va = b_r32(out_bytes + toff + 0x28u + (uint32_t)scnr_idx * 32u + 0x14u);
+				uint32_t scnr_foff = toff + (scnr_va - OF_CE_TAG_BASE);
+				int32_t bsp_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, structure_bsp_references) + 0u);
+				uint32_t bsp_va = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, structure_bsp_references) + 4u);
+				if (bsp_cnt > 0 && bsp_va >= OF_CE_TAG_BASE)
+				{
+					uint32_t beo = toff + (bsp_va - OF_CE_TAG_BASE);
+					uint32_t bf = b_r32(out_bytes + beo + 0x00u);
+					uint32_t bs = b_r32(out_bytes + beo + 0x04u);
+					uint32_t bva = b_r32(out_bytes + beo + 0x08u);
+					uint32_t rva = (bf + 4u <= out_size) ? b_r32(out_bytes + bf) : 0u;
+					if (rva >= bva && rva - bva + sizeof(struct structure_bsp) <= bs)
+					{
+						uint32_t rf = bf + (rva - bva);
+						uint32_t wp_va = b_r32(out_bytes + rf + (uint32_t)offsetof(struct structure_bsp, weather_palette) + 4u);
+						int32_t cl_cnt = b_rs32(out_bytes + rf + (uint32_t)offsetof(struct structure_bsp, clusters) + 0u);
+						uint32_t cl_va = b_r32(out_bytes + rf + (uint32_t)offsetof(struct structure_bsp, clusters) + 4u);
+						wp_cnt = b_rs32(out_bytes + rf + (uint32_t)offsetof(struct structure_bsp, weather_palette) + 0u);
+						if (wp_cnt > 0 && wp_va >= bva)
+						{
+							uint32_t wp0 = bf + (wp_va - bva);
+							if (wp0 + 0xF0u <= bf + bs && b_r32(out_bytes + wp0 + 0x2Cu) != 0xFFFFFFFFu)
+								wp_has_rain = 1;
+						}
+						if (cl_cnt > 0 && cl_va >= bva)
+						{
+							uint32_t cl_arr = bf + (cl_va - bva);
+							int32_t ci;
+							for (ci = 0; ci < cl_cnt && cl_arr + (uint32_t)(ci + 1) * sizeof(struct structure_cluster) <= bf + bs; ci++)
+							{
+								if ((int16_t)b_r16(out_bytes + cl_arr + (uint32_t)ci * sizeof(struct structure_cluster) + 8u) == 0)
+									bound_clusters++;
+							}
+						}
+					}
+				}
+			}
+			if (!openforge_tag_gc_verify_invariants(out_bytes, out_size, (uint32_t)tcnt, NULL, 0, gc_err, sizeof(gc_err)))
+			{
+				fprintf(stderr, "OPENFORGE ENV TEST INVARIANT FAIL: %s\n", gc_err);
+				free(out_bytes);
+				exit(1);
+			}
+			printf("  winter_blizzard_bake: snow_sky=%d snow_rain=%d snow_senv=%d wp_cnt=%ld wp_rain=%d bound_clusters=%d invariants=10/10\n",
+				has_snow_sky, has_snow_rain, has_snow_senv, (long)wp_cnt, wp_has_rain, bound_clusters);
+			if (!has_snow_sky || !has_snow_rain || !has_snow_senv || wp_cnt < 1 || !wp_has_rain || bound_clusters == 0)
+			{
+				fprintf(stderr, "OPENFORGE ENV TEST MISSING WINTER DONOR/BSP WEATHER DATA\n");
 				free(out_bytes);
 				exit(1);
 			}

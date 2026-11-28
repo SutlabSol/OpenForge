@@ -28,7 +28,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.2.0"
+    return "1.3.0"
 
 
 def build_release_zip(out_zip: Path) -> None:
@@ -88,6 +88,11 @@ def build_release_zip(out_zip: Path) -> None:
             "(alongside halo.exe, SDL3.dll, brokers.txt, masters.txt, and config.toml).\n\n"
             "Zero existing OpenCE files are overwritten.\n"
             "All OpenForge configs, asset packs, tag caches, and UI assets live inside OpenForge/.\n\n"
+            "New in v1.3.0:\n"
+            "- Safe Tag Deletion, Replacement/Swapping & Full 3-Tier GC (raw bitm/snd!, 4B tag compaction + 6-site pointer rebasing, and mod2 vertex/index pool repack) for CE v609 & MCC v13 with TagID-preserving 68B 'wind' tombstones\n"
+            "- [F9] Tag Manager upgraded with LIVE MAP TAGS view, CE/MCC Tag Budget meter, 3D preview + SAFE DELETE / GC IMPACT breakdown, [DEL] queue delete, and [R] swap picker\n"
+            "- [F7] World & Environment Studio overhauled into a clean 7-tab OF_PANEL_LEFT_INSPECTOR (SKY | FOG | SUN | LMAP | SND | WTHR | MATS)\n"
+            "- Live Sun Azimuth/Elevation + 3D Sun Gizmo + Synchronized Terrain Lightmap & Dynamic Object Shadows, Cloud Drift/Density, Live Rain+Wind Hot-Reload, BSP 'senv' Material Swaps, Frost Overlay, and 1-click WINTER BLIZZARD preset\n\n"
             "New in v1.2.0:\n"
             "- Deep Stock Campaign Mission Inspector & In-Place Overhaul Editor (triggers, AI encounters/squads/spawns/firing positions, recorded dropship paths, cutscene cameras, and HaloScript AST links/muting)\n"
             "- 3D Forge overlay layer presets ([J]), cross-reference links ([L]), quick-inspect hovered item ([X]), and index-safe mute/unmute ([DEL])\n"

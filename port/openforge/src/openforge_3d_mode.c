@@ -44,6 +44,7 @@ extern unsigned char skulls_effect_no_objects;
 #include "render/render.h"
 #include "render/render_cameras.h"
 #include "openforge_baker.h"
+#include "openforge_tag_gc.h"
 #include "openforge_test_mode.h"
 #include "text/draw_string.h"
 #include "text/font_group.h"
@@ -7505,6 +7506,8 @@ void forge_3d_reset_session_tracking(void)
 	g_forge.route_follow_live_index = -1;
 	forge_ai_routes_level_reset();
 	openforge_env_level_reset();
+	openforge_tag_gc_reset();
+	openforge_tag_gc_invalidate_live_cache();
 	openforge_mission_level_reset();
 	if (s_route_test_flying)
 		forge_ff_test_stop();

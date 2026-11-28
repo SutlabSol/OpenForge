@@ -19,15 +19,18 @@ extern "C" {
 
 #define OPENFORGE_ENV_MAX_SSCE 64
 #define OPENFORGE_ENV_MAX_TAG_CHOICES 128
+#define OPENFORGE_ENV_MAX_MAT_SWAPS 24
 
 enum openforge_env_tab
 {
 	OPENFORGE_ENV_TAB_SKY = 0,
 	OPENFORGE_ENV_TAB_FOG,
-	OPENFORGE_ENV_TAB_LIGHTING,
+	OPENFORGE_ENV_TAB_SUN,
+	OPENFORGE_ENV_TAB_LIGHTING = OPENFORGE_ENV_TAB_SUN,
 	OPENFORGE_ENV_TAB_LIGHTMAPS,
 	OPENFORGE_ENV_TAB_SOUND,
 	OPENFORGE_ENV_TAB_WEATHER,
+	OPENFORGE_ENV_TAB_MATERIALS,
 	OPENFORGE_ENV_TAB_COUNT
 };
 
@@ -51,15 +54,37 @@ struct openforge_sound_scenery_entry
 	char source_map[256];
 };
 
+struct openforge_env_mat_swap
+{
+	int active;
+	char orig_shader[256];
+	char new_shader[256];
+	char source_map[256];
+};
+
 struct openforge_env_state
 {
-	/* Sky */
+	/* Sky & Clouds */
 	int sky_override;
 	char sky_tag_path[256];
 	char sky_source_map[256];
 	int sky_cluster_target; /* -1 = all clusters */
 	float sun_tint[3];
 	float sun_intensity;
+	int cloud_override;
+	float cloud_density;
+	float cloud_drift_speed;
+	float cloud_drift_angle_deg;
+	float cloud_tint[3];
+
+	/* Sun & Synchronized Dynamic Shadows */
+	int sun_override;
+	float sun_azimuth_deg;
+	float sun_elevation_deg;
+	float sun_shadow_strength;
+	int sun_sync_lightmap;
+	int sun_sync_dynamic_shadows;
+	int sun_show_gizmo;
 
 	/* Fog */
 	int outdoor_override;
@@ -108,10 +133,24 @@ struct openforge_env_state
 	int weather_override;
 	char weather_tag_path[256];
 	char weather_source_map[256];
+	float weather_density;
+	float weather_flake_scale;
 	int wind_override;
+	char wind_tag_path[256];
+	char wind_source_map[256];
+	float wind_azimuth_deg;
+	float wind_speed;
 	float wind_dir[3];
 	float wind_vel_min;
 	float wind_vel_max;
+
+	/* BSP Surface Materials ('senv') & Toggleable Snow Frost Overlay */
+	int mat_swaps_enabled;
+	struct openforge_env_mat_swap mat_swaps[OPENFORGE_ENV_MAX_MAT_SWAPS];
+	int frost_override;
+	float frost_strength;
+	float frost_tint[3];
+	float frost_upward_bias;
 };
 
 struct forge_byte_buf;
@@ -123,6 +162,7 @@ void openforge_env_reset(void);
 void openforge_env_level_reset(void);
 void openforge_env_apply_twilight_preset(void);
 void openforge_env_apply_nightfall_preset(void);
+void openforge_env_apply_winter_blizzard_preset(void);
 void openforge_env_apply_live(void);
 
 void openforge_env_menu_open(void);
@@ -137,8 +177,8 @@ int openforge_env_parse_ofproj_line(char const *line);
 /* Vanilla CE v609 map baking hook */
 int openforge_env_bake_into_ce(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
-	uint32_t scnr_off,
+	uint32_t *io_tag_data_offset,
+	uint32_t *io_scnr_off,
 	char const *base_map_path);
 
 #ifdef __cplusplus

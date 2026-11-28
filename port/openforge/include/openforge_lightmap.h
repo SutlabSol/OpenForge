@@ -101,6 +101,26 @@ int openforge_lightmap_bake_into_ce(
 	struct openforge_bake_light const *lights,
 	int light_count);
 
+/* Sync dynamic object lighting/shadows (sbsp lightmap_vertices radiosity normals
+   + default_lighting) with Sun Azimuth/Elevation in live runtime & CE v609 bake.
+   sun_dir points TOWARD the sun (normalized). */
+int openforge_lightmap_sync_dynamic_normals_live(
+	float const sun_dir[3],
+	float const sun_color[3],
+	float const ambient_color[3],
+	float const shadow_color[3],
+	float shadow_strength);
+
+int openforge_lightmap_sync_dynamic_normals_ce(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_foff,
+	float const sun_dir[3],
+	float const sun_color[3],
+	float const ambient_color[3],
+	float const shadow_color[3],
+	float shadow_strength);
+
 #ifdef __cplusplus
 }
 #endif

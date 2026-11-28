@@ -562,6 +562,8 @@ int openforge_ui_clearance_run_self_test(void)
 		{ "Center Studio (7-tab Mission)", OF_PANEL_CENTER_BROWSER, 7, 0, 0 },
 		{ "Left Inspector (8-tab Mission + Subbar)", OF_PANEL_LEFT_INSPECTOR, 8, 0, 1 },
 		{ "Center Studio (8-tab Mission + Subbar)", OF_PANEL_CENTER_BROWSER, 8, 0, 1 },
+		{ "Center Tag Browser (8-tab Map Tags + Preview)", OF_PANEL_CENTER_BROWSER, 8, 1, 1 },
+		{ "Left Inspector (7-tab Env Studio + Subbar)", OF_PANEL_LEFT_INSPECTOR, 7, 0, 1 },
 		{ "Center Pack Vault (3-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 3, 0, 1 },
 		{ "Bottom Cutscene Timeline (3-tab)", OF_PANEL_BOTTOM_TIMELINE, 3, 0, 0 }
 	};

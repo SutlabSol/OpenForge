@@ -291,6 +291,8 @@ extern long port_tag_packs_map_count(long pack);
 extern const char *port_tag_packs_map(long pack, long index);
 static struct tag_import_donor *s_forge_pack_donor;
 static int s_forge_pack_donor_map = -1;
+static struct tag_import_donor *s_stock_idx_donor;
+static char s_stock_idx_donor_path[512];
 
 static void forge_pack_donor_close(void)
 {
@@ -298,6 +300,10 @@ static void forge_pack_donor_close(void)
 		tag_import_pack_close(s_forge_pack_donor);
 	s_forge_pack_donor = NULL;
 	s_forge_pack_donor_map = -1;
+	if (s_stock_idx_donor)
+		tag_import_pack_close(s_stock_idx_donor);
+	s_stock_idx_donor = NULL;
+	s_stock_idx_donor_path[0] = '\0';
 }
 
 extern long port_tag_profiles_baked_build(const long *profiles, const long *tags, long count, const char *archive);
@@ -3970,6 +3976,24 @@ static long load_native_xbox_tag_from_pack(
 	return root_handle;
 }
 
+static struct tag_import_donor *forge_stock_donor_of(char const *file_path)
+{
+	if (!file_path || !file_path[0])
+		return NULL;
+	if (s_stock_idx_donor && _stricmp(s_stock_idx_donor_path, file_path) == 0)
+		return s_stock_idx_donor;
+	if (s_stock_idx_donor)
+	{
+		tag_import_pack_close(s_stock_idx_donor);
+		s_stock_idx_donor = NULL;
+		s_stock_idx_donor_path[0] = '\0';
+	}
+	s_stock_idx_donor = tag_import_pack_open(NULL, file_path);
+	if (s_stock_idx_donor)
+		snprintf(s_stock_idx_donor_path, sizeof(s_stock_idx_donor_path), "%s", file_path);
+	return s_stock_idx_donor;
+}
+
 /* the pack's map open now: it is kept, a level's objects mostly coming from
 the same one, and let go with the level */
 static struct tag_import_donor *forge_pack_donor_of(int map_index)
@@ -4018,12 +4042,18 @@ static long load_native_xbox_tag_runtime(
 		if (handle != NONE)
 			return handle;
 	}
+	else if (s_forge_pack_donor && s_forge_pack_donor_map >= 0)
+	{
+		long handle = load_native_xbox_tag_from_pack(s_forge_pack_donor, req_group, req_path, out_actual_group);
+		if (handle != NONE)
+			return handle;
+	}
 	for (i = 0; i < count; i++)
 	{
 		struct tag_import_donor *donor;
 		long handle;
 
-		if (i == known)
+		if (i == known || (known < 0 && i == s_forge_pack_donor_map))
 			continue;
 		donor = forge_pack_donor_of(i);
 		handle = donor ? load_native_xbox_tag_from_pack(donor, req_group, req_path, out_actual_group) : NONE;
@@ -4673,12 +4703,15 @@ static long register_dynamic_cached_tag(uint32_t group_tag, char const *tag_path
 	if (native_idx != NONE)
 		return native_idx;
 
-	/* 2. Load default Xbox tag natively from Xbox map cache using OpenCE's exact tag schema & hardware format! */
-	native_idx = load_native_xbox_tag_runtime(group_tag, tag_path, out_actual_group);
-	if (native_idx != NONE)
-		return native_idx;
+	/* 2a. Fast-path hit against currently open stock index Xbox donor map (zero map re-opens) */
+	if (s_stock_idx_donor)
+	{
+		native_idx = load_native_xbox_tag_from_pack(s_stock_idx_donor, group_tag, tag_path, out_actual_group);
+		if (native_idx != NONE)
+			return native_idx;
+	}
 
-	/* 2b. Cross-map fallback across stock Xbox v5, Custom Edition v609/v7, and MCC v13 via openforge_stock_index */
+	/* 2b. O(1) Cross-map lookup via openforge_stock_index BEFORE scanning all Xbox pack maps */
 	{
 		int si;
 		if (!openforge_stock_index_ready())
@@ -4691,11 +4724,10 @@ static long register_dynamic_cached_tag(uint32_t group_tag, char const *tag_path
 			{
 				if (se->source_format == _openforge_fmt_xbox_v5)
 				{
-					struct tag_import_donor *xd = tag_import_pack_open(NULL, se->source_file);
+					struct tag_import_donor *xd = forge_stock_donor_of(se->source_file);
 					if (xd)
 					{
 						native_idx = load_native_xbox_tag_from_pack(xd, group_tag, tag_path, out_actual_group);
-						tag_import_pack_close(xd);
 						if (native_idx != NONE)
 							return native_idx;
 					}
@@ -4710,6 +4742,11 @@ static long register_dynamic_cached_tag(uint32_t group_tag, char const *tag_path
 			}
 		}
 	}
+
+	/* 2c. Fallback: scan openforge_stock pack maps when not resolved via stock index */
+	native_idx = load_native_xbox_tag_runtime(group_tag, tag_path, out_actual_group);
+	if (native_idx != NONE)
+		return native_idx;
 
 	/* 3. Negative-cache missing tag so subsequent frames do not re-scan disk */
 	if (s_dyn_tags.count < FORGE_MAX_DYNAMIC_TAGS)
@@ -8781,9 +8818,11 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 		fclose(f);
 	}
 
-	/* Load Mission Studio / quick-save identity from companion .ofproj if present (for pure CE v609 bakes) */
+	/* Load Mission Studio / Environment / Tag GC state from companion .ofproj if present */
 	{
 		extern int openforge_mission_parse_ofproj_line(char const *line);
+		extern int openforge_env_parse_ofproj_line(char const *line);
+		extern int openforge_tag_gc_parse_ofproj_line(char const *line);
 		char proj_path[560];
 		char *proj_txt = forge_read_sidecar_ofproj_text(map_name, proj_path, sizeof(proj_path));
 		if (proj_txt)
@@ -8797,7 +8836,14 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 			{
 				char *eol = strpbrk(cur, "\r\n");
 				if (eol) *eol = '\0';
-				if (cur[0]) openforge_mission_parse_ofproj_line(cur);
+				if (cur[0])
+				{
+					if (!openforge_tag_gc_parse_ofproj_line(cur) &&
+						!openforge_env_parse_ofproj_line(cur))
+					{
+						openforge_mission_parse_ofproj_line(cur);
+					}
+				}
 				if (!eol) break;
 				cur = eol + 1;
 				while (*cur == '\r' || *cur == '\n') cur++;
