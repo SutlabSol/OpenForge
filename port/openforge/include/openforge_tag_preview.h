@@ -26,6 +26,7 @@ void openforge_tag_preview_select(
 void openforge_tag_preview_clear(void);
 struct bitmap_data *openforge_tag_preview_picture(void);
 int openforge_tag_preview_has_model(void);
+int openforge_tag_preview_is_loading(void);
 
 #ifdef __cplusplus
 }

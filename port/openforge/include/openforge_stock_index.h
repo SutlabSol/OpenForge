@@ -90,6 +90,7 @@ struct openforge_stock_entry const *openforge_stock_index_get(int index);
 int openforge_stock_index_find(uint32_t group_tag, char const *tag_path);
 int openforge_stock_index_find_in_map(uint32_t group_tag, char const *tag_path, char const *source_map_or_null);
 int openforge_stock_index_has_stock_xbox(uint32_t group_tag, char const *tag_path);
+int openforge_stock_index_has_entry_in_cache(uint32_t group_tag, char const *tag_path, uint32_t source_format, char const *source_file_or_null);
 int openforge_stock_index_run_self_test(char *err, size_t err_cap);
 
 int openforge_installed_maps_refresh(void);

@@ -52,6 +52,7 @@ lazy single-map donor reader.
 extern int config_boolean(char const *name);
 extern void openforge_loading_screen_begin(void);
 extern void openforge_loading_screen_update(float progress);
+extern void openforge_loading_screen_update_status(float progress, char const *status_text);
 extern void openforge_loading_screen_end(void);
 extern void platform_translate_path(char const *xbox_path, char *host_path, unsigned long host_path_size);
 extern void *forge_host_fopen(char const *path, char const *mode);
@@ -1360,7 +1361,11 @@ static void run_index_scan_internal(int force_rescan, int include_custom_and_mcc
 			float base = (scan_total > 0) ? (0.02f + 0.94f * ((float)i / (float)scan_total)) : 0.0f;
 			float span = (scan_total > 0) ? (0.94f / (float)scan_total) : 0.0f;
 			if (scan_total > 0)
-				openforge_loading_screen_update(base);
+			{
+				char msg[128];
+				snprintf(msg, sizeof(msg), "INDEXING MAPS (%d / %d): %s", i + 1, scan_total, cands[i].leaf_name);
+				openforge_loading_screen_update_status(base, msg);
+			}
 			scan_map_file_into(cands[i].full_path, cands[i].leaf_name, base, span, &target);
 		}
 		free(cands);
@@ -1447,6 +1452,48 @@ int openforge_stock_index_find_in_map(uint32_t group_tag, char const *tag_path, 
 int openforge_stock_index_find(uint32_t group_tag, char const *tag_path)
 {
 	return openforge_stock_index_find_in_map(group_tag, tag_path, NULL);
+}
+
+int openforge_stock_index_has_entry_in_cache(uint32_t group_tag, char const *tag_path, uint32_t source_format, char const *source_file_or_null)
+{
+	uint32_t slot;
+	int i;
+
+	if (!tag_path || !tag_path[0] || !s_entries || s_entry_count <= 0)
+		return 0;
+
+	/* Fast O(1) lookup by (group_tag, source_format, tag_path) */
+	slot = (uint32_t)(hash_entry_key(group_tag, source_format, tag_path) & (OFSI_HASH_BUCKETS - 1));
+	while (s_hash_buckets[slot] >= 0)
+	{
+		struct openforge_stock_entry const *ex = &s_entries[s_hash_buckets[slot]];
+		if (ex->group_tag == group_tag &&
+			ex->source_format == source_format &&
+			_stricmp(ex->tag_path, tag_path) == 0)
+		{
+			if (!source_file_or_null || !source_file_or_null[0] ||
+				(ex->flags & OFSI_ENTRY_FLAG_MANUAL) ||
+				_stricmp(ex->source_file, source_file_or_null) == 0)
+			{
+				return 1;
+			}
+		}
+		slot = (slot + 1u) & (OFSI_HASH_BUCKETS - 1);
+	}
+
+	if (source_file_or_null && source_file_or_null[0])
+	{
+		for (i = 0; i < s_entry_count; i++)
+		{
+			if (s_entries[i].group_tag == group_tag &&
+				_stricmp(s_entries[i].source_file, source_file_or_null) == 0 &&
+				_stricmp(s_entries[i].tag_path, tag_path) == 0)
+			{
+				return 1;
+			}
+		}
+	}
+	return 0;
 }
 
 /* ---------- Fast Header-Peek Installed Maps Catalog (Zero Decompression) ---------- */
@@ -1591,7 +1638,12 @@ int openforge_map_inspect_open(char const *file_path, char const *leaf_name)
 		}
 	}
 	if (need_loading_ui)
+	{
+		char msg[128];
+		snprintf(msg, sizeof(msg), "OPENING MAP: %s", leaf_name ? leaf_name : file_path);
 		openforge_loading_screen_begin();
+		openforge_loading_screen_update_status(0.05f, msg);
+	}
 
 	target.into_inspector = 1;
 	target.record_stock_hashes = 0;
@@ -1601,6 +1653,18 @@ int openforge_map_inspect_open(char const *file_path, char const *leaf_name)
 	if (need_loading_ui)
 		openforge_loading_screen_end();
 	return s_inspect_count > 0;
+}
+
+static void ofsi_import_progress_cb(int done, int total, char const *phase, void *user)
+{
+	char const *mname = (char const *)user;
+	float frac = (total > 0) ? (0.12f + 0.80f * ((float)done / (float)total)) : 0.50f;
+	char msg[160];
+	if (frac < 0.05f) frac = 0.05f;
+	if (frac > 0.96f) frac = 0.96f;
+	snprintf(msg, sizeof(msg), "%s: %d / %d (%s)",
+		phase ? phase : "IMPORTING TAGS", done, total, mname ? mname : "map");
+	openforge_loading_screen_update_status(frac, msg);
 }
 
 void openforge_map_inspect_close(void)
@@ -1688,21 +1752,30 @@ int openforge_stock_index_import_inspected_indices(
 
 	if (all_cnt > 0)
 	{
+		char msg[160];
+		openforge_loading_screen_begin();
+		snprintf(msg, sizeof(msg), "SAVING TAG CACHE: %d tags (%s)", all_cnt, s_inspect_map_name);
+		openforge_loading_screen_update_status(0.08f, msg);
 		save_manual_binary_cache();
-		openforge_shared_pool_ingest_donor_tags(
+		openforge_shared_pool_ingest_donor_tags_ex(
 			s_inspect_file,
 			s_inspect_format,
 			all_groups,
 			all_paths,
 			all_cnt,
 			NULL,
-			out_dedup);
+			out_dedup,
+			ofsi_import_progress_cb,
+			s_inspect_map_name);
 		if (pal_cnt > 0)
 		{
+			snprintf(msg, sizeof(msg), "ADDING %d TAGS TO PALETTE (%s)", pal_cnt, s_inspect_map_name);
+			openforge_loading_screen_update_status(0.95f, msg);
 			forge_import_tags_batch_to_palette(
 				pal_groups, pal_paths,
 				s_inspect_map_name, s_inspect_file, s_inspect_format, pal_cnt);
 		}
+		openforge_loading_screen_end();
 	}
 
 	free(all_groups);

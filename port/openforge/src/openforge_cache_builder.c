@@ -7415,6 +7415,150 @@ static void cb_undo_previous_flg1_edits(
 	}
 }
 
+static short cb_map_forge_team_to_engine(int16_t forge_team)
+{
+	switch (forge_team)
+	{
+	case 0:  return 1; /* _game_team_player / human */
+	case 1:  return 1; /* player */
+	case 2:  return 2; /* human */
+	case 3:  return 3; /* covenant */
+	case 4:  return 4; /* flood */
+	case 5:  return 5; /* sentinel */
+	default: return 3; /* covenant */
+	}
+}
+
+static void openforge_cb_bake_forge_ai_spawns(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_off,
+	struct forge_scenario_edit_state const *edits)
+{
+	int32_t i;
+	uint32_t scnr_foff;
+
+	if (!out || !out->data || !edits || edits->ai_spawn_count <= 0)
+		return;
+
+	for (i = 0; i < edits->ai_spawn_count; i++)
+	{
+		struct forge_ai_spawn_entry const *ai = &edits->ai_spawns[i];
+		char const *src_map = NULL;
+		int32_t actv_idx, a;
+		int16_t pal_idx;
+		uint32_t enc_foff, sq_foff, stl_foff, fp_foff;
+		int k;
+		uint16_t sq_flags = 0u;
+
+		if (!ai->active || !ai->actor_variant_path[0])
+			continue;
+
+		for (a = 0; a < edits->ai_actor_count; a++)
+		{
+			if (edits->ai_actors[a].group_tag == 'actv' &&
+				edits->ai_actors[a].path[0] &&
+				_stricmp(edits->ai_actors[a].path, ai->actor_variant_path) == 0 &&
+				edits->ai_actors[a].map[0])
+			{
+				src_map = edits->ai_actors[a].map;
+				break;
+			}
+		}
+
+		actv_idx = openforge_cb_import_donor_tag(
+			out, tag_data_offset, scnr_off, 'actv', ai->actor_variant_path, src_map);
+		if (actv_idx < 0)
+			continue;
+
+		scnr_foff = tag_data_offset + scnr_off;
+		pal_idx = openforge_cb_ensure_palette(
+			out, tag_data_offset, scnr_foff,
+			(uint32_t)offsetof(struct scenario, ai_actor_palette),
+			actv_idx);
+		if (pal_idx < 0)
+			continue;
+
+		scnr_foff = tag_data_offset + scnr_off;
+		enc_foff = openforge_cb_append_element(
+			out, tag_data_offset, scnr_foff,
+			(uint32_t)offsetof(struct scenario, ai_encounters), 0xB0u);
+		if (!enc_foff || !out->data)
+			continue;
+
+		snprintf((char *)(out->data + enc_foff), 32, "forge_ai_%02d", (int)i);
+		write_u16(out->data + enc_foff + 0x24u, (uint16_t)cb_map_forge_team_to_engine(ai->team));
+		write_u16(out->data + enc_foff + 0x2Au, 0u);
+		write_u16(out->data + enc_foff + 0x7Eu, 0u);
+
+		sq_foff = buf_alloc(out, 0xE8u, 4u);
+		stl_foff = buf_alloc(out, 0x1Cu, 4u);
+		fp_foff = buf_alloc(out, 8u * 0x18u, 4u);
+		if (!sq_foff || !stl_foff || !fp_foff || !out->data)
+			continue;
+
+		/* Note: buf_alloc may realloc out->data, so fetch enc_foff from scenario.ai_encounters tail */
+		scnr_foff = tag_data_offset + scnr_off;
+		{
+			int32_t enc_cnt = read_s32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, ai_encounters) + 0x00u);
+			uint32_t enc_addr = read_u32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, ai_encounters) + 0x04u);
+			if (enc_cnt <= 0 || enc_addr < CE_TAG_BASE_ADDR)
+				continue;
+			enc_foff = tag_data_offset + (enc_addr - CE_TAG_BASE_ADDR) + (uint32_t)(enc_cnt - 1) * 0xB0u;
+		}
+
+		write_u32(out->data + enc_foff + 0x80u + 0u, 1u);
+		write_u32(out->data + enc_foff + 0x80u + 4u, CE_TAG_BASE_ADDR + (sq_foff - tag_data_offset));
+		write_u32(out->data + enc_foff + 0x98u + 0u, 8u);
+		write_u32(out->data + enc_foff + 0x98u + 4u, CE_TAG_BASE_ADDR + (fp_foff - tag_data_offset));
+
+		if (ai->respawn_total > 0 || ai->respawn_alive > 0)
+			sq_flags |= (1u << 2); /* _squad_respawn_enabled_bit */
+		snprintf((char *)(out->data + sq_foff), 32, "sq_%02d", (int)i);
+		write_u16(out->data + sq_foff + 0x20u, (uint16_t)pal_idx);
+		write_u16(out->data + sq_foff + 0x22u, 0xFFFFu);
+		write_u16(out->data + sq_foff + 0x24u, 7u); /* _ai_initial_state_guarding */
+		write_u16(out->data + sq_foff + 0x26u, 7u); /* _ai_return_state_guarding */
+		write_u16(out->data + sq_foff + 0x28u, 0u);
+		write_u16(out->data + sq_foff + 0x2Au, sq_flags);
+		write_u16(out->data + sq_foff + 0x4Eu, 0xFFFFu);
+		{
+			int16_t ucnt = (ai->unit_count > 0) ? ai->unit_count : 1;
+			write_u16(out->data + sq_foff + 0x7Cu, (uint16_t)ucnt);
+			write_u16(out->data + sq_foff + 0x7Eu, (uint16_t)ucnt);
+		}
+		write_u16(out->data + sq_foff + 0x84u, (uint16_t)(ai->respawn_alive > 0 ? ai->respawn_alive : 0));
+		write_u16(out->data + sq_foff + 0x86u, (uint16_t)(ai->respawn_alive > 0 ? ai->respawn_alive : 0));
+		write_u16(out->data + sq_foff + 0x88u, (uint16_t)ai->respawn_total);
+		write_f32(out->data + sq_foff + 0x8Cu, (float)(ai->respawn_delay_seconds > 0 ? ai->respawn_delay_seconds : 5));
+		write_f32(out->data + sq_foff + 0x90u, (float)(ai->respawn_delay_seconds > 0 ? ai->respawn_delay_seconds : 5));
+		write_u32(out->data + sq_foff + 0xD0u + 0u, 1u);
+		write_u32(out->data + sq_foff + 0xD0u + 4u, CE_TAG_BASE_ADDR + (stl_foff - tag_data_offset));
+
+		write_f32(out->data + stl_foff + 0x00u, ai->x);
+		write_f32(out->data + stl_foff + 0x04u, ai->y);
+		write_f32(out->data + stl_foff + 0x08u, ai->z);
+		write_f32(out->data + stl_foff + 0x0Cu, ai->yaw);
+		write_u16(out->data + stl_foff + 0x10u, 0u);
+		out->data[stl_foff + 0x12u] = 0xFFu;
+		write_u16(out->data + stl_foff + 0x14u, 7u);
+		write_u16(out->data + stl_foff + 0x16u, 7u);
+		write_u16(out->data + stl_foff + 0x18u, (uint16_t)pal_idx);
+		write_u16(out->data + stl_foff + 0x1Au, 0xFFFFu);
+
+		for (k = 0; k < 8; k++)
+		{
+			float ang = (float)k * (6.2831853f / 8.0f);
+			uint32_t fo = fp_foff + (uint32_t)k * 0x18u;
+			write_f32(out->data + fo + 0x00u, ai->x + cosf(ang) * 4.0f);
+			write_f32(out->data + fo + 0x04u, ai->y + sinf(ang) * 4.0f);
+			write_f32(out->data + fo + 0x08u, ai->z);
+			write_u16(out->data + fo + 0x0Cu, 0u);
+			write_u32(out->data + fo + 0x14u, 0xFFFFFFFFu);
+		}
+	}
+}
+
 int openforge_ce_bake_from_buffer(
 	uint8_t const *ce_base_data,
 	uint32_t ce_base_size,
@@ -7537,8 +7681,9 @@ int openforge_ce_bake_from_buffer(
 	buf_init(&extra_strips, 32768u);
 	cb_reset_deferred_media();
 
-	/* Pre-scan non-native placed objects and collect their .ocetags or Xbox model vertices & triangle strips */
-	if (edits && edits->placed_object_count > 0 && orig_vtx_off >= 0x800u && orig_idx_off <= base_map.tag_data_offset)
+	/* Pre-scan non-native placed objects and AI spawns, collecting .ocetags or Xbox/MCC model vertices & triangle strips */
+	if (edits && (edits->placed_object_count > 0 || edits->ai_spawn_count > 0) &&
+		orig_vtx_off >= 0x800u && orig_idx_off <= base_map.tag_data_offset)
 	{
 		pending_objs = (struct forge_pending_bake_obj *)calloc(128, sizeof(struct forge_pending_bake_obj));
 		if (pending_objs)
@@ -7746,6 +7891,82 @@ int openforge_ce_bake_from_buffer(
 								forge_source_map_close(&xmap);
 							}
 						}
+					}
+				}
+			}
+
+			for (i = 0; i < edits->ai_spawn_count && pending_count < 128; i++)
+			{
+				struct forge_ai_spawn_entry const *ai = &edits->ai_spawns[i];
+				char xbox_path[512];
+				int already = 0;
+				int32_t a;
+
+				if (!ai->active || !ai->actor_variant_path[0])
+					continue;
+				if (src_map_find_tag_or_variant(&base_map, 'actv', ai->actor_variant_path) >= 0)
+					continue;
+				for (j = 0; j < pending_count; j++)
+				{
+					if (pending_objs[j].group_tag == 'actv' &&
+						_stricmp(pending_objs[j].tag_path, ai->actor_variant_path) == 0)
+					{
+						already = 1;
+						break;
+					}
+				}
+				if (already)
+					continue;
+
+				xbox_path[0] = '\0';
+				for (a = 0; a < edits->ai_actor_count; a++)
+				{
+					if (edits->ai_actors[a].group_tag == 'actv' &&
+						edits->ai_actors[a].path[0] &&
+						_stricmp(edits->ai_actors[a].path, ai->actor_variant_path) == 0 &&
+						edits->ai_actors[a].map[0])
+					{
+						snprintf(xbox_path, sizeof(xbox_path), "%s", edits->ai_actors[a].map);
+						break;
+					}
+				}
+				if (!xbox_path[0] &&
+					!cb_find_xbox_donor_map_for_tag('actv', ai->actor_variant_path, xbox_path, sizeof(xbox_path)))
+					continue;
+
+				if (cb_peek_map_version(xbox_path) == 13u)
+				{
+					struct forge_pending_bake_obj *pobj = &pending_objs[pending_count];
+					memset(pobj, 0, sizeof(*pobj));
+					pobj->group_tag = 'actv';
+					snprintf(pobj->tag_path, sizeof(pobj->tag_path), "%s", ai->actor_variant_path);
+					snprintf(pobj->xbox_map_path, sizeof(pobj->xbox_map_path), "%s", xbox_path);
+					pobj->vault_profile_idx = -1;
+					pobj->vault_tag_idx = -1;
+					pobj->baked_tag_idx = -1;
+					if (cb_prescan_mcc_models(xbox_path, 'actv', ai->actor_variant_path, pobj, &extra_verts, &extra_strips))
+						pending_count++;
+				}
+				else
+				{
+					struct forge_source_map xmap;
+					if (forge_source_map_open(xbox_path, &xmap))
+					{
+						int32_t root_idx = src_map_find_tag_or_variant(&xmap, 'actv', ai->actor_variant_path);
+						if (root_idx >= 0)
+						{
+							struct forge_pending_bake_obj *pobj = &pending_objs[pending_count];
+							memset(pobj, 0, sizeof(*pobj));
+							pobj->group_tag = 'actv';
+							snprintf(pobj->tag_path, sizeof(pobj->tag_path), "%s", ai->actor_variant_path);
+							snprintf(pobj->xbox_map_path, sizeof(pobj->xbox_map_path), "%s", xbox_path);
+							pobj->vault_profile_idx = -1;
+							pobj->vault_tag_idx = -1;
+							pobj->baked_tag_idx = -1;
+							cb_prescan_xbox_models(&xmap, root_idx, pobj, &extra_verts, &extra_strips);
+							pending_count++;
+						}
+						forge_source_map_close(&xmap);
 					}
 				}
 			}
@@ -8214,6 +8435,10 @@ int openforge_ce_bake_from_buffer(
 
 	/* Phase 3: Bake World & Environment Studio edits (sky, fog, lighting, lightmaps, sound, weather) */
 	openforge_env_bake_into_ce(&out, tag_data_offset, scnr_off, base_map_path);
+	scnr_foff = tag_data_offset + scnr_off;
+
+	/* Bake Forge AI spawns natively into scenario ai_encounters + ai_actor_palette + firing_positions */
+	openforge_cb_bake_forge_ai_spawns(&out, tag_data_offset, scnr_off, edits);
 	scnr_foff = tag_data_offset + scnr_off;
 
 	/* Phase 4: Bake Mission Studio audio, triggers, AI encounters, cutscenes, dropships & HaloScript */

@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_PACKS.C
  *
- * Phase 6 / v1.1.0: Content-Addressed Zstd/Zlib Community Asset Pack (.ofpack) Store,
+ * Phase 6 / v1.1.1: Content-Addressed Zstd/Zlib Community Asset Pack (.ofpack) Store,
  * Shared Dedup Pool (OpenForge/cache/shared.ofti + shared.oftp),
  * Schema-Guided Sub-Tag Dependency Deduplication (Stock Xbox Stripping),
  * Palette/Baker Integration & Creator Export Wizard.
@@ -80,11 +80,64 @@ static struct
 	int catalog_count;
 
 	struct ofti_disk_rec *cache_recs;
+	int32_t *cache_hash;
 	uint32_t cache_rec_count;
 	uint64_t shared_pool_bytes;
 	uint32_t manual_dedup_hits;
 	uint64_t manual_bytes_saved;
 } s_pk;
+
+#define OF_PACK_HASH_BUCKETS 65536u
+static FILE *s_batch_oftp = NULL;
+static char s_batch_oftp_path[540] = "";
+
+static uint32_t pk_cache_hash_slot(uint64_t fnv, uint32_t crc, uint32_t raw_sz)
+{
+	return (uint32_t)(fnv ^ (fnv >> 32) ^ ((uint64_t)crc * 2654435761ULL) ^ raw_sz) & (OF_PACK_HASH_BUCKETS - 1u);
+}
+
+static void pk_cache_hash_rebuild(void)
+{
+	uint32_t i;
+	if (!s_pk.cache_hash)
+		return;
+	memset(s_pk.cache_hash, -1, OF_PACK_HASH_BUCKETS * sizeof(int32_t));
+	for (i = 0; i < s_pk.cache_rec_count; i++)
+	{
+		uint32_t slot = pk_cache_hash_slot(s_pk.cache_recs[i].fnv1a_64, s_pk.cache_recs[i].crc32, s_pk.cache_recs[i].raw_size);
+		while (s_pk.cache_hash[slot] >= 0)
+			slot = (slot + 1u) & (OF_PACK_HASH_BUCKETS - 1u);
+		s_pk.cache_hash[slot] = (int32_t)i;
+	}
+}
+
+static int32_t pk_cache_hash_find(uint64_t fnv, uint32_t crc, uint32_t raw_sz)
+{
+	uint32_t slot;
+	if (!s_pk.cache_hash || s_pk.cache_rec_count == 0)
+		return -1;
+	slot = pk_cache_hash_slot(fnv, crc, raw_sz);
+	while (s_pk.cache_hash[slot] >= 0)
+	{
+		int32_t idx = s_pk.cache_hash[slot];
+		struct ofti_disk_rec const *r = &s_pk.cache_recs[idx];
+		if (r->raw_size == raw_sz && r->fnv1a_64 == fnv && r->crc32 == crc)
+			return idx;
+		slot = (slot + 1u) & (OF_PACK_HASH_BUCKETS - 1u);
+	}
+	return -1;
+}
+
+static void pk_cache_hash_insert(int32_t idx)
+{
+	uint32_t slot;
+	if (!s_pk.cache_hash || idx < 0 || (uint32_t)idx >= s_pk.cache_rec_count)
+		return;
+	slot = pk_cache_hash_slot(s_pk.cache_recs[idx].fnv1a_64, s_pk.cache_recs[idx].crc32, s_pk.cache_recs[idx].raw_size);
+	while (s_pk.cache_hash[slot] >= 0)
+		slot = (slot + 1u) & (OF_PACK_HASH_BUCKETS - 1u);
+	s_pk.cache_hash[slot] = idx;
+}
 
 static int pk_ensure_alloc(void)
 {
@@ -92,7 +145,13 @@ static int pk_ensure_alloc(void)
 		s_pk.entries = (struct openforge_pack_entry *)calloc(OF_PACK_MAX_ENTRIES, sizeof(*s_pk.entries));
 	if (!s_pk.cache_recs)
 		s_pk.cache_recs = (struct ofti_disk_rec *)calloc(OF_PACK_MAX_CACHE_RECORDS, sizeof(*s_pk.cache_recs));
-	return (s_pk.entries != NULL && s_pk.cache_recs != NULL);
+	if (!s_pk.cache_hash)
+	{
+		s_pk.cache_hash = (int32_t *)malloc(OF_PACK_HASH_BUCKETS * sizeof(int32_t));
+		if (s_pk.cache_hash)
+			memset(s_pk.cache_hash, -1, OF_PACK_HASH_BUCKETS * sizeof(int32_t));
+	}
+	return (s_pk.entries != NULL && s_pk.cache_recs != NULL && s_pk.cache_hash != NULL);
 }
 
 static void pk_reset_state_keep_allocs(void)
@@ -111,6 +170,8 @@ static void pk_reset_state_keep_allocs(void)
 	s_pk.catalog_count = 0;
 	if (s_pk.cache_recs)
 		memset(s_pk.cache_recs, 0, OF_PACK_MAX_CACHE_RECORDS * sizeof(*s_pk.cache_recs));
+	if (s_pk.cache_hash)
+		memset(s_pk.cache_hash, -1, OF_PACK_HASH_BUCKETS * sizeof(int32_t));
 	s_pk.cache_rec_count = 0;
 	s_pk.shared_pool_bytes = 0;
 	s_pk.manual_dedup_hits = 0;
@@ -342,6 +403,46 @@ static void pk_cache_load(char const *cache_dir_opt)
 		s_pk.cache_rec_count++;
 	}
 	fclose(f);
+	pk_cache_hash_rebuild();
+}
+
+static void pk_cache_batch_begin(char const *cache_dir_opt)
+{
+	char ofti_path[540], oftp_path[540];
+	if (s_batch_oftp)
+		return;
+	pk_ensure_dirs(cache_dir_opt);
+	pk_cache_paths(cache_dir_opt, ofti_path, sizeof(ofti_path), oftp_path, sizeof(oftp_path));
+	s_batch_oftp = fopen(oftp_path, "r+b");
+	if (!s_batch_oftp)
+	{
+		uint8_t phdr[8];
+		s_batch_oftp = fopen(oftp_path, "w+b");
+		if (s_batch_oftp)
+		{
+			pk_w32(phdr + 0, OF_OFTP_MAGIC);
+			pk_w32(phdr + 4, 1u);
+			fwrite(phdr, 1, sizeof(phdr), s_batch_oftp);
+			s_pk.shared_pool_bytes = 8u;
+		}
+	}
+	if (s_batch_oftp)
+	{
+		fseek(s_batch_oftp, 0, SEEK_END);
+		s_pk.shared_pool_bytes = (uint64_t)ftell(s_batch_oftp);
+		snprintf(s_batch_oftp_path, sizeof(s_batch_oftp_path), "%s", oftp_path);
+	}
+}
+
+static void pk_cache_batch_end(void)
+{
+	if (s_batch_oftp)
+	{
+		fflush(s_batch_oftp);
+		fclose(s_batch_oftp);
+		s_batch_oftp = NULL;
+		s_batch_oftp_path[0] = '\0';
+	}
 }
 
 static int pk_cache_save(char const *cache_dir_opt)
@@ -383,9 +484,10 @@ static int pk_cache_save(char const *cache_dir_opt)
 	return 1;
 }
 
-static int pk_compress_zlib_best(
+static int pk_compress_zlib_level(
 	uint8_t const *raw,
 	uint32_t raw_sz,
+	int level,
 	uint8_t **out_comp,
 	uint32_t *out_comp_sz,
 	uint32_t *out_codec)
@@ -406,7 +508,7 @@ static int pk_compress_zlib_best(
 	if (!dst)
 		return 0;
 	memset(&z, 0, sizeof(z));
-	if (deflateInit(&z, Z_BEST_COMPRESSION) != Z_OK)
+	if (deflateInit(&z, level) != Z_OK)
 	{
 		free(dst);
 		return 0;
@@ -453,46 +555,55 @@ static int pk_cache_ingest_chunk(
 	char ofti_path[540], oftp_path[540];
 	FILE *fp;
 	uint64_t write_off;
-	uint32_t i;
+	int32_t found_idx;
+	int close_fp = 0;
 
 	if (!pk_ensure_alloc())
 		return 0;
 	if (out_dedup_hit) *out_dedup_hit = 0;
-	for (i = 0; i < s_pk.cache_rec_count; i++)
+	found_idx = pk_cache_hash_find(fnv, crc, raw_sz);
+	if (found_idx >= 0)
 	{
-		struct ofti_disk_rec *r = &s_pk.cache_recs[i];
-		if (r->raw_size == raw_sz && r->fnv1a_64 == fnv && r->crc32 == crc)
-		{
-			r->ref_count++;
-			if (out_dedup_hit) *out_dedup_hit = 1;
-			return 1;
-		}
+		s_pk.cache_recs[found_idx].ref_count++;
+		if (out_dedup_hit) *out_dedup_hit = 1;
+		return 1;
 	}
 
 	if (s_pk.cache_rec_count >= OF_PACK_MAX_CACHE_RECORDS)
 		return 0;
 
-	pk_ensure_dirs(cache_dir_opt);
-	pk_cache_paths(cache_dir_opt, ofti_path, sizeof(ofti_path), oftp_path, sizeof(oftp_path));
-	fp = fopen(oftp_path, "r+b");
-	if (!fp)
+	if (s_batch_oftp)
 	{
-		uint8_t phdr[8];
-		fp = fopen(oftp_path, "w+b");
-		if (!fp) return 0;
-		pk_w32(phdr + 0, OF_OFTP_MAGIC);
-		pk_w32(phdr + 4, 1u);
-		fwrite(phdr, 1, sizeof(phdr), fp);
+		fp = s_batch_oftp;
+		write_off = s_pk.shared_pool_bytes;
 	}
-	fseek(fp, 0, SEEK_END);
-	write_off = (uint64_t)ftell(fp);
+	else
+	{
+		pk_ensure_dirs(cache_dir_opt);
+		pk_cache_paths(cache_dir_opt, ofti_path, sizeof(ofti_path), oftp_path, sizeof(oftp_path));
+		fp = fopen(oftp_path, "r+b");
+		if (!fp)
+		{
+			uint8_t phdr[8];
+			fp = fopen(oftp_path, "w+b");
+			if (!fp) return 0;
+			pk_w32(phdr + 0, OF_OFTP_MAGIC);
+			pk_w32(phdr + 4, 1u);
+			fwrite(phdr, 1, sizeof(phdr), fp);
+		}
+		fseek(fp, 0, SEEK_END);
+		write_off = (uint64_t)ftell(fp);
+		close_fp = 1;
+	}
 	if (comp_sz > 0 && comp_bytes)
 		fwrite(comp_bytes, 1, comp_sz, fp);
 	s_pk.shared_pool_bytes = write_off + comp_sz;
-	fclose(fp);
+	if (close_fp)
+		fclose(fp);
 
 	{
-		struct ofti_disk_rec *nr = &s_pk.cache_recs[s_pk.cache_rec_count++];
+		int32_t new_idx = (int32_t)s_pk.cache_rec_count++;
+		struct ofti_disk_rec *nr = &s_pk.cache_recs[new_idx];
 		nr->fnv1a_64 = fnv;
 		nr->crc32 = crc;
 		nr->raw_size = raw_sz;
@@ -500,21 +611,24 @@ static int pk_cache_ingest_chunk(
 		nr->codec = codec;
 		nr->offset_in_oftp = write_off;
 		nr->ref_count = 1u;
+		pk_cache_hash_insert(new_idx);
 	}
 	return 1;
 }
 
-int openforge_shared_pool_ingest_raw(
+static int pk_ingest_raw_with_level(
 	char const *cache_dir_opt,
 	uint8_t const *raw_data,
 	uint32_t raw_size,
+	int level,
 	int *out_dedup_hit,
 	uint32_t *out_comp_size)
 {
 	uint64_t fnv;
-	uint32_t crc, i, comp_sz = 0, codec = OF_PACK_CODEC_RAW;
+	uint32_t crc, comp_sz = 0, codec = OF_PACK_CODEC_RAW;
 	uint8_t *comp = NULL;
 	int hit = 0, ok;
+	int32_t found_idx;
 
 	if (out_dedup_hit) *out_dedup_hit = 0;
 	if (out_comp_size) *out_comp_size = 0;
@@ -530,27 +644,35 @@ int openforge_shared_pool_ingest_raw(
 	fnv = pk_fnv1a64(raw_data, raw_size);
 	crc = pk_crc32(raw_data, raw_size);
 
-	for (i = 0; i < s_pk.cache_rec_count; i++)
+	found_idx = pk_cache_hash_find(fnv, crc, raw_size);
+	if (found_idx >= 0)
 	{
-		struct ofti_disk_rec *r = &s_pk.cache_recs[i];
-		if (r->raw_size == raw_size && r->fnv1a_64 == fnv && r->crc32 == crc)
-		{
-			r->ref_count++;
-			s_pk.manual_dedup_hits++;
-			s_pk.manual_bytes_saved += (r->comp_size > 0u) ? r->comp_size : raw_size;
-			if (out_dedup_hit) *out_dedup_hit = 1;
-			if (out_comp_size) *out_comp_size = r->comp_size;
-			return 1;
-		}
+		struct ofti_disk_rec *r = &s_pk.cache_recs[found_idx];
+		r->ref_count++;
+		s_pk.manual_dedup_hits++;
+		s_pk.manual_bytes_saved += (r->comp_size > 0u) ? r->comp_size : raw_size;
+		if (out_dedup_hit) *out_dedup_hit = 1;
+		if (out_comp_size) *out_comp_size = r->comp_size;
+		return 1;
 	}
 
-	if (!pk_compress_zlib_best(raw_data, raw_size, &comp, &comp_sz, &codec))
+	if (!pk_compress_zlib_level(raw_data, raw_size, level, &comp, &comp_sz, &codec))
 		return 0;
 	ok = pk_cache_ingest_chunk(cache_dir_opt, fnv, crc, raw_size, comp_sz, codec, comp, &hit);
 	free(comp);
 	if (out_dedup_hit) *out_dedup_hit = hit;
 	if (out_comp_size) *out_comp_size = comp_sz;
 	return ok;
+}
+
+int openforge_shared_pool_ingest_raw(
+	char const *cache_dir_opt,
+	uint8_t const *raw_data,
+	uint32_t raw_size,
+	int *out_dedup_hit,
+	uint32_t *out_comp_size)
+{
+	return pk_ingest_raw_with_level(cache_dir_opt, raw_data, raw_size, Z_BEST_COMPRESSION, out_dedup_hit, out_comp_size);
 }
 
 void openforge_shared_pool_flush(char const *cache_dir_opt)
@@ -569,14 +691,16 @@ struct pk_byte_buf
 
 static void pk_buf_append(struct pk_byte_buf *b, void const *src, size_t n)
 {
-	if (!b || !src || n == 0 || b->size >= (2u * 1024u * 1024u))
+	if (!b || !src || n == 0 || b->size >= 65536u)
 		return;
+	if (b->size + n > 65536u)
+		n = 65536u - b->size;
 	if (b->size + n > b->cap)
 	{
 		size_t ncap = b->cap ? (b->cap * 2u) : 1024u;
 		uint8_t *nb;
 		while (ncap < b->size + n) ncap *= 2u;
-		if (ncap > (4u * 1024u * 1024u)) ncap = b->size + n;
+		if (ncap > 65536u) ncap = 65536u;
 		nb = (uint8_t *)realloc(b->data, ncap);
 		if (!nb) return;
 		b->data = nb;
@@ -659,7 +783,7 @@ static void pk_walk_schema_def(
 	uint8_t local_copy[4096];
 	size_t sz;
 
-	if (!def || !def->fields || def->size <= 0 || schema_depth > 14)
+	if (!def || !def->fields || def->size <= 0 || schema_depth > 6)
 		return;
 	sz = (size_t)def->size;
 	if (base_off + sz > ctx->tag_buf_len)
@@ -759,7 +883,8 @@ static void pk_walk_schema_def(
 						if (elem_off + total_blk <= ctx->tag_buf_len)
 						{
 							int32_t ei;
-							for (ei = 0; ei < cnt; ei++)
+							int32_t walk_cnt = (cnt > 64) ? 64 : cnt;
+							for (ei = 0; ei < walk_cnt; ei++)
 							{
 								pk_walk_schema_def(ctx, child, elem_off + (size_t)ei * (size_t)child->size,
 									canon, tag_depth, schema_depth + 1);
@@ -788,14 +913,16 @@ static size_t pk_read_tag_name_lower(uint8_t const *buf, size_t buf_len, uint32_
 	return k;
 }
 
-int openforge_shared_pool_ingest_donor_tags(
+int openforge_shared_pool_ingest_donor_tags_ex(
 	char const *source_file,
 	uint32_t source_format,
 	uint32_t const *group_tags,
 	char const *const *tag_paths,
 	int root_count,
 	char const *cache_dir_opt,
-	struct openforge_dedup_report *out_report)
+	struct openforge_dedup_report *out_report,
+	openforge_ingest_progress_fn progress_cb,
+	void *progress_user)
 {
 	struct openforge_dedup_report rep;
 	memset(&rep, 0, sizeof(rep));
@@ -813,20 +940,24 @@ int openforge_shared_pool_ingest_donor_tags(
 		pk_cache_load(cache_dir_opt);
 	}
 
+	pk_cache_batch_begin(cache_dir_opt);
+
 	if (source_format == _openforge_fmt_mcc_v13)
 	{
 		FILE *fp = fopen(source_file, "rb");
 		struct mcc_runtime *rt;
 		unsigned long cnt;
 		int k;
-		if (!fp) return 0;
+		if (!fp) { pk_cache_batch_end(); return 0; }
 		rt = mcc_forge_browser_open_index_only(fp, source_file);
-		if (!rt) { fclose(fp); return 0; }
+		if (!rt) { fclose(fp); pk_cache_batch_end(); return 0; }
 		cnt = mcc_forge_browser_tag_count(rt);
 
 		for (k = 0; k < root_count; k++)
 		{
 			unsigned long ti;
+			if (progress_cb && (k == 0 || (k & 7) == 0 || k + 1 == root_count))
+				progress_cb(k, root_count, "Deduplicating MCC tags", progress_user);
 			for (ti = 0; ti < cnt; ti++)
 			{
 				uint32_t grp = (uint32_t)mcc_forge_browser_tag_group(rt, ti);
@@ -840,10 +971,6 @@ int openforge_shared_pool_ingest_donor_tags(
 					uint32_t csz = 0;
 
 					rep.root_tags_processed++;
-					if (openforge_stock_index_has_stock_xbox(grp, nm) && source_format != _openforge_fmt_xbox_v5)
-					{
-						/* MCC root still gets an entry in Shared Pool unless pure dependency */
-					}
 					pk_w32(gbytes, grp);
 					pk_buf_append(&canon, gbytes, 4);
 					pk_buf_append(&canon, nm, strlen(nm) + 1);
@@ -852,7 +979,7 @@ int openforge_shared_pool_ingest_donor_tags(
 					if (canon.data && canon.size > 0)
 					{
 						rep.raw_bytes_total += canon.size;
-						if (openforge_shared_pool_ingest_raw(cache_dir_opt, canon.data, (uint32_t)canon.size, &hit, &csz))
+						if (pk_ingest_raw_with_level(cache_dir_opt, canon.data, (uint32_t)canon.size, 4, &hit, &csz))
 						{
 							if (hit)
 							{
@@ -874,14 +1001,17 @@ int openforge_shared_pool_ingest_donor_tags(
 
 		mcc_forge_browser_close(rt);
 		fclose(fp);
+		pk_cache_batch_end();
 		pk_cache_save(cache_dir_opt);
+		if (progress_cb)
+			progress_cb(root_count, root_count, "Finalizing cache", progress_user);
 		if (out_report) *out_report = rep;
 		return 1;
 	}
 
 	/* Xbox v5 / CE v609 / PC v7 schema-guided dependency BFS */
 	{
-		struct tag_import_donor *donor = tag_import_pack_open(NULL, source_file);
+		struct tag_import_donor *donor;
 		unsigned long tag_buf_sz = 0;
 		uint8_t *tag_buf;
 		uint32_t tags_va, tag_count, magic_base;
@@ -889,13 +1019,16 @@ int openforge_shared_pool_ingest_donor_tags(
 		struct pk_bfs_ctx ctx;
 		int q_head = 0, k;
 
-		if (!donor)
-			return 0;
+		if (progress_cb)
+			progress_cb(0, root_count, "Reading donor tag table", progress_user);
+		donor = tag_import_pack_open(NULL, source_file);
+		if (!donor) { pk_cache_batch_end(); return 0; }
 		tag_buf = tag_import_pack_tags(donor, &tag_buf_sz);
 		tag_import_pack_close(donor);
 		if (!tag_buf || tag_buf_sz < 40)
 		{
 			free(tag_buf);
+			pk_cache_batch_end();
 			return 0;
 		}
 
@@ -910,12 +1043,14 @@ int openforge_shared_pool_ingest_donor_tags(
 		if (tag_count == 0 || tag_count > 16384 || tags_va < magic_base)
 		{
 			free(tag_buf);
+			pk_cache_batch_end();
 			return 0;
 		}
 		table_off = (size_t)(tags_va - magic_base);
 		if (table_off + (size_t)tag_count * 32u > tag_buf_sz)
 		{
 			free(tag_buf);
+			pk_cache_batch_end();
 			return 0;
 		}
 
@@ -933,38 +1068,97 @@ int openforge_shared_pool_ingest_donor_tags(
 		{
 			free(ctx.visited); free(ctx.queue_idx); free(ctx.queue_depth);
 			free(tag_buf);
+			pk_cache_batch_end();
 			return 0;
 		}
 
-		/* Enqueue all matching root tags (depth = 0) */
-		for (k = 0; k < root_count; k++)
+		/* Enqueue all matching root tags (depth = 0) using O(N) single scan with root hash lookup */
+		if (root_count > 16)
 		{
-			uint32_t ti;
-			for (ti = 0; ti < tag_count; ti++)
+			int32_t rbuckets[4096];
+			uint64_t *rhashes = (uint64_t *)malloc((size_t)root_count * sizeof(uint64_t));
+			int *rnext = (int *)malloc((size_t)root_count * sizeof(int));
+			if (rhashes && rnext)
 			{
-				uint8_t const *te = tag_buf + table_off + (size_t)ti * 32u;
-				uint32_t grp = pk_r32(te + 0x00u);
-				uint32_t name_va = pk_r32(te + 0x10u);
-				char nm[256];
-				if (grp != group_tags[k])
-					continue;
-				pk_read_tag_name_lower(tag_buf, tag_buf_sz, magic_base, name_va, nm, sizeof(nm));
-				if (nm[0] && _stricmp(nm, tag_paths[k]) == 0)
+				uint32_t ti;
+				memset(rbuckets, -1, sizeof(rbuckets));
+				for (k = 0; k < root_count; k++)
 				{
-					if (!ctx.visited[ti])
+					uint64_t h = 14695981039346656037ULL;
+					char const *p;
+					uint32_t slot;
+					h ^= (uint64_t)group_tags[k]; h *= 1099511628211ULL;
+					for (p = tag_paths[k]; p && *p; p++)
+					{
+						h ^= (uint64_t)(unsigned char)tolower((unsigned char)*p);
+						h *= 1099511628211ULL;
+					}
+					rhashes[k] = h;
+					slot = (uint32_t)(h & 4095u);
+					rnext[k] = rbuckets[slot];
+					rbuckets[slot] = (int32_t)k;
+				}
+				for (ti = 0; ti < tag_count; ti++)
+				{
+					uint8_t const *te = tag_buf + table_off + (size_t)ti * 32u;
+					uint32_t grp = pk_r32(te + 0x00u);
+					uint32_t name_va = pk_r32(te + 0x10u);
+					char nm[256];
+					uint64_t h = 14695981039346656037ULL;
+					char const *p;
+					int32_t cur_k;
+					if (ctx.visited[ti]) continue;
+					pk_read_tag_name_lower(tag_buf, tag_buf_sz, magic_base, name_va, nm, sizeof(nm));
+					if (!nm[0]) continue;
+					h ^= (uint64_t)grp; h *= 1099511628211ULL;
+					for (p = nm; *p; p++) { h ^= (uint64_t)(unsigned char)*p; h *= 1099511628211ULL; }
+					cur_k = rbuckets[(uint32_t)(h & 4095u)];
+					while (cur_k >= 0)
+					{
+						if (rhashes[cur_k] == h && group_tags[cur_k] == grp && _stricmp(nm, tag_paths[cur_k]) == 0)
+						{
+							ctx.visited[ti] = 1;
+							ctx.queue_idx[ctx.q_tail] = (int)ti;
+							ctx.queue_depth[ctx.q_tail] = 0;
+							ctx.q_tail++;
+							rep.root_tags_processed++;
+							break;
+						}
+						cur_k = rnext[cur_k];
+					}
+				}
+			}
+			free(rhashes);
+			free(rnext);
+		}
+		else
+		{
+			for (k = 0; k < root_count; k++)
+			{
+				uint32_t ti;
+				for (ti = 0; ti < tag_count; ti++)
+				{
+					uint8_t const *te = tag_buf + table_off + (size_t)ti * 32u;
+					uint32_t grp = pk_r32(te + 0x00u);
+					uint32_t name_va = pk_r32(te + 0x10u);
+					char nm[256];
+					if (grp != group_tags[k] || ctx.visited[ti])
+						continue;
+					pk_read_tag_name_lower(tag_buf, tag_buf_sz, magic_base, name_va, nm, sizeof(nm));
+					if (nm[0] && _stricmp(nm, tag_paths[k]) == 0)
 					{
 						ctx.visited[ti] = 1;
 						ctx.queue_idx[ctx.q_tail] = (int)ti;
 						ctx.queue_depth[ctx.q_tail] = 0;
 						ctx.q_tail++;
 						rep.root_tags_processed++;
+						break;
 					}
-					break;
 				}
 			}
 		}
 
-		while (q_head < ctx.q_tail)
+		while (q_head < ctx.q_tail && q_head < 2048)
 		{
 			int ti = ctx.queue_idx[q_head];
 			int depth = ctx.queue_depth[q_head];
@@ -978,6 +1172,10 @@ int openforge_shared_pool_ingest_donor_tags(
 			uint8_t gbytes[4];
 			int hit = 0;
 			uint32_t csz = 0;
+			int bfs_cap = (ctx.q_tail < 2048) ? ctx.q_tail : 2048;
+
+			if (progress_cb && (q_head == 0 || (q_head & 7) == 0 || q_head + 1 == bfs_cap))
+				progress_cb(q_head, bfs_cap, "Deduplicating & compressing tags", progress_user);
 			q_head++;
 
 			pk_read_tag_name_lower(tag_buf, tag_buf_sz, magic_base, name_va, nm, sizeof(nm));
@@ -1007,8 +1205,9 @@ int openforge_shared_pool_ingest_donor_tags(
 
 			if (canon.data && canon.size > 0)
 			{
+				int clevel = (canon.size > 8192u) ? 4 : Z_DEFAULT_COMPRESSION;
 				rep.raw_bytes_total += canon.size;
-				if (openforge_shared_pool_ingest_raw(cache_dir_opt, canon.data, (uint32_t)canon.size, &hit, &csz))
+				if (pk_ingest_raw_with_level(cache_dir_opt, canon.data, (uint32_t)canon.size, clevel, &hit, &csz))
 				{
 					if (hit)
 					{
@@ -1025,7 +1224,10 @@ int openforge_shared_pool_ingest_donor_tags(
 			free(canon.data);
 		}
 
+		pk_cache_batch_end();
 		pk_cache_save(cache_dir_opt);
+		if (progress_cb)
+			progress_cb(1, 1, "Import complete", progress_user);
 		free(ctx.visited);
 		free(ctx.queue_idx);
 		free(ctx.queue_depth);
@@ -1035,6 +1237,20 @@ int openforge_shared_pool_ingest_donor_tags(
 	if (out_report)
 		*out_report = rep;
 	return 1;
+}
+
+int openforge_shared_pool_ingest_donor_tags(
+	char const *source_file,
+	uint32_t source_format,
+	uint32_t const *group_tags,
+	char const *const *tag_paths,
+	int root_count,
+	char const *cache_dir_opt,
+	struct openforge_dedup_report *out_report)
+{
+	return openforge_shared_pool_ingest_donor_tags_ex(
+		source_file, source_format, group_tags, tag_paths, root_count,
+		cache_dir_opt, out_report, NULL, NULL);
 }
 
 static int pk_verify_chunk_payload(
@@ -1239,6 +1455,8 @@ static int pk_load_ofpack_internal(
 	}
 
 	/* Validate & deduplicate chunks into shared.ofti / shared.oftp */
+	if (ingest_to_cache)
+		pk_cache_batch_begin(cache_dir_opt);
 	for (i = 0; i < chk_cnt; i++)
 	{
 		uint8_t const *cd = raw + chk_off + i * OF_PACK_CHUNK_DESC_BYTES;
@@ -1252,6 +1470,7 @@ static int pk_load_ofpack_internal(
 
 		if (doff + comp_sz > sz)
 		{
+			if (ingest_to_cache) pk_cache_batch_end();
 			free(chunk_stock_skip);
 			free(raw);
 			if (err_buf) snprintf(err_buf, err_sz, "chunk #%lu out of bounds", (unsigned long)i);
@@ -1267,6 +1486,7 @@ static int pk_load_ofpack_internal(
 			}
 			if (!pk_verify_chunk_payload(fnv, crc, raw_sz, codec, raw + doff, comp_sz, err_buf, err_sz))
 			{
+				pk_cache_batch_end();
 				free(chunk_stock_skip);
 				free(raw);
 				return 0;
@@ -1280,29 +1500,23 @@ static int pk_load_ofpack_internal(
 		}
 		else
 		{
-			uint32_t k;
+			int32_t found_idx;
 			if (chunk_stock_skip && chunk_stock_skip[i] == 1)
 			{
 				pk->stock_skipped++;
 				pk->stock_bytes_saved += raw_sz;
 				continue;
 			}
-			for (k = 0; k < s_pk.cache_rec_count; k++)
+			found_idx = pk_cache_hash_find(fnv, crc, raw_sz);
+			if (found_idx >= 0 && s_pk.cache_recs[found_idx].ref_count > 1u)
 			{
-				if (s_pk.cache_recs[k].raw_size == raw_sz &&
-					s_pk.cache_recs[k].fnv1a_64 == fnv &&
-					s_pk.cache_recs[k].crc32 == crc)
-				{
-					if (s_pk.cache_recs[k].ref_count > 1u)
-					{
-						pk->dedup_hits++;
-						pk->dedup_bytes_saved += comp_sz;
-					}
-					break;
-				}
+				pk->dedup_hits++;
+				pk->dedup_bytes_saved += comp_sz;
 			}
 		}
 	}
+	if (ingest_to_cache)
+		pk_cache_batch_end();
 	free(chunk_stock_skip);
 	if (ingest_to_cache)
 		pk_cache_save(cache_dir_opt);
@@ -1702,7 +1916,7 @@ int openforge_packs_export_selection(
 	payload_fnv = pk_fnv1a64((uint8_t const *)payload_str, payload_raw_sz);
 	payload_crc = pk_crc32((uint8_t const *)payload_str, payload_raw_sz);
 
-	if (!pk_compress_zlib_best((uint8_t const *)payload_str, payload_raw_sz, &comp_buf, &comp_len, &comp_codec))
+	if (!pk_compress_zlib_level((uint8_t const *)payload_str, payload_raw_sz, 9, &comp_buf, &comp_len, &comp_codec))
 	{
 		if (err_buf) snprintf(err_buf, err_sz, "zlib deflate failed");
 		return 0;

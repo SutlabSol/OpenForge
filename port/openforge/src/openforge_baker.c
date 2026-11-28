@@ -78,6 +78,10 @@ extern int32_t openforge_cb_clone_tag(
 extern char const *mcc_cache_level_name(void);
 extern char const *openforge_host_command_line(void);
 extern int g_forge_session_enabled;
+extern int forge_map_settings_save_lines(char *text, unsigned long text_size);
+extern int forge_volumes_save_lines(char *text, unsigned long text_size);
+extern int forge_ai_routes_save_lines(char *text, unsigned long text_size);
+extern int forge_sections_count(void);
 
 static char s_baker_last_error[512];
 
@@ -233,7 +237,7 @@ static void of_write_ofproj(
 	f = fopen(proj_path, "wb");
 	if (!f)
 		return;
-	fprintf(f, "[OpenForge Project]\nversion=%s\nmap=%s\nbase=%s\nplaced=%d\nvariants=%d\n",
+	fprintf(f, "[OpenForge Project]\r\nversion=%s\r\nmap=%s\r\nbase=%s\r\nplaced=%d\r\nvariants=%d\r\n",
 		OPENFORGE_VERSION_STRING,
 		output_map_name ? output_map_name : "",
 		src_map_path ? src_map_path : "",
@@ -246,9 +250,78 @@ static void of_write_ofproj(
 			struct forge_placed_object_entry const *po = &edits->placed_objects[i];
 			if (!po->active && !po->tag_path[0])
 				continue;
-			fprintf(f, "OBJECT|0x%08lX|%s|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%d\n",
+			fprintf(f, "OBJECT|0x%08lX|%s|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%d\r\n",
 				(unsigned long)po->group_tag, po->tag_path,
 				po->x, po->y, po->z, po->yaw, po->pitch, po->roll, (int)po->team_index);
+		}
+		for (i = 0; i < edits->ai_actor_count; i++)
+		{
+			fprintf(f, "%s|%s|%s\r\n",
+				edits->ai_actors[i].group_tag == 'weap' ? "AI_WEAPON" : "AI_ACTOR",
+				edits->ai_actors[i].map, edits->ai_actors[i].path);
+		}
+		if (edits->ai_spawns_edited || edits->ai_spawn_count > 0)
+		{
+			fprintf(f, "AI_SPAWNS_SAVED|%d\r\n", (int)edits->replace_ai_spawns);
+			for (i = 0; i < edits->ai_spawn_count; i++)
+			{
+				struct forge_ai_spawn_entry const *ai = &edits->ai_spawns[i];
+				if (!ai->active || !ai->actor_variant_path[0])
+					continue;
+				fprintf(f,
+					"AI_SPAWN|%.4f|%.4f|%.4f|%.4f|%d|%d|%d|%d|%d|%u|%d|%d|%d|%d|%s|%s|fx=%d|ck=%d|ht=%d|gl=%d|gn=%d|gw=%d|gs=%d|gf=%d|ga=%d\r\n",
+					ai->x, ai->y, ai->z, ai->yaw,
+					(int)ai->team, (int)ai->unit_count,
+					(int)ai->respawn_alive, (int)ai->respawn_delay_seconds, (int)ai->respawn_total,
+					(unsigned)ai->gametype_flags,
+					(int)ai->encounter_index, (int)ai->squad_index, (int)ai->location_index, (int)ai->detached,
+					ai->actor_variant_path, ai->weapon_path, (int)ai->spawn_effect, (int)ai->cloaked,
+					(int)ai->hover_height, (int)ai->goal, (int)ai->goal_link, (int)ai->goal_who, (int)ai->goal_start,
+					(int)ai->goal_follow, (int)ai->goal_alert);
+			}
+		}
+		if (edits->replace_player_spawns)
+		{
+			fprintf(f, "PLAYER_SPAWNS_SAVED\r\n");
+			for (i = 0; i < edits->player_spawn_count; i++)
+			{
+				struct forge_player_spawn_entry const *sp = &edits->player_spawns[i];
+				fprintf(f, "PLAYER_SPAWN|%.4f|%.4f|%.4f|%.4f|%d|%d|%d|%d|%d|%d\r\n",
+					sp->x, sp->y, sp->z, sp->yaw,
+					(int)sp->team_index, (int)sp->bsp_index,
+					(int)sp->type0, (int)sp->type1, (int)sp->type2, (int)sp->type3);
+			}
+		}
+		if (edits->replace_netgame_flags)
+		{
+			fprintf(f, "NETGAME_FLAGS_SAVED\r\n");
+			for (i = 0; i < edits->netgame_flag_count; i++)
+			{
+				struct forge_netgame_flag_entry const *nf = &edits->netgame_flags[i];
+				if (nf->type == 15) continue;
+				fprintf(f, "NETGAME_FLAG|%.4f|%.4f|%.4f|%.4f|%d|%d|%s\r\n",
+					nf->x, nf->y, nf->z, nf->yaw,
+					(int)nf->type, (int)nf->usage_id, nf->weapon_group_path);
+			}
+		}
+		if (forge_sections_count() > 0)
+			fprintf(f, "SEALS_SAVED\r\n");
+		{
+			char settings_lines[4096];
+			int sl = forge_map_settings_save_lines(settings_lines, sizeof(settings_lines));
+			if (sl > 0) fwrite(settings_lines, 1, (size_t)sl, f);
+		}
+		{
+			char *vol_lines = (char *)malloc(0x20000u);
+			int vl = vol_lines ? forge_volumes_save_lines(vol_lines, 0x20000u) : 0;
+			if (vl > 0) fwrite(vol_lines, 1, (size_t)vl, f);
+			free(vol_lines);
+		}
+		{
+			char *rt_lines = (char *)malloc(0x10000u);
+			int rl = rt_lines ? forge_ai_routes_save_lines(rt_lines, 0x10000u) : 0;
+			if (rl > 0) fwrite(rt_lines, 1, (size_t)rl, f);
+			free(rt_lines);
 		}
 	}
 	for (i = 0; i < openforge_variants_count(); i++)
@@ -256,7 +329,7 @@ static void of_write_ofproj(
 		struct openforge_variant_entry const *v = openforge_variants_get((int)i);
 		if (!v || !v->active)
 			continue;
-		fprintf(f, "VARIANT|%s|0x%08lX|%s|%.3f|%.3f|%.3f|%.3f|%.3f|%d|%u|%u\n",
+		fprintf(f, "VARIANT|%s|0x%08lX|%s|%.3f|%.3f|%.3f|%.3f|%.3f|%d|%u|%u\r\n",
 			v->name, (unsigned long)v->source_group_tag, v->source_tag_path,
 			v->scale, v->health_mult, v->shield_mult, v->speed_mult, v->damage_mult,
 			(int)v->respawn_seconds, (unsigned)v->color_perm, (unsigned)v->physics_mode);
@@ -1207,6 +1280,19 @@ int openforge_baker_cli_maybe_run(void)
 		edits->placed_objects[1].z = 2.2f;
 		edits->placed_objects[1].scale = 1.15f;
 	}
+	if (mode == 1)
+	{
+		edits->ai_spawns_edited = 1;
+		edits->replace_ai_spawns = 1;
+		edits->ai_spawn_count = 1;
+		edits->ai_spawns[0].active = 1;
+		edits->ai_spawns[0].team = 3;
+		edits->ai_spawns[0].unit_count = 2;
+		edits->ai_spawns[0].x = 42.0f;
+		edits->ai_spawns[0].y = -88.0f;
+		edits->ai_spawns[0].z = 2.0f;
+		snprintf(edits->ai_spawns[0].actor_variant_path, FORGE_TAG_PATH_MAX, "characters\\grunt\\grunt minor plasma pistol");
+	}
 
 	err_buf[0] = '\0';
 	ok = openforge_baker_bake_file(src_path, edits, out_stem, dst_path, 1, err_buf, sizeof(err_buf));
@@ -1261,6 +1347,47 @@ int openforge_baker_cli_maybe_run(void)
 				mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"));
 			free(out_bytes);
 			exit(1);
+		}
+		if (mode == 1)
+		{
+			uint32_t scnr_handle = b_r32(out_bytes + toff + 0x04u);
+			uint16_t scnr_idx = (uint16_t)(scnr_handle & 0xFFFFu);
+			uint32_t scnr_va = b_r32(out_bytes + toff + 0x28u + (uint32_t)scnr_idx * 32u + 0x14u);
+			uint32_t scnr_foff = toff + (scnr_va - OF_CE_TAG_BASE);
+			int32_t enc_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, ai_encounters) + 0x00u);
+			int32_t pal_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, ai_actor_palette) + 0x00u);
+			char proj_path[560];
+			char *dot;
+			FILE *pf;
+			int has_ai_saved = 0;
+			snprintf(proj_path, sizeof(proj_path), "%s", dst_path);
+			dot = strrchr(proj_path, '.');
+			if (dot) snprintf(dot, sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
+			pf = fopen(proj_path, "rb");
+			if (pf)
+			{
+				long psz = 0;
+				if (fseek(pf, 0, SEEK_END) == 0 && (psz = ftell(pf)) > 0 && fseek(pf, 0, SEEK_SET) == 0)
+				{
+					char *pstr = (char *)malloc((size_t)psz + 1u);
+					if (pstr)
+					{
+						size_t nr = fread(pstr, 1, (size_t)psz, pf);
+						pstr[nr] = '\0';
+						has_ai_saved = (strstr(pstr, "AI_SPAWNS_SAVED|") != NULL && strstr(pstr, "AI_SPAWN|") != NULL);
+						free(pstr);
+					}
+				}
+				fclose(pf);
+			}
+			printf("  ai_persist: ai_encounters=%ld ai_actor_palette=%ld ofproj_ai=%d\n",
+				(long)enc_cnt, (long)pal_cnt, has_ai_saved);
+			if (enc_cnt <= 0 || pal_cnt <= 0 || !has_ai_saved)
+			{
+				fprintf(stderr, "OPENFORGE BAKE TEST AI PERSISTENCE CHECK FAIL\n");
+				free(out_bytes);
+				exit(1);
+			}
 		}
 		if (mode == 3)
 		{

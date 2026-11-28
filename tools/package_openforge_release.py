@@ -28,7 +28,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.1.0"
+    return "1.1.1"
 
 
 def build_release_zip(out_zip: Path) -> None:
@@ -88,11 +88,11 @@ def build_release_zip(out_zip: Path) -> None:
             "(alongside halo.exe, SDL3.dll, brokers.txt, masters.txt, and config.toml).\n\n"
             "Zero existing OpenCE files are overwritten.\n"
             "All OpenForge configs, asset packs, tag caches, and UI assets live inside OpenForge/.\n\n"
-            "New in v1.1.0:\n"
-            "- Xbox-Only Default Tag Cache (~300 KB compressed) + [M] On-Demand Map Browser\n"
-            "- Open any Custom CE or MCC map on demand, pick [SPACE] tags or [A] Import All\n"
-            "- Sub-tag shared-resource deduplication (shared.ofti / shared.oftp, zlib level 9)\n"
-            "- Asset Pack Compiler GUI in OpenForge/tools/Launch_Asset_Pack_Compiler.bat (Zstd-19)\n\n"
+            "New in v1.1.1:\n"
+            "- Smooth 60 FPS [F9] 3D Tag Browser with live shaded mesh preview & [/] Search\n"
+            "- Non-freezing Map Import with live % progress overlay & green [CACHED] badges\n"
+            "- AI & Mission spawns persist cleanly across save/reload & vanilla CE v609 bake\n"
+            "- [F6] Test Mode now launches MCC maps cleanly inside the active MCC scenario\n\n"
             "Quick Keys:\n"
             "- [F9] Cross-Map Tag Browser (Xbox cache / [M] Installed Maps / [SPACE] pick)\n"
             "- [F8] Mission Studio  |  [Ctrl+F8] Debug HUD  |  [Alt+B] Cutscene Timeline\n"

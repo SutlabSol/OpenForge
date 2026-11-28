@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <xtl.h>
 
 #undef malloc
 #undef calloc
@@ -46,16 +47,31 @@ struct of_pv_mesh
 	int is_fallback_cube;
 };
 
-static struct bitmap_data s_pv_bitmap;
+static struct bitmap_data *s_pv_bmp = NULL;
 static uint32_t s_pv_pixels[OF_TAG_PREVIEW_SIZE * OF_TAG_PREVIEW_SIZE];
 static float s_pv_depth[OF_TAG_PREVIEW_SIZE * OF_TAG_PREVIEW_SIZE];
-static int s_pv_bmp_ready = 0;
+static unsigned long s_pv_last_upload_ms = 0;
 
 static uint32_t s_sel_group = 0;
 static char s_sel_path[256] = "";
 static char s_sel_file[512] = "";
 static uint32_t s_sel_fmt = 0;
 static int s_dirty = 0;
+static unsigned long s_sel_change_ms = 0;
+
+/* 1-Map LRU donor cache so scrolling within a map does ZERO decompression */
+static char s_cache_file[512] = "";
+static uint32_t s_cache_fmt = 0;
+static struct tag_import_donor *s_cache_donor = NULL;
+static uint8_t *s_cache_tbuf = NULL;
+static unsigned long s_cache_tsz = 0;
+static uint32_t s_cache_tbase = 0;
+static int32_t s_cache_tcnt = 0;
+static uint32_t s_cache_inst_off = 0;
+static uint32_t s_cache_voff = 0;
+static uint32_t s_cache_ioff = 0;
+static FILE *s_cache_mcc_fp = NULL;
+static struct mcc_runtime *s_cache_mcc_rt = NULL;
 
 static struct of_pv_mesh s_mesh;
 static float s_centre[3] = { 0.0f, 0.0f, 0.0f };
@@ -84,6 +100,38 @@ static float pv_rf32(void const *p)
 	float f;
 	memcpy(&f, &u, sizeof(f));
 	return f;
+}
+
+static void free_cached_donor(void)
+{
+	if (s_cache_mcc_rt)
+	{
+		mcc_forge_browser_close(s_cache_mcc_rt);
+		s_cache_mcc_rt = NULL;
+	}
+	if (s_cache_mcc_fp)
+	{
+		fclose(s_cache_mcc_fp);
+		s_cache_mcc_fp = NULL;
+	}
+	if (s_cache_tbuf)
+	{
+		free(s_cache_tbuf);
+		s_cache_tbuf = NULL;
+	}
+	if (s_cache_donor)
+	{
+		tag_import_pack_close(s_cache_donor);
+		s_cache_donor = NULL;
+	}
+	s_cache_tsz = 0;
+	s_cache_tbase = 0;
+	s_cache_tcnt = 0;
+	s_cache_inst_off = 0;
+	s_cache_voff = 0;
+	s_cache_ioff = 0;
+	s_cache_fmt = 0;
+	s_cache_file[0] = '\0';
 }
 
 static void free_pv_mesh(void)
@@ -339,13 +387,57 @@ static int extract_mesh_from_raw_tagbuf(
 	if (geom_cnt <= 0 || geom_addr < tag_base || (geom_addr - tag_base) + 48u > tag_sz)
 		return 0;
 
-	/* Pick first LOD geometry with parts */
-	geom_off = geom_addr - tag_base;
-	part_cnt = pv_rs32(tag_buf + geom_off + 36u);
-	part_addr = pv_r32(tag_buf + geom_off + 40u);
-	part_stride = is_mode ? 104u : 132u;
-	if (part_cnt <= 0 || part_addr < tag_base || (part_addr - tag_base) + part_stride > tag_sz)
-		return 0;
+	/* Prefer highest LOD geometry referenced by regions[0].permutations[0].super_high (+0x40), else first valid geometry */
+	{
+		int32_t target_geom = 0;
+		int32_t reg_cnt = pv_rs32(mod_def + 0xC4u);
+		uint32_t reg_addr = pv_r32(mod_def + 0xC8u);
+		if (reg_cnt > 0 && reg_addr >= tag_base && (reg_addr - tag_base) + 72u <= tag_sz)
+		{
+			uint8_t const *reg0 = tag_buf + (reg_addr - tag_base);
+			int32_t perm_cnt = pv_rs32(reg0 + 64u);
+			uint32_t perm_addr = pv_r32(reg0 + 68u);
+			if (perm_cnt > 0 && perm_addr >= tag_base && (perm_addr - tag_base) + 88u <= tag_sz)
+			{
+				int16_t hi = pv_rs16(tag_buf + (perm_addr - tag_base) + 0x40u);
+				if (hi >= 0 && hi < geom_cnt)
+					target_geom = hi;
+			}
+		}
+
+		part_stride = is_mode ? 104u : 132u;
+		part_cnt = 0;
+		part_addr = 0;
+		if (target_geom >= 0 && target_geom < geom_cnt &&
+			(geom_addr - tag_base) + (uint32_t)(target_geom + 1) * 48u <= tag_sz)
+		{
+			geom_off = (geom_addr - tag_base) + (uint32_t)target_geom * 48u;
+			part_cnt = pv_rs32(tag_buf + geom_off + 36u);
+			part_addr = pv_r32(tag_buf + geom_off + 40u);
+		}
+		if (part_cnt <= 0 || part_addr < tag_base || (part_addr - tag_base) + part_stride > tag_sz)
+		{
+			int32_t gi;
+			part_cnt = 0;
+			part_addr = 0;
+			for (gi = geom_cnt - 1; gi >= 0; gi--)
+			{
+				if ((geom_addr - tag_base) + (uint32_t)(gi + 1) * 48u > tag_sz)
+					continue;
+				geom_off = (geom_addr - tag_base) + (uint32_t)gi * 48u;
+				int32_t pc = pv_rs32(tag_buf + geom_off + 36u);
+				uint32_t pa = pv_r32(tag_buf + geom_off + 40u);
+				if (pc > 0 && pa >= tag_base && (pa - tag_base) + part_stride <= tag_sz)
+				{
+					part_cnt = pc;
+					part_addr = pa;
+					break;
+				}
+			}
+		}
+		if (part_cnt <= 0 || part_addr < tag_base || (part_addr - tag_base) + part_stride > tag_sz)
+			return 0;
+	}
 
 	/* Merge all parts in LOD 0 up to 4096 vertices */
 	{
@@ -554,63 +646,105 @@ static int extract_mesh_from_raw_tagbuf(
 	return (s_mesh.vtx_count > 0 && s_mesh.tri_count > 0);
 }
 
+static int ensure_cached_donor_open(void)
+{
+	if (!s_sel_file[0])
+		return 0;
+	if (_stricmp(s_cache_file, s_sel_file) == 0 && s_cache_fmt == s_sel_fmt)
+		return 1;
+
+	/* Debounce cross-map loads so fast UP/DOWN scrolling across maps never stalls */
+	if ((unsigned long)(GetTickCount() - s_sel_change_ms) < 140u)
+		return -1;
+
+	free_cached_donor();
+	if (s_sel_fmt == _openforge_fmt_mcc_v13)
+	{
+		s_cache_mcc_fp = fopen(s_sel_file, "rb");
+		if (s_cache_mcc_fp)
+		{
+			s_cache_mcc_rt = mcc_forge_browser_open(s_cache_mcc_fp, s_sel_file);
+			if (s_cache_mcc_rt)
+			{
+				snprintf(s_cache_file, sizeof(s_cache_file), "%s", s_sel_file);
+				s_cache_fmt = s_sel_fmt;
+				return 1;
+			}
+			fclose(s_cache_mcc_fp);
+			s_cache_mcc_fp = NULL;
+		}
+		return 0;
+	}
+
+	s_cache_donor = tag_import_pack_open(NULL, s_sel_file);
+	if (!s_cache_donor)
+		return 0;
+	s_cache_tbuf = tag_import_pack_tags(s_cache_donor, &s_cache_tsz);
+	if (!s_cache_tbuf || s_cache_tsz < 64u)
+	{
+		free_cached_donor();
+		return 0;
+	}
+	{
+		uint32_t inst_addr = pv_r32(s_cache_tbuf + 0x00u);
+		s_cache_tcnt = pv_rs32(s_cache_tbuf + 0x0Cu);
+		s_cache_inst_off = (s_sel_fmt == _openforge_fmt_xbox_v5) ? 0x24u : 0x28u;
+		s_cache_tbase = (inst_addr >= s_cache_inst_off) ? (inst_addr - s_cache_inst_off) : 0x40440000u;
+		s_cache_voff = (s_sel_fmt == _openforge_fmt_xbox_v5) ? 0u : pv_r32(s_cache_tbuf + 0x14u);
+		s_cache_ioff = (s_sel_fmt == _openforge_fmt_xbox_v5) ? 0u : (s_cache_voff + pv_r32(s_cache_tbuf + 0x1Cu));
+	}
+	snprintf(s_cache_file, sizeof(s_cache_file), "%s", s_sel_file);
+	s_cache_fmt = s_sel_fmt;
+	return 1;
+}
+
 static void load_selected_pv_mesh(void)
 {
 	int ok = 0;
+	int cache_rc;
 	if (!s_dirty)
 		return;
+	if (!s_sel_path[0] || !s_sel_file[0])
+	{
+		s_dirty = 0;
+		free_pv_mesh();
+		return;
+	}
+
+	cache_rc = ensure_cached_donor_open();
+	if (cache_rc < 0)
+	{
+		/* Still within 140ms cross-map debounce: show previous/waiting smoothly without blocking */
+		return;
+	}
+
 	s_dirty = 0;
 	free_pv_mesh();
 	s_turn_step = 0;
-	if (!s_sel_path[0] || !s_sel_file[0])
-		return;
 
-	if (s_sel_fmt == _openforge_fmt_mcc_v13)
+	if (cache_rc > 0)
 	{
-		FILE *fp = fopen(s_sel_file, "rb");
-		if (fp)
+		if (s_cache_fmt == _openforge_fmt_mcc_v13 && s_cache_mcc_rt)
 		{
-			struct mcc_runtime *rt = mcc_forge_browser_open(fp, s_sel_file);
-			if (rt)
-			{
-				ok = extract_mesh_from_raw_tagbuf(
-					mcc_forge_browser_raw_tags(rt),
-					(uint32_t)mcc_forge_browser_tag_data_size(rt),
-					(uint32_t)mcc_forge_browser_tag_base(rt),
-					0x28u,
-					(int32_t)mcc_forge_browser_tag_count(rt),
-					s_sel_group, s_sel_path, 0u, 0u, NULL, rt);
-				mcc_forge_browser_close(rt);
-			}
-			fclose(fp);
+			ok = extract_mesh_from_raw_tagbuf(
+				mcc_forge_browser_raw_tags(s_cache_mcc_rt),
+				(uint32_t)mcc_forge_browser_tag_data_size(s_cache_mcc_rt),
+				(uint32_t)mcc_forge_browser_tag_base(s_cache_mcc_rt),
+				0x28u,
+				(int32_t)mcc_forge_browser_tag_count(s_cache_mcc_rt),
+				s_sel_group, s_sel_path, 0u, 0u, NULL, s_cache_mcc_rt);
 		}
-	}
-	else
-	{
-		struct tag_import_donor *d = tag_import_pack_open(NULL, s_sel_file);
-		if (d)
+		else if (s_cache_tbuf && s_cache_tsz >= 64u)
 		{
-			unsigned long tsz = 0;
-			uint8_t *tbuf = tag_import_pack_tags(d, &tsz);
-			if (tbuf && tsz >= 64u)
-			{
-				uint32_t inst_addr = pv_r32(tbuf + 0x00u);
-				int32_t tcnt = pv_rs32(tbuf + 0x0Cu);
-				uint32_t inst_off = (s_sel_fmt == _openforge_fmt_xbox_v5) ? 0x24u : 0x28u;
-				uint32_t tbase = (inst_addr >= inst_off) ? (inst_addr - inst_off) : 0x40440000u;
-				uint32_t voff = (s_sel_fmt == _openforge_fmt_xbox_v5) ? 0u : pv_r32(tbuf + 0x14u);
-				uint32_t ioff = (s_sel_fmt == _openforge_fmt_xbox_v5) ? 0u : (voff + pv_r32(tbuf + 0x1Cu));
-				ok = extract_mesh_from_raw_tagbuf(
-					tbuf, (uint32_t)tsz, tbase, inst_off, tcnt,
-					s_sel_group, s_sel_path, voff, ioff, d, NULL);
-			}
-			free(tbuf);
-			tag_import_pack_close(d);
+			ok = extract_mesh_from_raw_tagbuf(
+				s_cache_tbuf, (uint32_t)s_cache_tsz, s_cache_tbase, s_cache_inst_off, s_cache_tcnt,
+				s_sel_group, s_sel_path, s_cache_voff, s_cache_ioff, s_cache_donor, NULL);
 		}
 	}
 
 	if (!ok)
 		build_fallback_cube_mesh();
+	s_pv_last_upload_ms = 0;
 }
 
 static void draw_pv_tri(
@@ -778,6 +912,7 @@ void openforge_tag_preview_select(
 	s_sel_fmt = source_format;
 	snprintf(s_sel_path, sizeof(s_sel_path), "%s", tag_path ? tag_path : "");
 	snprintf(s_sel_file, sizeof(s_sel_file), "%s", source_file ? source_file : "");
+	s_sel_change_ms = (unsigned long)GetTickCount();
 	s_dirty = 1;
 }
 
@@ -788,35 +923,87 @@ void openforge_tag_preview_clear(void)
 	s_sel_file[0] = '\0';
 	s_sel_fmt = 0;
 	s_dirty = 0;
+	s_sel_change_ms = 0;
+	s_pv_last_upload_ms = 0;
 	free_pv_mesh();
+	free_cached_donor();
+	if (s_pv_bmp)
+	{
+		bitmap_delete(s_pv_bmp);
+		s_pv_bmp = NULL;
+	}
+}
+
+static void upload_pv_pixels_to_bitmap(struct bitmap_data *bmp)
+{
+	uint32_t *mip0;
+	short m, pw = OF_TAG_PREVIEW_SIZE, ph = OF_TAG_PREVIEW_SIZE;
+	uint32_t const *prev_mip;
+
+	if (!bmp || !bmp->base_address)
+		return;
+	mip0 = (uint32_t *)bitmap_mipmap_address(bmp, 0);
+	if (!mip0)
+		return;
+	memcpy(mip0, s_pv_pixels, sizeof(s_pv_pixels));
+	prev_mip = mip0;
+
+	/* Downsample mips 1..mipmap_count so hardware filtering never reads uninitialized mip memory */
+	for (m = 1; m <= (short)bmp->mipmap_count; m++)
+	{
+		short nw = (pw > 1) ? (short)(pw >> 1) : 1;
+		short nh = (ph > 1) ? (short)(ph >> 1) : 1;
+		uint32_t *dst = (uint32_t *)bitmap_mipmap_address(bmp, m);
+		short x, y;
+		if (dst && prev_mip)
+		{
+			for (y = 0; y < nh; y++)
+			{
+				short sy = (short)((y * 2 < ph) ? (y * 2) : (ph - 1));
+				for (x = 0; x < nw; x++)
+				{
+					short sx = (short)((x * 2 < pw) ? (x * 2) : (pw - 1));
+					dst[y * nw + x] = prev_mip[sy * pw + sx];
+				}
+			}
+			prev_mip = dst;
+		}
+		pw = nw;
+		ph = nh;
+	}
+	bitmap_rebuild(bmp);
 }
 
 struct bitmap_data *openforge_tag_preview_picture(void)
 {
+	unsigned long now_ms;
 	load_selected_pv_mesh();
 	if (s_mesh.vtx_count <= 0 || s_mesh.tri_count <= 0)
 		return NULL;
-	if (!s_pv_bmp_ready)
+	if (!s_pv_bmp)
 	{
-		memset(&s_pv_bitmap, 0, sizeof(s_pv_bitmap));
-		s_pv_bitmap.signature = 'bitm';
-		s_pv_bitmap.width = OF_TAG_PREVIEW_SIZE;
-		s_pv_bitmap.height = OF_TAG_PREVIEW_SIZE;
-		s_pv_bitmap.depth = 1;
-		s_pv_bitmap.type = 0;
-		s_pv_bitmap.format = 11; /* _bitmap_format_a8r8g8b8 */
-		s_pv_bitmap.flags = 1;
-		s_pv_bitmap.pixels_size = sizeof(s_pv_pixels);
-		s_pv_bitmap.base_address = s_pv_pixels;
-		s_pv_bmp_ready = 1;
+		s_pv_bmp = bitmap_2d_new(OF_TAG_PREVIEW_SIZE, OF_TAG_PREVIEW_SIZE, 7, 11);
+		if (!s_pv_bmp || !s_pv_bmp->base_address)
+			return NULL;
+		s_pv_last_upload_ms = 0;
 	}
-	render_pv_frame();
-	bitmap_rebuild(&s_pv_bitmap);
-	s_turn_step++;
-	return s_pv_bitmap.hardware_format ? &s_pv_bitmap : NULL;
+	now_ms = (unsigned long)GetTickCount();
+	if (s_pv_last_upload_ms == 0 || (now_ms - s_pv_last_upload_ms) >= 33u)
+	{
+		render_pv_frame();
+		upload_pv_pixels_to_bitmap(s_pv_bmp);
+		s_turn_step++;
+		s_pv_last_upload_ms = now_ms;
+	}
+	return s_pv_bmp->hardware_format ? s_pv_bmp : NULL;
 }
 
 int openforge_tag_preview_has_model(void)
 {
 	return (s_mesh.vtx_count > 0 && !s_mesh.is_fallback_cube);
+}
+
+int openforge_tag_preview_is_loading(void)
+{
+	return (s_dirty && s_sel_file[0] && _stricmp(s_sel_file, s_cache_file) != 0) ? 1 : 0;
 }

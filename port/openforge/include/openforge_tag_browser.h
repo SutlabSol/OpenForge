@@ -19,6 +19,7 @@ void openforge_tag_browser_close(void);
 int openforge_tag_browser_active(void);
 
 void openforge_tag_browser_update(float dt);
+void openforge_tag_browser_poll_and_dispatch(void);
 void openforge_tag_browser_input(
 	int up, int down, int left, int right,
 	int tab_prev, int tab_next, int tab_map,

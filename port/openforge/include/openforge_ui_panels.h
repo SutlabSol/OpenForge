@@ -106,6 +106,12 @@ void of_panel_draw_scrollbar(
 	int total_rows,
 	int scroll_offset);
 
+struct bitmap_data;
+void openforge_ui_draw_bitmap_rect(
+	struct bitmap_data *bitmap,
+	short x0, short y0, short x1, short y1,
+	uint32_t tint_argb);
+
 int openforge_ui_clearance_run_self_test(void);
 
 #ifdef __cplusplus

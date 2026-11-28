@@ -2154,6 +2154,14 @@ void openforge_ui_draw_button(long font, short x, short y, short w, short h, int
 	draw_ce_text_button(font, x, y, w, h, sel, label);
 }
 
+void openforge_ui_draw_bitmap_rect(
+	struct bitmap_data *bitmap,
+	short x0, short y0, short x1, short y1,
+	uint32_t tint_argb)
+{
+	draw_ui_png_quad(bitmap, x0, y0, x1, y1, tint_argb);
+}
+
 static void draw_themed_panel(enum forge_ui_area_id area_id, rectangle2d const *r, short header_height)
 {
 	struct forge_ui_area_style *st = &s_ui_theme.areas[area_id];
@@ -8941,7 +8949,8 @@ void forge_3d_update(float dt)
 		}
 		else if (((cur_esc && !prev_esc) || (cur_bk && !prev_bk)) &&
 			modal_before_hotkeys != _forge_modal_none &&
-			modal_before_hotkeys != _forge_modal_save_copy_as)
+			modal_before_hotkeys != _forge_modal_save_copy_as &&
+			modal_before_hotkeys != _forge_modal_tag_browser)
 		{
 			int props_live = g_forge.grabbed_live_index;
 
@@ -9264,33 +9273,9 @@ void forge_3d_update(float dt)
 	/* CROSS-MAP TAG BROWSER ([F9]) */
 	if (g_forge.active_modal == _forge_modal_tag_browser)
 	{
-		static int s_tb_prev_tab = 0, s_tb_prev_m = 0, s_tb_prev_spc = 0, s_tb_prev_a = 0, s_tb_prev_i = 0;
-		int tb_tab = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
-		int tb_m   = (GetAsyncKeyState('M') & 0x8000) != 0;
-		int tb_spc = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
-		int tb_a   = (GetAsyncKeyState('A') & 0x8000) != 0;
-		int tb_i   = (GetAsyncKeyState('I') & 0x8000) != 0;
-		int tb_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
-		openforge_tag_browser_input(
-			cur_up && !prev_up,
-			cur_down && !prev_down,
-			cur_left && !prev_left,
-			cur_right && !prev_right,
-			cur_q && !prev_q,
-			cur_e && !prev_e,
-			tb_tab && !s_tb_prev_tab,
-			cur_enter && !prev_enter,
-			cur_f5 && !prev_f5,
-			tb_back,
-			tb_m && !s_tb_prev_m,
-			tb_spc && !s_tb_prev_spc,
-			tb_a && !s_tb_prev_a,
-			tb_i && !s_tb_prev_i);
-		s_tb_prev_tab = tb_tab;
-		s_tb_prev_m = tb_m;
-		s_tb_prev_spc = tb_spc;
-		s_tb_prev_a = tb_a;
-		s_tb_prev_i = tb_i;
+		openforge_tag_browser_poll_and_dispatch();
+		if (s_pointer_input.back && g_forge.active_modal == _forge_modal_tag_browser)
+			openforge_tag_browser_input(0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0);
 		if (g_forge.active_modal != _forge_modal_tag_browser)
 		{
 			prev_enter = 1;

@@ -359,13 +359,18 @@ static unsigned long s_forge_loading_last_ms = 0;
 static int s_of_loading_active = 0;
 static int s_of_loading_drawing = 0;
 static unsigned long s_of_loading_last_ms = 0;
+static char s_of_loading_status[160] = "";
 
-void openforge_loading_screen_update(float progress)
+extern void openforge_ui_draw_panel_box(short x0, short y0, short w, short h);
+extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
+extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
+
+void openforge_loading_screen_update_status(float progress, char const *status_text)
 {
 	unsigned long now_ms;
-	D3DVIEWPORT8 viewport;
-	IDirect3DSurface8 *surface = NULL;
-	D3DSURFACE_DESC description;
+	struct rasterizer_frame_begin_parameters frame_parameters;
+	struct rasterizer_window_begin_parameters window_parameters;
+	int pct;
 
 	if (!s_of_loading_active || s_of_loading_drawing || !global_d3d_device)
 		return;
@@ -374,39 +379,88 @@ void openforge_loading_screen_update(float progress)
 	if (progress > 1.0f)
 		progress = 1.0f;
 
+	if (status_text)
+		snprintf(s_of_loading_status, sizeof(s_of_loading_status), "%s", status_text);
+
 	now_ms = system_milliseconds();
-	if (s_of_loading_last_ms != 0 && (now_ms - s_of_loading_last_ms) < 33u && progress < 0.999f)
+	if (s_of_loading_last_ms != 0 && (now_ms - s_of_loading_last_ms) < 40u && progress < 0.999f)
 		return;
 
 	s_of_loading_drawing = 1;
 	shell_idle();
 	sound_render();
 
-	if (IDirect3DDevice8_GetBackBuffer(global_d3d_device, 0, 0, &surface) < 0 || !surface)
-	{
-		s_of_loading_drawing = 0;
-		return;
-	}
-	if (IDirect3DSurface8_GetDesc(surface, &description) < 0)
-	{
-		IDirect3DSurface8_Release(surface);
-		s_of_loading_drawing = 0;
-		return;
-	}
-	IDirect3DDevice8_SetRenderTarget(global_d3d_device, surface, NULL);
-	IDirect3DSurface8_Release(surface);
-	memset(&viewport, 0, sizeof(viewport));
-	viewport.Width = description.Width;
-	viewport.Height = description.Height;
-	viewport.MaxZ = 1.f;
-	IDirect3DDevice8_SetViewport(global_d3d_device, &viewport);
-	IDirect3DDevice8_BeginScene(global_d3d_device);
+	memset(&frame_parameters, 0, sizeof(frame_parameters));
+	rasterizer_frame_begin(&frame_parameters);
+	rasterizer_windows_begin();
+
+	memset(&window_parameters, 0, sizeof(window_parameters));
+	window_parameters.camera.position.x = 0.0f;
+	window_parameters.camera.position.y = 0.0f;
+	window_parameters.camera.position.z = 0.0f;
+	window_parameters.camera.forward.i = 0.0f;
+	window_parameters.camera.forward.j = 0.0f;
+	window_parameters.camera.forward.k = 1.0f;
+	window_parameters.camera.up.i = 0.0f;
+	window_parameters.camera.up.j = 1.0f;
+	window_parameters.camera.up.k = 0.0f;
+	window_parameters.camera.mirrored = FALSE;
+	window_parameters.camera.vertical_field_of_view = 1.1f;
+	window_parameters.camera.viewport_bounds.x0 = 0;
+	window_parameters.camera.viewport_bounds.y0 = 0;
+	window_parameters.camera.viewport_bounds.x1 = (short)halo_screen_width();
+	window_parameters.camera.viewport_bounds.y1 = 480;
+	window_parameters.camera.window_bounds = window_parameters.camera.viewport_bounds;
+	window_parameters.camera.z_near = 0.01f;
+	window_parameters.camera.z_far = 1.0f;
+	render_camera_build_frustum(&window_parameters.camera, NULL, &window_parameters.frustum, TRUE);
+	window_parameters.rasterizer_target = 0;
+
+	rasterizer_window_begin(&window_parameters);
 	progress_bar_display(progress);
-	IDirect3DDevice8_EndScene(global_d3d_device);
-	IDirect3DDevice8_Present(global_d3d_device, NULL, NULL, NULL, NULL);
+
+	/* Crisp bottom-center OpenForge % progress bar overlay so imports never look frozen */
+	pct = (int)(progress * 100.0f + 0.5f);
+	if (pct < 0) pct = 0;
+	if (pct > 100) pct = 100;
+	{
+		short sw = (short)halo_screen_width();
+		short bw = 400;
+		short bx0 = (short)((sw - bw) / 2);
+		short by0 = 388;
+		short bh = 62;
+		short bar_x0 = (short)(bx0 + 18);
+		short bar_x1 = (short)(bx0 + bw - 18);
+		short bar_y0 = (short)(by0 + 34);
+		short bar_y1 = (short)(by0 + 48);
+		short fill_w = (short)(((int)(bar_x1 - bar_x0) * pct) / 100);
+		char label[192];
+
+		if (s_of_loading_status[0])
+			snprintf(label, sizeof(label), "%s  (%d%%)", s_of_loading_status, pct);
+		else
+			snprintf(label, sizeof(label), "LOADING...  %d%%", pct);
+
+		openforge_ui_draw_panel_box(bx0, by0, bw, bh);
+		openforge_ui_draw_str_box(0, NONE, (short)(bx0 + 12), (short)(by0 + 10),
+			(short)(bx0 + bw - 12), (short)(by0 + 30), 2, label, 0xFFE6F4FFu);
+		openforge_ui_draw_rect(bar_x0, bar_y0, bar_x1, bar_y1, 0xC008182Eu);
+		if (fill_w > 0)
+			openforge_ui_draw_rect(bar_x0, bar_y0, (short)(bar_x0 + fill_w), bar_y1, 0xFF2896FFu);
+	}
+
+	rasterizer_window_end();
+	rasterizer_windows_end();
+	rasterizer_frame_end();
+	main_present_frame();
 
 	s_of_loading_last_ms = system_milliseconds();
 	s_of_loading_drawing = 0;
+}
+
+void openforge_loading_screen_update(float progress)
+{
+	openforge_loading_screen_update_status(progress, NULL);
 }
 
 void openforge_loading_screen_begin(void)
@@ -418,9 +472,10 @@ void openforge_loading_screen_begin(void)
 	s_of_loading_active = 1;
 	s_of_loading_drawing = 0;
 	s_of_loading_last_ms = 0;
+	s_of_loading_status[0] = '\0';
 	progress_bar_eachframe();
 	progress_bar_begin(FALSE);
-	openforge_loading_screen_update(0.001f);
+	openforge_loading_screen_update_status(0.001f, NULL);
 }
 
 void openforge_loading_screen_end(void)
@@ -429,7 +484,8 @@ void openforge_loading_screen_end(void)
 		return;
 
 	s_of_loading_last_ms = 0;
-	openforge_loading_screen_update(1.0f);
+	openforge_loading_screen_update_status(1.0f, NULL);
+	s_of_loading_status[0] = '\0';
 	progress_bar_end();
 	progress_bar_eachframe();
 	s_of_loading_active = 0;
@@ -6642,11 +6698,32 @@ void openforge_resolve_current_base_map_path(char *out_path, size_t out_sz)
 
 static void resolve_current_base_map_path(char *out_path, size_t out_sz)
 {
+	char const *mcc_lvl = mcc_cache_level_name();
 	char const *ce_loaded = custom_edition_cache_loaded_path();
 	char const *map_leaf;
 	char base_stem[64];
 	char clean_candidate[512];
 	FILE *f;
+
+	if (mcc_lvl && mcc_lvl[0])
+	{
+		char mcc_path[256];
+		char host_path[512];
+		if (mcc_package_map_path(mcc_lvl, mcc_path))
+		{
+			platform_translate_path(mcc_path, host_path, sizeof(host_path));
+			if ((f = fopen(host_path, "rb")) != NULL)
+			{
+				fclose(f);
+				snprintf(out_path, out_sz, "%s", host_path);
+				return;
+			}
+			snprintf(out_path, out_sz, "%s", mcc_path);
+			return;
+		}
+		out_path[0] = '\0';
+		return;
+	}
 
 	if (ce_loaded && ce_loaded[0])
 	{
@@ -7523,16 +7600,91 @@ static char const *forge_local_tag_folder(uint32_t group_tag, char const *path)
 	return "";
 }
 
+static char *forge_read_sidecar_ofproj_text(char const *scenario_name, char *out_path, size_t out_path_sz)
+{
+	char map_path[512], proj_path[560];
+	char const *slash;
+	char leaf[64];
+	char *dot;
+	FILE *f = NULL;
+	long sz;
+	char *buf;
+
+	if (out_path && out_path_sz > 0)
+		out_path[0] = '\0';
+	if (!scenario_name || !scenario_name[0])
+		return NULL;
+
+	if (mcc_level_name(scenario_name))
+	{
+		char mcc_path[128];
+		if (!mcc_package_map_path(scenario_name, mcc_path))
+			return NULL;
+		platform_translate_path(mcc_path, map_path, sizeof(map_path));
+	}
+	else
+	{
+		char rel[256];
+		slash = strrchr(scenario_name, '\\');
+		if (!slash) slash = strrchr(scenario_name, '/');
+		snprintf(leaf, sizeof(leaf), "%s", slash ? (slash + 1) : scenario_name);
+		if (!leaf[0])
+			return NULL;
+		if (custom_edition_map_file_path(leaf, rel))
+			platform_translate_path(rel, map_path, sizeof(map_path));
+		else
+			snprintf(map_path, sizeof(map_path), "custom_maps/%s.map", leaf);
+	}
+
+	snprintf(proj_path, sizeof(proj_path), "%s", map_path);
+	dot = strrchr(proj_path, '.');
+	if (dot)
+		snprintf(dot, sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
+	else
+		strncat(proj_path, ".ofproj", sizeof(proj_path) - strlen(proj_path) - 1);
+
+	f = fopen(proj_path, "rb");
+	if (!f && !mcc_level_name(scenario_name))
+	{
+		snprintf(proj_path, sizeof(proj_path), "custom_maps/%s.ofproj", leaf);
+		f = fopen(proj_path, "rb");
+	}
+	if (!f)
+		return NULL;
+	if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || sz >= 4 * 1024 * 1024 || fseek(f, 0, SEEK_SET) != 0)
+	{
+		fclose(f);
+		return NULL;
+	}
+	buf = (char *)malloc((size_t)sz + 1u);
+	if (!buf)
+	{
+		fclose(f);
+		return NULL;
+	}
+	{
+		size_t rd = fread(buf, 1, (size_t)sz, f);
+		buf[rd] = '\0';
+	}
+	fclose(f);
+	if (out_path && out_path_sz > 0)
+		snprintf(out_path, out_path_sz, "%s", proj_path);
+	return buf;
+}
+
 long forge_level_baked_open(char const *scenario_name)
 {
 	FILE *f = forge_saved_map_open(scenario_name);
 	char *text = f ? forge_saved_map_state(f) : NULL;
-	char const *line = text ? strstr(text, "BAKED_TAGS|") : NULL;
+	char const *line;
 	unsigned int offset = 0, size = 0;
 	char id[40];
 	long profile = NONE;
 
 	id[0] = 0;
+	if (!text)
+		text = forge_read_sidecar_ofproj_text(scenario_name, NULL, 0);
+	line = text ? strstr(text, "BAKED_TAGS|") : NULL;
 	if (text)
 		forge_saved_markers_apply(text);
 	/* (its name, sky, bipeds, hands and atmosphere: openforge_map_settings.c) */
@@ -7901,8 +8053,8 @@ static void forge_saved_markers_apply(char const *text)
 	struct forge_player_spawn_entry *spawns;
 	struct forge_netgame_flag_entry *flags;
 	int spawn_count = 0, flag_count = 0;
-	int replace_spawns = strstr(text, "PLAYER_SPAWNS_SAVED\r\n") != NULL;
-	int replace_flags = strstr(text, "NETGAME_FLAGS_SAVED\r\n") != NULL;
+	int replace_spawns = strstr(text, "PLAYER_SPAWNS_SAVED") != NULL;
+	int replace_flags = strstr(text, "NETGAME_FLAGS_SAVED") != NULL;
 	char const *cur = text;
 
 	{
@@ -7911,7 +8063,7 @@ static void forge_saved_markers_apply(char const *text)
 		forge_3d_saved_markers_clear();
 	}
 	/* (its seals its own volumes: forge_sections.c) */
-	forge_sections_seals_saved(strstr(text, "SEALS_SAVED\r\n") != NULL);
+	forge_sections_seals_saved(strstr(text, "SEALS_SAVED") != NULL);
 	/* (its moves and deletes of the level's own objects) */
 	forge_saved_default_edits_apply(forge_loading_scenario(), text);
 	forge_ai_saved_parse(text);
@@ -8627,6 +8779,31 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 			}
 		}
 		fclose(f);
+	}
+
+	/* Load Mission Studio / quick-save identity from companion .ofproj if present (for pure CE v609 bakes) */
+	{
+		extern int openforge_mission_parse_ofproj_line(char const *line);
+		char proj_path[560];
+		char *proj_txt = forge_read_sidecar_ofproj_text(map_name, proj_path, sizeof(proj_path));
+		if (proj_txt)
+		{
+			char *cur = proj_txt;
+			forge_runtime_init();
+			snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%s", leaf);
+			g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
+			g_forge.has_saved_map_once = 1;
+			while (*cur)
+			{
+				char *eol = strpbrk(cur, "\r\n");
+				if (eol) *eol = '\0';
+				if (cur[0]) openforge_mission_parse_ofproj_line(cur);
+				if (!eol) break;
+				cur = eol + 1;
+				while (*cur == '\r' || *cur == '\n') cur++;
+			}
+			free(proj_txt);
+		}
 	}
 
 	/* 2. Legacy fallback for maps saved before embedded state (never an MCC map's: Forge saved none so) */

@@ -198,6 +198,55 @@ static int mcc_resource_equal(FILE *a,FILE *b)
     return !ferror(a) && !ferror(b);
 }
 
+/* Read OpenForge FLG1 trailer "Base Map: mcc_maps\\..." when inspecting/loading
+ * a Forge-exported MCC scenario so Workshop/mod package resources follow. */
+static int mcc_forge_read_base_level(struct mcc_runtime const *runtime, char base_level[128])
+{
+    unsigned char hdr[0x800];
+    uint32_t st_off, st_sz, rd_sz;
+    char buf[1024];
+    char const *bm;
+    size_t i = 0;
+
+    base_level[0] = 0;
+    if (!runtime || !runtime->source.read || runtime->source.size < sizeof(hdr))
+        return 0;
+    if (!runtime->source.read(runtime->source.context, 0, sizeof(hdr), hdr))
+        return 0;
+    if (mcc_resource_word(hdr + 0x1FCu) != 0x464C4731u /* 'FLG1' */)
+        return 0;
+    st_off = mcc_resource_word(hdr + 0x1E4u);
+    st_sz = mcc_resource_word(hdr + 0x1E8u);
+    if (st_off < sizeof(hdr) || st_sz == 0 || (uint64_t)st_off + st_sz > runtime->source.size)
+        return 0;
+    rd_sz = st_sz < (uint32_t)(sizeof(buf) - 1) ? st_sz : (uint32_t)(sizeof(buf) - 1);
+    if (!runtime->source.read(runtime->source.context, st_off, rd_sz, buf))
+        return 0;
+    buf[rd_sz] = 0;
+    bm = strstr(buf, "Base Map: ");
+    if (!bm)
+        return 0;
+    bm += 10;
+    while (bm[i] && bm[i] != '\r' && bm[i] != '\n' && i + 1 < 128)
+    {
+        base_level[i] = bm[i];
+        i++;
+    }
+    base_level[i] = 0;
+    {
+        static char const prefix[] = "mcc_maps";
+        size_t k;
+        for (k = 0; k < 8; k++)
+        {
+            unsigned char c = (unsigned char)base_level[k];
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            if (c != (unsigned char)prefix[k])
+                return 0;
+        }
+        return base_level[8] == '\\' || base_level[8] == '/';
+    }
+}
+
 int mcc_resources_select_paths(struct mcc_runtime *runtime,void *raw,char const paths[2][128])
 {
     struct mcc_resources *resources;
@@ -213,7 +262,8 @@ int mcc_resources_select_paths(struct mcc_runtime *runtime,void *raw,char const 
     for (type=1;type<=2;type++) {
         struct mcc_resource_file *selected=&resources->files[type-1];
         struct mcc_resource_probe probe;
-        int status,set;
+        char forge_base[128];
+        int status,set,have_forge_base=0;
         if (!(type==1 ? runtime->report.external_bitmap_count : runtime->report.external_sound_count)) continue;
         memset(&probe,0,sizeof(probe));probe.type=type;probe.file=selected;
         /* Explicit package and legacy root files are authoritative. */
@@ -222,32 +272,56 @@ int mcc_resources_select_paths(struct mcc_runtime *runtime,void *raw,char const 
         if (!status || (paths && status<0)) return 0;
         if (status==1) {
             if (!mcc_cache_visit_resources(raw,&runtime->report,mcc_resource_check,&probe)) {
-                error(_error_silent,"mcc resources: %s required by %s: %s; map refused",selected->path,runtime->level_name,probe.problem);
-                snprintf(runtime->failure,sizeof(runtime->failure),
-                    "%s does not match. Install the matching MCC package resource.",type==1 ? "bitmaps.map" : "sounds.map");
-                return 0;
-            }
-        } else for (set=1;set<MCC_PACKAGE_BASE_SETS;set++) {
-            struct mcc_resource_file candidate;
-            char path[128];
-            memset(&candidate,0,sizeof(candidate));
-            if (!mcc_package_base_resource_path(type,(unsigned)set,path)) return 0;
-            status=mcc_resource_open(&candidate,type,runtime->level_name,path,runtime->failure,sizeof(runtime->failure));
-            if (!status) return 0;
-            if (status<0) continue;
-            probe.file=&candidate;
-            if (mcc_cache_visit_resources(raw,&runtime->report,mcc_resource_check,&probe)) {
-                if (selected->stream && !mcc_resource_equal(selected->stream,candidate.stream)) {
-                    error(_error_silent,"mcc resources: ambiguous shared %s for %s; put the intended file beside the level",
-                        type==1 ? "bitmaps.map" : "sounds.map",runtime->level_name);
+                mcc_resource_close(selected);
+                have_forge_base=!paths && mcc_forge_read_base_level(runtime,forge_base);
+                if (have_forge_base &&
+                    mcc_resource_open(selected,type,forge_base,NULL,runtime->failure,sizeof(runtime->failure))==1) {
+                    probe.problem[0]=0;
+                    probe.file=selected;
+                    if (!mcc_cache_visit_resources(raw,&runtime->report,mcc_resource_check,&probe)) {
+                        error(_error_silent,"mcc resources: %s required by %s: %s; map refused",selected->path,runtime->level_name,probe.problem);
+                        snprintf(runtime->failure,sizeof(runtime->failure),
+                            "%s does not match. Install the matching MCC package resource.",type==1 ? "bitmaps.map" : "sounds.map");
+                        return 0;
+                    }
+                } else {
+                    error(_error_silent,"mcc resources: %s required by %s: %s; map refused",selected->path,runtime->level_name,probe.problem);
                     snprintf(runtime->failure,sizeof(runtime->failure),
-                        "Shared %s is ambiguous. Put the intended file beside the level.",
-                        type==1 ? "bitmaps.map" : "sounds.map");
-                    mcc_resource_close(&candidate);return 0;
+                        "%s does not match. Install the matching MCC package resource.",type==1 ? "bitmaps.map" : "sounds.map");
+                    return 0;
                 }
-                if (!selected->stream) {*selected=candidate;memset(&candidate,0,sizeof(candidate));}
             }
-            mcc_resource_close(&candidate);
+        } else {
+            have_forge_base=!paths && mcc_forge_read_base_level(runtime,forge_base);
+            if (have_forge_base &&
+                mcc_resource_open(selected,type,forge_base,NULL,runtime->failure,sizeof(runtime->failure))==1) {
+                probe.problem[0]=0;
+                probe.file=selected;
+                if (!mcc_cache_visit_resources(raw,&runtime->report,mcc_resource_check,&probe))
+                    mcc_resource_close(selected);
+            }
+            if (!selected->stream) for (set=1;set<MCC_PACKAGE_BASE_SETS;set++) {
+                struct mcc_resource_file candidate;
+                char path[128];
+                memset(&candidate,0,sizeof(candidate));
+                if (!mcc_package_base_resource_path(type,(unsigned)set,path)) return 0;
+                status=mcc_resource_open(&candidate,type,runtime->level_name,path,runtime->failure,sizeof(runtime->failure));
+                if (!status) return 0;
+                if (status<0) continue;
+                probe.file=&candidate;
+                if (mcc_cache_visit_resources(raw,&runtime->report,mcc_resource_check,&probe)) {
+                    if (selected->stream && !mcc_resource_equal(selected->stream,candidate.stream)) {
+                        error(_error_silent,"mcc resources: ambiguous shared %s for %s; put the intended file beside the level",
+                            type==1 ? "bitmaps.map" : "sounds.map",runtime->level_name);
+                        snprintf(runtime->failure,sizeof(runtime->failure),
+                            "Shared %s is ambiguous. Put the intended file beside the level.",
+                            type==1 ? "bitmaps.map" : "sounds.map");
+                        mcc_resource_close(&candidate);return 0;
+                    }
+                    if (!selected->stream) {*selected=candidate;memset(&candidate,0,sizeof(candidate));}
+                }
+                mcc_resource_close(&candidate);
+            }
         }
         if (!selected->stream) {
             if (!probe.problem[0]) {probe.file=selected;mcc_cache_visit_resources(raw,&runtime->report,mcc_resource_check,&probe);}

@@ -131,6 +131,8 @@ int openforge_packs_install_file(char const *src_ofpack_path, char const *cache_
 int openforge_packs_toggle_enabled(int pack_index);
 int openforge_packs_remove(int pack_index);
 
+typedef void (*openforge_ingest_progress_fn)(int done, int total, char const *phase, void *user);
+
 int openforge_shared_pool_ingest_raw(char const *cache_dir_opt, uint8_t const *raw_data, uint32_t raw_size, int *out_dedup_hit, uint32_t *out_comp_size);
 int openforge_shared_pool_ingest_donor_tags(
 	char const *source_file,
@@ -140,6 +142,16 @@ int openforge_shared_pool_ingest_donor_tags(
 	int root_count,
 	char const *cache_dir_opt,
 	struct openforge_dedup_report *out_report);
+int openforge_shared_pool_ingest_donor_tags_ex(
+	char const *source_file,
+	uint32_t source_format,
+	uint32_t const *group_tags,
+	char const *const *tag_paths,
+	int root_count,
+	char const *cache_dir_opt,
+	struct openforge_dedup_report *out_report,
+	openforge_ingest_progress_fn progress_cb,
+	void *progress_user);
 void openforge_shared_pool_flush(char const *cache_dir_opt);
 
 int openforge_packs_count(void);
