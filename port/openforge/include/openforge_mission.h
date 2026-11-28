@@ -340,9 +340,35 @@ void openforge_mission_undo_trigger_test(void);
 int openforge_mission_save_squad_template(int enc_idx, int sq_idx, char const *name);
 int openforge_mission_load_squad_template(int enc_idx, int sq_idx, char const *name);
 
-/* Phase 10 Channel Filters, Beam-Grabbable Cameras, Visual Timeline & Mission Debug */
+/* Phase 10 Channel Filters, Beam-Grabbable Markers/Volumes, Visual Timeline & Mission Debug */
+enum of_mission_pick_kind
+{
+	OF_MPICK_NONE = 0,
+	OF_MPICK_TRIG_VOL = 1,
+	OF_MPICK_CAM_POINT = 2,
+	OF_MPICK_CUTSCENE_FLAG = 3,
+	OF_MPICK_WAYPOINT = 4
+};
+
+struct of_mission_pick
+{
+	int kind;
+	int index;
+	int sub;
+};
+
 void openforge_mission_cycle_link_filter(void);
 int openforge_mission_link_filter_mode(void);
+int openforge_mission_pick_3d(float const ray_org[3], float const ray_dir[3], float max_dist,
+	struct of_mission_pick *out_pick, float out_hit_pos[3]);
+void openforge_mission_set_hover_grab_3d(struct of_mission_pick const *hover, struct of_mission_pick const *grab);
+void openforge_mission_describe_pick(struct of_mission_pick const *pick, char *buf, size_t buf_sz);
+int openforge_mission_get_pick_transform(struct of_mission_pick const *pick,
+	float out_pos[3], float *out_yaw, float *out_pitch, float out_extents[3]);
+void openforge_mission_move_pick(struct of_mission_pick const *pick, float const pos[3], float yaw, float pitch);
+void openforge_mission_scale_trigger_vol(int vol_idx, float dxy, float dz);
+void openforge_mission_set_trigger_vol_extents(int vol_idx, float const ext[3]);
+int openforge_mission_delete_pick(struct of_mission_pick const *pick);
 int openforge_mission_pick_cam_point(float const ray_org[3], float const ray_dir[3], float max_dist);
 void openforge_mission_move_cam_point(int cam_idx, float const pos[3], float yaw, float pitch);
 void openforge_mission_timeline_toggle(void);

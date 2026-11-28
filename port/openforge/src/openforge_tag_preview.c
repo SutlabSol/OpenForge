@@ -1,9 +1,9 @@
 /*
  * OPENFORGE_TAG_PREVIEW.C
  *
- * Spinning 128x128 software 3D model preview rasterizer for Xbox v5, CE v609,
- * PC v7, and MCC v13 donor maps. Adapts CPU Z-buffer & DXT/ARGB sampling into
- * an a8r8g8b8 bitmap uploaded via bitmap_rebuild().
+ * Spinning 128x128 software 3D model & FX preview rasterizer for Xbox v5, CE v609,
+ * PC v7, and MCC v13 donor maps. Renders full multi-region/multi-shader 3D meshes
+ * plus animated 3D visualizers for lights, effects, audio, skies, flares & decals.
  */
 
 #include "cseries.h"
@@ -31,6 +31,34 @@
 
 extern void openforge_uncompress_xbox_model_vertex(uint8_t const *src32, uint8_t *dst68, int32_t node_limit);
 
+#define OF_PV_MAX_SHADERS 16
+#define OF_PV_MAX_GEOMS   64
+#define OF_PV_MAX_VERTS   24576
+#define OF_PV_MAX_TRIS    32768
+
+enum of_pv_kind
+{
+	OF_PV_NONE = 0,
+	OF_PV_MESH,
+	OF_PV_LIGHT,
+	OF_PV_EFFECT,
+	OF_PV_SOUND,
+	OF_PV_SKY,
+	OF_PV_LENS,
+	OF_PV_WEATHER,
+	OF_PV_DECAL,
+	OF_PV_FALLBACK_CUBE
+};
+
+struct of_pv_tex
+{
+	uint8_t *pixels;
+	int w;
+	int h;
+	int fmt;
+	float tint[3];
+};
+
 struct of_pv_mesh
 {
 	float (*pos)[3];
@@ -38,12 +66,10 @@ struct of_pv_mesh
 	float (*uv)[2];
 	long vtx_count;
 	long (*tris)[3];
+	int16_t *tri_shdr;
 	long tri_count;
-	uint8_t *tex_pixels;
-	int tex_w;
-	int tex_h;
-	int tex_fmt;
-	int tex_is_xbox_swiz;
+	struct of_pv_tex shaders[OF_PV_MAX_SHADERS];
+	int shader_count;
 	int is_fallback_cube;
 };
 
@@ -74,6 +100,11 @@ static FILE *s_cache_mcc_fp = NULL;
 static struct mcc_runtime *s_cache_mcc_rt = NULL;
 
 static struct of_pv_mesh s_mesh;
+static enum of_pv_kind s_pv_kind = OF_PV_NONE;
+static float s_fx_col[3] = { 0.45f, 0.78f, 1.0f };
+static float s_fx_col2[3] = { 0.25f, 0.55f, 0.95f };
+static float s_fx_radius = 1.0f;
+static int s_fx_weather_mode = 0; /* 0=rain, 1=fog, 2=wind */
 static float s_centre[3] = { 0.0f, 0.0f, 0.0f };
 static float s_radius = 1.0f;
 static unsigned int s_turn_step = 0;
@@ -100,6 +131,20 @@ static float pv_rf32(void const *p)
 	float f;
 	memcpy(&f, &u, sizeof(f));
 	return f;
+}
+
+static int pv_str_has(char const *hay, char const *needle)
+{
+	size_t nlen;
+	if (!hay || !needle || !needle[0])
+		return 0;
+	nlen = strlen(needle);
+	for (; *hay; hay++)
+	{
+		if (_strnicmp(hay, needle, nlen) == 0)
+			return 1;
+	}
+	return 0;
 }
 
 static void free_cached_donor(void)
@@ -136,11 +181,14 @@ static void free_cached_donor(void)
 
 static void free_pv_mesh(void)
 {
+	int i;
 	free(s_mesh.pos);
 	free(s_mesh.nrm);
 	free(s_mesh.uv);
 	free(s_mesh.tris);
-	free(s_mesh.tex_pixels);
+	free(s_mesh.tri_shdr);
+	for (i = 0; i < OF_PV_MAX_SHADERS; i++)
+		free(s_mesh.shaders[i].pixels);
 	memset(&s_mesh, 0, sizeof(s_mesh));
 }
 
@@ -192,6 +240,7 @@ static void build_fallback_cube_mesh(void)
 	int i;
 	s_mesh.pos = (float (*)[3])calloc(8, sizeof(float[3]));
 	s_mesh.tris = (long (*)[3])calloc(12, sizeof(long[3]));
+	s_mesh.tri_shdr = (int16_t *)calloc(12, sizeof(int16_t));
 	if (!s_mesh.pos || !s_mesh.tris)
 		return;
 	for (i = 0; i < 8; i++)
@@ -205,6 +254,7 @@ static void build_fallback_cube_mesh(void)
 	s_mesh.vtx_count = 8;
 	s_mesh.tri_count = 12;
 	s_mesh.is_fallback_cube = 1;
+	s_pv_kind = OF_PV_FALLBACK_CUBE;
 	measure_pv_mesh();
 }
 
@@ -249,55 +299,282 @@ static void sample_dxt_color(uint8_t const *block, int lx, int ly, unsigned int 
 	out[3] = *out_alpha;
 }
 
-static void sample_pv_tex(float u, float v, unsigned int rgba[4])
+static void sample_pv_shader_tex(int16_t shdr_idx, float u, float v, unsigned int rgba[4])
 {
+	struct of_pv_tex const *st;
 	int x, y;
 	rgba[0] = 150; rgba[1] = 185; rgba[2] = 225; rgba[3] = 255;
-	if (!s_mesh.tex_pixels || s_mesh.tex_w <= 0 || s_mesh.tex_h <= 0)
+	if (shdr_idx < 0 || shdr_idx >= s_mesh.shader_count)
 		return;
+	st = &s_mesh.shaders[shdr_idx];
+	if (!st->pixels || st->w <= 0 || st->h <= 0)
+	{
+		rgba[0] = (unsigned int)(st->tint[0] * 255.0f);
+		rgba[1] = (unsigned int)(st->tint[1] * 255.0f);
+		rgba[2] = (unsigned int)(st->tint[2] * 255.0f);
+		rgba[3] = 255u;
+		return;
+	}
 	u -= floorf(u);
 	v -= floorf(v);
-	x = (int)(u * (float)s_mesh.tex_w);
-	y = (int)(v * (float)s_mesh.tex_h);
-	if (x < 0) x = 0; if (x >= s_mesh.tex_w) x = s_mesh.tex_w - 1;
-	if (y < 0) y = 0; if (y >= s_mesh.tex_h) y = s_mesh.tex_h - 1;
+	x = (int)(u * (float)st->w);
+	y = (int)(v * (float)st->h);
+	if (x < 0) x = 0; if (x >= st->w) x = st->w - 1;
+	if (y < 0) y = 0; if (y >= st->h) y = st->h - 1;
 
-	if (s_mesh.tex_fmt == 14) /* DXT1 */
+	if (st->fmt == 14) /* DXT1 */
 	{
-		int bw = (s_mesh.tex_w + 3) / 4;
-		uint8_t const *blk = s_mesh.tex_pixels + ((y / 4) * bw + (x / 4)) * 8;
+		int bw = (st->w + 3) / 4;
+		uint8_t const *blk = st->pixels + ((y / 4) * bw + (x / 4)) * 8;
 		sample_dxt_color(blk, x & 3, y & 3, rgba, &rgba[3]);
 	}
-	else if (s_mesh.tex_fmt == 15) /* DXT3 */
+	else if (st->fmt == 15) /* DXT3 */
 	{
-		int bw = (s_mesh.tex_w + 3) / 4;
-		uint8_t const *blk = s_mesh.tex_pixels + ((y / 4) * bw + (x / 4)) * 16;
+		int bw = (st->w + 3) / 4;
+		uint8_t const *blk = st->pixels + ((y / 4) * bw + (x / 4)) * 16;
 		unsigned int unused = 255;
 		int bit = ((y & 3) * 4 + (x & 3)) * 4;
 		sample_dxt_color(blk + 8, x & 3, y & 3, rgba, &unused);
 		rgba[3] = ((blk[bit >> 3] >> (bit & 4)) & 15u) * 17u;
 	}
-	else if (s_mesh.tex_fmt == 16) /* DXT5 */
+	else if (st->fmt == 16) /* DXT5 */
 	{
-		int bw = (s_mesh.tex_w + 3) / 4;
-		uint8_t const *blk = s_mesh.tex_pixels + ((y / 4) * bw + (x / 4)) * 16;
+		int bw = (st->w + 3) / 4;
+		uint8_t const *blk = st->pixels + ((y / 4) * bw + (x / 4)) * 16;
 		unsigned int unused = 255;
 		sample_dxt_color(blk + 8, x & 3, y & 3, rgba, &unused);
 		rgba[3] = 255;
 	}
-	else if (s_mesh.tex_fmt == 6) /* R5G6B5 */
+	else if (st->fmt == 6) /* R5G6B5 */
 	{
-		size_t p = (size_t)(y * s_mesh.tex_w + x) * 2u;
-		unpack_rgb565((unsigned int)s_mesh.tex_pixels[p] | ((unsigned int)s_mesh.tex_pixels[p + 1] << 8), rgba);
+		size_t p = (size_t)(y * st->w + x) * 2u;
+		unpack_rgb565((unsigned int)st->pixels[p] | ((unsigned int)st->pixels[p + 1] << 8), rgba);
 	}
-	else if (s_mesh.tex_fmt == 10 || s_mesh.tex_fmt == 11) /* A8R8G8B8 / X8R8G8B8 */
+	else if (st->fmt == 10 || st->fmt == 11) /* X8R8G8B8 / A8R8G8B8 */
 	{
-		size_t p = (size_t)(y * s_mesh.tex_w + x) * 4u;
-		rgba[2] = s_mesh.tex_pixels[p + 0];
-		rgba[1] = s_mesh.tex_pixels[p + 1];
-		rgba[0] = s_mesh.tex_pixels[p + 2];
-		rgba[3] = (s_mesh.tex_fmt == 11) ? s_mesh.tex_pixels[p + 3] : 255u;
+		size_t p = (size_t)(y * st->w + x) * 4u;
+		rgba[2] = st->pixels[p + 0];
+		rgba[1] = st->pixels[p + 1];
+		rgba[0] = st->pixels[p + 2];
+		rgba[3] = (st->fmt == 11) ? st->pixels[p + 3] : 255u;
 	}
+}
+
+static void pv_load_bitmap_index_into_tex(
+	uint8_t const *tag_buf, uint32_t tag_sz, uint32_t tag_base, uint32_t inst_off, int32_t tag_count,
+	int32_t bi, struct tag_import_donor *donor, struct mcc_runtime *mcc_rt, struct of_pv_tex *out_tex)
+{
+	uint8_t const *bmi;
+	uint32_t bda, bna, b_addr, po, ps;
+	char const *bname;
+	int32_t b_cnt;
+	uint8_t const *bd;
+	int w, h, fmt;
+	uint16_t bflg;
+	uint8_t *px;
+	int ok_t = 0;
+
+	if (bi < 0 || bi >= tag_count || !out_tex)
+		return;
+	bmi = tag_buf + inst_off + (uint32_t)bi * 32u;
+	if (pv_r32(bmi) != 'bitm')
+		return;
+	bda = pv_r32(bmi + 0x14u);
+	bna = pv_r32(bmi + 0x10u);
+	bname = (bna >= tag_base && (bna - tag_base) < tag_sz) ? (char const *)(tag_buf + (bna - tag_base)) : "bitm";
+	if (bda < tag_base || (bda - tag_base) + 0x6Cu > tag_sz)
+		return;
+	b_cnt = pv_rs32(tag_buf + (bda - tag_base) + 0x60u);
+	b_addr = pv_r32(tag_buf + (bda - tag_base) + 0x64u);
+	if (b_cnt <= 0 || b_addr < tag_base || (b_addr - tag_base) + 48u > tag_sz)
+		return;
+	bd = tag_buf + (b_addr - tag_base);
+	w = pv_rs16(bd + 4u);
+	h = pv_rs16(bd + 6u);
+	fmt = pv_rs16(bd + 12u);
+	bflg = pv_r16(bd + 14u);
+	po = pv_r32(bd + 24u) & 0x7FFFFFFFu;
+	ps = pv_r32(bd + 28u);
+	if (w <= 0 || w > 512 || h <= 0 || h > 512 || ps == 0 || ps > 2u * 1024u * 1024u)
+		return;
+	if (fmt != 14 && fmt != 15 && fmt != 16 && fmt != 10 && fmt != 11 && fmt != 6)
+		return;
+	px = (uint8_t *)malloc(ps);
+	if (!px)
+		return;
+	if (mcc_rt)
+		ok_t = mcc_forge_browser_read_media(mcc_rt, 0, bname, 0u, (bflg & 0x100u) != 0, po, ps, px);
+	else if (donor && !(bflg & 0x100u))
+		ok_t = (tag_import_pack_read(donor, (long)po, (long)ps, px) == (long)ps);
+	if (ok_t)
+	{
+		out_tex->pixels = px;
+		out_tex->w = w;
+		out_tex->h = h;
+		out_tex->fmt = fmt;
+	}
+	else
+	{
+		free(px);
+	}
+}
+
+static void infer_fx_colors_from_path(char const *path, float c1[3], float c2[3])
+{
+	if (pv_str_has(path, "plasma") || pv_str_has(path, "shield") || pv_str_has(path, "overcharge") ||
+		pv_str_has(path, "bolt") || pv_str_has(path, "holo") || pv_str_has(path, "tele"))
+	{
+		c1[0] = 0.25f; c1[1] = 0.82f; c1[2] = 1.00f;
+		c2[0] = 0.55f; c2[1] = 0.94f; c2[2] = 1.00f;
+	}
+	else if (pv_str_has(path, "needl") || pv_str_has(path, "covenant") || pv_str_has(path, "beam"))
+	{
+		c1[0] = 0.82f; c1[1] = 0.34f; c1[2] = 1.00f;
+		c2[0] = 1.00f; c2[1] = 0.65f; c2[2] = 1.00f;
+	}
+	else if (pv_str_has(path, "tail") || pv_str_has(path, "red") || pv_str_has(path, "blood"))
+	{
+		c1[0] = 1.00f; c1[1] = 0.24f; c1[2] = 0.22f;
+		c2[0] = 1.00f; c2[1] = 0.55f; c2[2] = 0.35f;
+	}
+	else if (pv_str_has(path, "fire") || pv_str_has(path, "explos") || pv_str_has(path, "frag") ||
+			 pv_str_has(path, "rocket") || pv_str_has(path, "flame") || pv_str_has(path, "muzzle") ||
+			 pv_str_has(path, "spark") || pv_str_has(path, "deton"))
+	{
+		c1[0] = 1.00f; c1[1] = 0.56f; c1[2] = 0.14f;
+		c2[0] = 1.00f; c2[1] = 0.88f; c2[2] = 0.42f;
+	}
+	else if (pv_str_has(path, "flood") || pv_str_has(path, "green") || pv_str_has(path, "fuel"))
+	{
+		c1[0] = 0.34f; c1[1] = 0.96f; c1[2] = 0.40f;
+		c2[0] = 0.72f; c2[1] = 1.00f; c2[2] = 0.56f;
+	}
+	else if (pv_str_has(path, "smoke") || pv_str_has(path, "dust") || pv_str_has(path, "fog") || pv_str_has(path, "steam"))
+	{
+		c1[0] = 0.68f; c1[1] = 0.76f; c1[2] = 0.86f;
+		c2[0] = 0.86f; c2[1] = 0.92f; c2[2] = 0.98f;
+	}
+	else
+	{
+		c1[0] = 0.95f; c1[1] = 0.86f; c1[2] = 0.55f;
+		c2[0] = 0.48f; c2[1] = 0.82f; c2[2] = 1.00f;
+	}
+}
+
+static int try_setup_non_model_preview(
+	uint8_t const *tag_buf,
+	uint32_t tag_sz,
+	uint32_t tag_base,
+	uint32_t inst_off,
+	int32_t tag_count,
+	uint32_t grp,
+	uint32_t daddr,
+	char const *target_path,
+	struct tag_import_donor *donor,
+	struct mcc_runtime *mcc_rt)
+{
+	uint32_t doff = daddr - tag_base;
+	infer_fx_colors_from_path(target_path, s_fx_col, s_fx_col2);
+	s_fx_radius = 1.0f;
+
+	if (grp == 'ligh')
+	{
+		if (doff + 0x60u <= tag_sz)
+		{
+			float rad = pv_rf32(tag_buf + doff + 0x04u);
+			float r1 = pv_rf32(tag_buf + doff + 0x3Cu);
+			float g1 = pv_rf32(tag_buf + doff + 0x40u);
+			float b1 = pv_rf32(tag_buf + doff + 0x44u);
+			float r2 = pv_rf32(tag_buf + doff + 0x4Cu);
+			float g2 = pv_rf32(tag_buf + doff + 0x50u);
+			float b2 = pv_rf32(tag_buf + doff + 0x54u);
+			float mag1 = r1 + g1 + b1;
+			float mag2 = r2 + g2 + b2;
+			if (rad > 0.05f && rad < 200.0f) s_fx_radius = rad;
+			if (mag2 > 0.08f && r2 <= 2.0f && g2 <= 2.0f && b2 <= 2.0f)
+			{
+				s_fx_col[0] = fminf(1.0f, fmaxf(0.05f, r2));
+				s_fx_col[1] = fminf(1.0f, fmaxf(0.05f, g2));
+				s_fx_col[2] = fminf(1.0f, fmaxf(0.05f, b2));
+			}
+			else if (mag1 > 0.08f && r1 <= 2.0f && g1 <= 2.0f && b1 <= 2.0f)
+			{
+				s_fx_col[0] = fminf(1.0f, fmaxf(0.05f, r1));
+				s_fx_col[1] = fminf(1.0f, fmaxf(0.05f, g1));
+				s_fx_col[2] = fminf(1.0f, fmaxf(0.05f, b1));
+			}
+			s_fx_col2[0] = fminf(1.0f, s_fx_col[0] * 0.5f + 0.5f);
+			s_fx_col2[1] = fminf(1.0f, s_fx_col[1] * 0.5f + 0.5f);
+			s_fx_col2[2] = fminf(1.0f, s_fx_col[2] * 0.5f + 0.5f);
+		}
+		s_pv_kind = OF_PV_LIGHT;
+		return 1;
+	}
+	if (grp == 'effe' || grp == 'pctl' || grp == 'cont' || grp == 'mgs2')
+	{
+		s_pv_kind = OF_PV_EFFECT;
+		return 1;
+	}
+	if (grp == 'lens')
+	{
+		s_pv_kind = OF_PV_LENS;
+		return 1;
+	}
+	if (grp == 'snd!' || grp == 'lsnd')
+	{
+		if (grp == 'lsnd')
+		{
+			s_fx_col[0] = 1.0f; s_fx_col[1] = 0.78f; s_fx_col[2] = 0.25f;
+		}
+		else
+		{
+			s_fx_col[0] = 0.25f; s_fx_col[1] = 0.85f; s_fx_col[2] = 1.00f;
+		}
+		s_pv_kind = OF_PV_SOUND;
+		return 1;
+	}
+	if (grp == 'sky ')
+	{
+		s_fx_col[0] = 0.16f; s_fx_col[1] = 0.36f; s_fx_col[2] = 0.72f;
+		s_fx_col2[0] = 0.55f; s_fx_col2[1] = 0.74f; s_fx_col2[2] = 0.94f;
+		if (doff + 0x68u <= tag_sz)
+		{
+			float fr = pv_rf32(tag_buf + doff + 0x58u);
+			float fg = pv_rf32(tag_buf + doff + 0x5Cu);
+			float fb = pv_rf32(tag_buf + doff + 0x60u);
+			if (fr + fg + fb > 0.05f && fr <= 1.5f && fg <= 1.5f && fb <= 1.5f)
+			{
+				s_fx_col2[0] = fminf(1.0f, fmaxf(0.10f, fr));
+				s_fx_col2[1] = fminf(1.0f, fmaxf(0.10f, fg));
+				s_fx_col2[2] = fminf(1.0f, fmaxf(0.15f, fb));
+			}
+		}
+		s_pv_kind = OF_PV_SKY;
+		return 1;
+	}
+	if (grp == 'rain' || grp == 'fog ' || grp == 'wind')
+	{
+		s_fx_weather_mode = (grp == 'fog ') ? 1 : ((grp == 'wind') ? 2 : 0);
+		s_pv_kind = OF_PV_WEATHER;
+		return 1;
+	}
+	if (grp == 'deca')
+	{
+		/* Decal shader/map bitmap reference lives at offset +0x0C in CE/Xbox decal struct (skip to bitm handle at +0x18 if present) */
+		if (doff + 0x40u <= tag_sz)
+		{
+			int32_t bh = pv_rs32(tag_buf + doff + 0x20u + 12u);
+			int32_t bi = (bh != -1) ? (bh & 0xFFFF) : -1;
+			if (bi >= 0 && bi < tag_count)
+			{
+				s_mesh.shader_count = 1;
+				pv_load_bitmap_index_into_tex(tag_buf, tag_sz, tag_base, inst_off, tag_count, bi, donor, mcc_rt, &s_mesh.shaders[0]);
+			}
+		}
+		s_pv_kind = OF_PV_DECAL;
+		return 1;
+	}
+	return 0;
 }
 
 static int extract_mesh_from_raw_tagbuf(
@@ -316,11 +593,10 @@ static int extract_mesh_from_raw_tagbuf(
 	int32_t i, root_idx = -1, mod_idx = -1;
 	uint8_t const *inst, *mod_def;
 	uint32_t grp, daddr, mgrp, mdaddr, geom_addr;
-	int32_t node_cnt, geom_cnt;
-	int32_t part_cnt;
-	uint32_t geom_off, part_addr, part_stride;
-	uint8_t const *part0;
-	int32_t tri_cnt, vtx_cnt;
+	int32_t node_cnt, geom_cnt, shdr_cnt;
+	uint32_t shdr_addr;
+	int32_t geom_list[OF_PV_MAX_GEOMS];
+	int geom_list_cnt = 0;
 	uint8_t *v_raw = NULL;
 	uint16_t *i_raw = NULL;
 	uint32_t t;
@@ -348,7 +624,14 @@ static int extract_mesh_from_raw_tagbuf(
 	inst = tag_buf + inst_off + (uint32_t)root_idx * 32u;
 	grp = pv_r32(inst);
 	daddr = pv_r32(inst + 0x14u);
-	if (daddr < tag_base || (daddr - tag_base) + 0x40u > tag_sz)
+	if (daddr < tag_base || (daddr - tag_base) + 0x20u > tag_sz)
+		return 0;
+
+	/* Check dedicated 3D visualizers for non-model FX, Light, Sound, Sky, Flare, Weather & Decal tags */
+	if (try_setup_non_model_preview(tag_buf, tag_sz, tag_base, inst_off, tag_count, grp, daddr, target_path, donor, mcc_rt))
+		return 1;
+
+	if ((daddr - tag_base) + 0x40u > tag_sz)
 		return 0;
 
 	if (grp == 'mode' || grp == 'mod2')
@@ -364,7 +647,9 @@ static int extract_mesh_from_raw_tagbuf(
 				mod_idx = pv_rs32(tag_buf + (uda - tag_base) + 0x34u) & 0xFFFF;
 		}
 	}
-	else
+	else if (grp == 'vehi' || grp == 'bipd' || grp == 'weap' || grp == 'scen' ||
+			 grp == 'mach' || grp == 'ctrl' || grp == 'lifi' || grp == 'eqip' ||
+			 grp == 'proj' || grp == 'garb' || grp == 'bloc' || grp == 'ssce' || grp == 'unit')
 	{
 		int32_t mh = pv_rs32(tag_buf + (daddr - tag_base) + 0x34u);
 		if (mh != -1) mod_idx = mh & 0xFFFF;
@@ -387,73 +672,97 @@ static int extract_mesh_from_raw_tagbuf(
 	if (geom_cnt <= 0 || geom_addr < tag_base || (geom_addr - tag_base) + 48u > tag_sz)
 		return 0;
 
-	/* Prefer highest LOD geometry referenced by regions[0].permutations[0].super_high (+0x40), else first valid geometry */
+	/* Collect highest-LOD geometry across ALL model regions (skipping hidden '~'/blur permutations) */
 	{
-		int32_t target_geom = 0;
 		int32_t reg_cnt = pv_rs32(mod_def + 0xC4u);
 		uint32_t reg_addr = pv_r32(mod_def + 0xC8u);
-		if (reg_cnt > 0 && reg_addr >= tag_base && (reg_addr - tag_base) + 72u <= tag_sz)
+		int32_t ri;
+		if (reg_cnt > 0 && reg_addr >= tag_base && (reg_addr - tag_base) + 0x4Cu <= tag_sz)
 		{
-			uint8_t const *reg0 = tag_buf + (reg_addr - tag_base);
-			int32_t perm_cnt = pv_rs32(reg0 + 64u);
-			uint32_t perm_addr = pv_r32(reg0 + 68u);
-			if (perm_cnt > 0 && perm_addr >= tag_base && (perm_addr - tag_base) + 88u <= tag_sz)
+			for (ri = 0; ri < reg_cnt && ri < 32; ri++)
 			{
-				int16_t hi = pv_rs16(tag_buf + (perm_addr - tag_base) + 0x40u);
-				if (hi >= 0 && hi < geom_cnt)
-					target_geom = hi;
-			}
-		}
-
-		part_stride = is_mode ? 104u : 132u;
-		part_cnt = 0;
-		part_addr = 0;
-		if (target_geom >= 0 && target_geom < geom_cnt &&
-			(geom_addr - tag_base) + (uint32_t)(target_geom + 1) * 48u <= tag_sz)
-		{
-			geom_off = (geom_addr - tag_base) + (uint32_t)target_geom * 48u;
-			part_cnt = pv_rs32(tag_buf + geom_off + 36u);
-			part_addr = pv_r32(tag_buf + geom_off + 40u);
-		}
-		if (part_cnt <= 0 || part_addr < tag_base || (part_addr - tag_base) + part_stride > tag_sz)
-		{
-			int32_t gi;
-			part_cnt = 0;
-			part_addr = 0;
-			for (gi = geom_cnt - 1; gi >= 0; gi--)
-			{
-				if ((geom_addr - tag_base) + (uint32_t)(gi + 1) * 48u > tag_sz)
+				uint32_t ro = (reg_addr - tag_base) + (uint32_t)ri * 0x4Cu;
+				int32_t perm_cnt, pi, chosen_pi = -1;
+				uint32_t perm_addr;
+				if (ro + 0x4Cu > tag_sz) break;
+				perm_cnt = pv_rs32(tag_buf + ro + 0x40u);
+				perm_addr = pv_r32(tag_buf + ro + 0x44u);
+				if (perm_cnt <= 0 || perm_addr < tag_base || (perm_addr - tag_base) + 0x58u > tag_sz)
 					continue;
-				geom_off = (geom_addr - tag_base) + (uint32_t)gi * 48u;
-				int32_t pc = pv_rs32(tag_buf + geom_off + 36u);
-				uint32_t pa = pv_r32(tag_buf + geom_off + 40u);
-				if (pc > 0 && pa >= tag_base && (pa - tag_base) + part_stride <= tag_sz)
+				for (pi = 0; pi < perm_cnt; pi++)
 				{
-					part_cnt = pc;
-					part_addr = pa;
-					break;
+					uint32_t po = (perm_addr - tag_base) + (uint32_t)pi * 0x58u;
+					uint32_t pflags;
+					char const *pname;
+					if (po + 0x58u > tag_sz) break;
+					pname = (char const *)(tag_buf + po);
+					pflags = pv_r32(tag_buf + po + 0x20u);
+					if (!(pflags & 1u) && pname[0] != '~')
+					{
+						chosen_pi = pi;
+						break;
+					}
+				}
+				if (chosen_pi < 0) chosen_pi = 0;
+				{
+					uint32_t po = (perm_addr - tag_base) + (uint32_t)chosen_pi * 0x58u;
+					int lod;
+					if (po + 0x58u <= tag_sz)
+					{
+						/* geometry_indices[0..4] = super_low .. super_high; pick highest detail (4 -> 0) */
+						for (lod = 4; lod >= 0; lod--)
+						{
+							int16_t gi = pv_rs16(tag_buf + po + 0x40u + (uint32_t)lod * 2u);
+							if (gi >= 0 && gi < geom_cnt)
+							{
+								int dup = 0, k;
+								for (k = 0; k < geom_list_cnt; k++)
+									if (geom_list[k] == gi) { dup = 1; break; }
+								if (!dup && geom_list_cnt < OF_PV_MAX_GEOMS)
+									geom_list[geom_list_cnt++] = gi;
+								break;
+							}
+						}
+					}
 				}
 			}
 		}
-		if (part_cnt <= 0 || part_addr < tag_base || (part_addr - tag_base) + part_stride > tag_sz)
-			return 0;
+		if (geom_list_cnt == 0)
+		{
+			int32_t gi;
+			for (gi = 0; gi < geom_cnt && geom_list_cnt < OF_PV_MAX_GEOMS; gi++)
+				geom_list[geom_list_cnt++] = gi;
+		}
 	}
 
-	/* Merge all parts in LOD 0 up to 4096 vertices */
+	/* Count total vertices & triangles across all collected geometries/parts */
 	{
+		uint32_t part_stride = is_mode ? 104u : 132u;
 		long total_v = 0, total_t = 0;
-		int p_idx;
-		uint32_t p_base = part_addr - tag_base;
+		int gi_idx;
 
-		for (p_idx = 0; p_idx < part_cnt && p_idx < 16; p_idx++)
+		for (gi_idx = 0; gi_idx < geom_list_cnt; gi_idx++)
 		{
-			part0 = tag_buf + p_base + (uint32_t)p_idx * part_stride;
-			tri_cnt = pv_rs32(part0 + 0x48u);
-			vtx_cnt = pv_rs32(part0 + 0x58u);
-			if (tri_cnt > 0 && vtx_cnt >= 3 && total_v + vtx_cnt <= 8192)
+			int32_t g_id = geom_list[gi_idx];
+			uint32_t goff = (geom_addr - tag_base) + (uint32_t)g_id * 48u;
+			int32_t pcnt, p_idx;
+			uint32_t paddr;
+			if (goff + 48u > tag_sz) continue;
+			pcnt = pv_rs32(tag_buf + goff + 36u);
+			paddr = pv_r32(tag_buf + goff + 40u);
+			if (pcnt <= 0 || paddr < tag_base || (paddr - tag_base) + part_stride > tag_sz) continue;
+			for (p_idx = 0; p_idx < pcnt; p_idx++)
 			{
-				total_v += vtx_cnt;
-				total_t += tri_cnt;
+				uint32_t poff = (paddr - tag_base) + (uint32_t)p_idx * part_stride;
+				int32_t tc, vc;
+				if (poff + part_stride > tag_sz) break;
+				tc = pv_rs32(tag_buf + poff + 0x48u);
+				vc = pv_rs32(tag_buf + poff + 0x58u);
+				if (tc > 0 && vc >= 3 && total_v + vc <= OF_PV_MAX_VERTS && total_t + tc * 2 <= OF_PV_MAX_TRIS)
+				{
+					total_v += vc;
+					total_t += tc;
+				}
 			}
 		}
 		if (total_v < 3 || total_t < 1)
@@ -463,126 +772,154 @@ static int extract_mesh_from_raw_tagbuf(
 		s_mesh.nrm = (float (*)[3])calloc((size_t)total_v, sizeof(float[3]));
 		s_mesh.uv = (float (*)[2])calloc((size_t)total_v, sizeof(float[2]));
 		s_mesh.tris = (long (*)[3])calloc((size_t)total_t * 2u, sizeof(long[3]));
-		if (!s_mesh.pos || !s_mesh.nrm || !s_mesh.uv || !s_mesh.tris)
+		s_mesh.tri_shdr = (int16_t *)calloc((size_t)total_t * 2u, sizeof(int16_t));
+		if (!s_mesh.pos || !s_mesh.nrm || !s_mesh.uv || !s_mesh.tris || !s_mesh.tri_shdr)
 			return 0;
 
-		for (p_idx = 0; p_idx < part_cnt && p_idx < 16; p_idx++)
+		for (gi_idx = 0; gi_idx < geom_list_cnt; gi_idx++)
 		{
-			part0 = tag_buf + p_base + (uint32_t)p_idx * part_stride;
-			tri_cnt = pv_rs32(part0 + 0x48u);
-			vtx_cnt = pv_rs32(part0 + 0x58u);
-			if (tri_cnt <= 0 || vtx_cnt < 3 || s_mesh.vtx_count + vtx_cnt > total_v)
-				continue;
-			uint32_t ic = (uint32_t)tri_cnt + 2u;
-			int ok_read = 0;
-			int16_t vtype = pv_rs16(part0 + 0x54u);
-			uint32_t vstride = (is_mode && vtype == 5) ? 32u : 68u;
-			v_raw = (uint8_t *)malloc((size_t)vtx_cnt * 68u);
-			i_raw = (uint16_t *)malloc((size_t)ic * 2u);
-			if (!v_raw || !i_raw)
+			int32_t g_id = geom_list[gi_idx];
+			uint32_t goff = (geom_addr - tag_base) + (uint32_t)g_id * 48u;
+			int32_t pcnt, p_idx;
+			uint32_t paddr;
+			if (goff + 48u > tag_sz) continue;
+			pcnt = pv_rs32(tag_buf + goff + 36u);
+			paddr = pv_r32(tag_buf + goff + 40u);
+			if (pcnt <= 0 || paddr < tag_base || (paddr - tag_base) + part_stride > tag_sz) continue;
+
+			for (p_idx = 0; p_idx < pcnt; p_idx++)
 			{
-				free(v_raw); free(i_raw); v_raw = NULL; i_raw = NULL; continue;
-			}
-			if (is_mode)
-			{
-				uint32_t tb_hw = pv_r32(part0 + 80u);
-				uint32_t vb_hw = pv_r32(part0 + 100u);
-				if (tb_hw >= tag_base && vb_hw >= tag_base &&
-					(tb_hw - tag_base) + 12u <= tag_sz && (vb_hw - tag_base) + 12u <= tag_sz)
+				uint8_t const *part0 = tag_buf + (paddr - tag_base) + (uint32_t)p_idx * part_stride;
+				int32_t tri_cnt, vtx_cnt;
+				int16_t shdr_idx;
+				uint32_t ic, vstride;
+				int16_t vtype;
+				int ok_read = 0;
+				if ((size_t)(part0 - tag_buf) + part_stride > tag_sz) break;
+				tri_cnt = pv_rs32(part0 + 0x48u);
+				vtx_cnt = pv_rs32(part0 + 0x58u);
+				shdr_idx = pv_rs16(part0 + 0x04u);
+				if (tri_cnt <= 0 || vtx_cnt < 3 || s_mesh.vtx_count + vtx_cnt > total_v)
+					continue;
+				ic = (uint32_t)tri_cnt + 2u;
+				vtype = pv_rs16(part0 + 0x54u);
+				vstride = (is_mode && vtype == 5) ? 32u : 68u;
+				v_raw = (uint8_t *)malloc((size_t)vtx_cnt * 68u);
+				i_raw = (uint16_t *)malloc((size_t)ic * 2u);
+				if (!v_raw || !i_raw)
 				{
-					uint32_t iba = pv_r32(tag_buf + (tb_hw - tag_base) + 4u);
-					uint32_t vba = pv_r32(tag_buf + (vb_hw - tag_base) + 4u);
-					if (iba >= tag_base && vba >= tag_base &&
-						(iba - tag_base) + ic * 2u <= tag_sz &&
-						(vba - tag_base) + (uint32_t)vtx_cnt * vstride <= tag_sz)
+					free(v_raw); free(i_raw); v_raw = NULL; i_raw = NULL; continue;
+				}
+				if (is_mode)
+				{
+					uint32_t tb_hw = pv_r32(part0 + 80u);
+					uint32_t vb_hw = pv_r32(part0 + 100u);
+					if (tb_hw >= tag_base && vb_hw >= tag_base &&
+						(tb_hw - tag_base) + 12u <= tag_sz && (vb_hw - tag_base) + 12u <= tag_sz)
 					{
-						if (vstride == 32u)
+						uint32_t iba = pv_r32(tag_buf + (tb_hw - tag_base) + 4u);
+						uint32_t vba = pv_r32(tag_buf + (vb_hw - tag_base) + 4u);
+						if (iba >= tag_base && vba >= tag_base &&
+							(iba - tag_base) + ic * 2u <= tag_sz &&
+							(vba - tag_base) + (uint32_t)vtx_cnt * vstride <= tag_sz)
 						{
-							int32_t vi;
-							for (vi = 0; vi < vtx_cnt; vi++)
-								openforge_uncompress_xbox_model_vertex(tag_buf + (vba - tag_base) + (uint32_t)vi * 32u, v_raw + (uint32_t)vi * 68u, node_cnt);
+							if (vstride == 32u)
+							{
+								int32_t vi;
+								for (vi = 0; vi < vtx_cnt; vi++)
+									openforge_uncompress_xbox_model_vertex(tag_buf + (vba - tag_base) + (uint32_t)vi * 32u, v_raw + (uint32_t)vi * 68u, node_cnt);
+							}
+							else
+								memcpy(v_raw, tag_buf + (vba - tag_base), (size_t)vtx_cnt * 68u);
+							memcpy(i_raw, tag_buf + (iba - tag_base), (size_t)ic * 2u);
+							ok_read = 1;
+						}
+					}
+				}
+				else
+				{
+					uint32_t toff = pv_r32(part0 + 0x4Cu);
+					uint32_t voff = pv_r32(part0 + 0x64u);
+					if (mcc_rt)
+					{
+						unsigned long mfo = mcc_forge_browser_model_file_offset(mcc_rt);
+						unsigned long mvb = mcc_forge_browser_model_vertex_bytes(mcc_rt);
+						if (mcc_forge_browser_read_raw(mcc_rt, mfo + voff, (unsigned long)vtx_cnt * 68u, v_raw) &&
+							mcc_forge_browser_read_raw(mcc_rt, mfo + mvb + toff, ic * 2u, i_raw))
+							ok_read = 1;
+					}
+					else if (donor)
+					{
+						if (tag_import_pack_read(donor, (long)(ce_vtx_off + voff), (long)((uint32_t)vtx_cnt * 68u), v_raw) == (long)((uint32_t)vtx_cnt * 68u) &&
+							tag_import_pack_read(donor, (long)(ce_idx_off + toff), (long)(ic * 2u), i_raw) == (long)(ic * 2u))
+							ok_read = 1;
+					}
+				}
+
+				if (ok_read)
+				{
+					long vbase = s_mesh.vtx_count;
+					int32_t vi;
+					float u_s = pv_rf32(mod_def + 0x30u);
+					float v_s = pv_rf32(mod_def + 0x34u);
+					if (!(u_s > 0.001f)) u_s = 1.0f;
+					if (!(v_s > 0.001f)) v_s = 1.0f;
+
+					for (vi = 0; vi < vtx_cnt; vi++)
+					{
+						uint8_t const *vp = v_raw + (size_t)vi * 68u;
+						s_mesh.pos[vbase + vi][0] = pv_rf32(vp + 0u);
+						s_mesh.pos[vbase + vi][1] = pv_rf32(vp + 4u);
+						s_mesh.pos[vbase + vi][2] = pv_rf32(vp + 8u);
+						s_mesh.nrm[vbase + vi][0] = pv_rf32(vp + 12u);
+						s_mesh.nrm[vbase + vi][1] = pv_rf32(vp + 16u);
+						s_mesh.nrm[vbase + vi][2] = pv_rf32(vp + 20u);
+						s_mesh.uv[vbase + vi][0] = pv_rf32(vp + 48u) * u_s;
+						s_mesh.uv[vbase + vi][1] = pv_rf32(vp + 52u) * v_s;
+					}
+					for (t = 0; t + 2u < ic && s_mesh.tri_count < total_t * 2; t++)
+					{
+						uint16_t i0 = i_raw[t], i1 = i_raw[t + 1], i2 = i_raw[t + 2];
+						if (i0 == i1 || i1 == i2 || i0 == i2) continue;
+						if (i0 >= (uint16_t)vtx_cnt || i1 >= (uint16_t)vtx_cnt || i2 >= (uint16_t)vtx_cnt) continue;
+						if (t & 1u)
+						{
+							s_mesh.tris[s_mesh.tri_count][0] = vbase + i0;
+							s_mesh.tris[s_mesh.tri_count][1] = vbase + i2;
+							s_mesh.tris[s_mesh.tri_count][2] = vbase + i1;
 						}
 						else
-							memcpy(v_raw, tag_buf + (vba - tag_base), (size_t)vtx_cnt * 68u);
-						memcpy(i_raw, tag_buf + (iba - tag_base), (size_t)ic * 2u);
-						ok_read = 1;
+						{
+							s_mesh.tris[s_mesh.tri_count][0] = vbase + i0;
+							s_mesh.tris[s_mesh.tri_count][1] = vbase + i1;
+							s_mesh.tris[s_mesh.tri_count][2] = vbase + i2;
+						}
+						s_mesh.tri_shdr[s_mesh.tri_count] = shdr_idx;
+						s_mesh.tri_count++;
 					}
+					s_mesh.vtx_count += vtx_cnt;
 				}
+				free(v_raw); free(i_raw); v_raw = NULL; i_raw = NULL;
 			}
-			else
-			{
-				uint32_t toff = pv_r32(part0 + 0x4Cu);
-				uint32_t voff = pv_r32(part0 + 0x64u);
-				if (mcc_rt)
-				{
-					unsigned long mfo = mcc_forge_browser_model_file_offset(mcc_rt);
-					unsigned long mvb = mcc_forge_browser_model_vertex_bytes(mcc_rt);
-					if (mcc_forge_browser_read_raw(mcc_rt, mfo + voff, (unsigned long)vtx_cnt * 68u, v_raw) &&
-						mcc_forge_browser_read_raw(mcc_rt, mfo + mvb + toff, ic * 2u, i_raw))
-						ok_read = 1;
-				}
-				else if (donor)
-				{
-					if (tag_import_pack_read(donor, (long)(ce_vtx_off + voff), (long)((uint32_t)vtx_cnt * 68u), v_raw) == (long)((uint32_t)vtx_cnt * 68u) &&
-						tag_import_pack_read(donor, (long)(ce_idx_off + toff), (long)(ic * 2u), i_raw) == (long)(ic * 2u))
-						ok_read = 1;
-				}
-			}
-
-			if (ok_read)
-			{
-				long vbase = s_mesh.vtx_count;
-				int32_t vi;
-				float u_s = pv_rf32(mod_def + 0x30u);
-				float v_s = pv_rf32(mod_def + 0x34u);
-				if (!(u_s > 0.001f)) u_s = 1.0f;
-				if (!(v_s > 0.001f)) v_s = 1.0f;
-
-				for (vi = 0; vi < vtx_cnt; vi++)
-				{
-					uint8_t const *vp = v_raw + (size_t)vi * 68u;
-					s_mesh.pos[vbase + vi][0] = pv_rf32(vp + 0u);
-					s_mesh.pos[vbase + vi][1] = pv_rf32(vp + 4u);
-					s_mesh.pos[vbase + vi][2] = pv_rf32(vp + 8u);
-					s_mesh.nrm[vbase + vi][0] = pv_rf32(vp + 12u);
-					s_mesh.nrm[vbase + vi][1] = pv_rf32(vp + 16u);
-					s_mesh.nrm[vbase + vi][2] = pv_rf32(vp + 20u);
-					s_mesh.uv[vbase + vi][0] = pv_rf32(vp + 48u) * u_s;
-					s_mesh.uv[vbase + vi][1] = pv_rf32(vp + 52u) * v_s;
-				}
-				for (t = 0; t + 2u < ic; t++)
-				{
-					uint16_t i0 = i_raw[t], i1 = i_raw[t + 1], i2 = i_raw[t + 2];
-					if (i0 == i1 || i1 == i2 || i0 == i2) continue;
-					if (i0 >= (uint16_t)vtx_cnt || i1 >= (uint16_t)vtx_cnt || i2 >= (uint16_t)vtx_cnt) continue;
-					if (t & 1u)
-					{
-						s_mesh.tris[s_mesh.tri_count][0] = vbase + i0;
-						s_mesh.tris[s_mesh.tri_count][1] = vbase + i2;
-						s_mesh.tris[s_mesh.tri_count][2] = vbase + i1;
-					}
-					else
-					{
-						s_mesh.tris[s_mesh.tri_count][0] = vbase + i0;
-						s_mesh.tris[s_mesh.tri_count][1] = vbase + i1;
-						s_mesh.tris[s_mesh.tri_count][2] = vbase + i2;
-					}
-					s_mesh.tri_count++;
-				}
-				s_mesh.vtx_count += vtx_cnt;
-			}
-			free(v_raw); free(i_raw); v_raw = NULL; i_raw = NULL;
 		}
 	}
 
-	/* Try loading shader 0 base diffuse texture */
+	/* Load up to 16 model shaders so Warthog hull, tires, turret, and visor texture independently */
+	shdr_cnt = pv_rs32(mod_def + 0xDCu);
+	shdr_addr = pv_r32(mod_def + 0xE0u);
+	if (shdr_cnt > 0 && shdr_addr >= tag_base)
 	{
-		int32_t shdr_cnt = pv_rs32(mod_def + 0xDCu);
-		uint32_t shdr_addr = pv_r32(mod_def + 0xE0u);
-		if (shdr_cnt > 0 && shdr_addr >= tag_base && (shdr_addr - tag_base) + 32u <= tag_sz)
+		int si_loop;
+		s_mesh.shader_count = (shdr_cnt < OF_PV_MAX_SHADERS) ? shdr_cnt : OF_PV_MAX_SHADERS;
+		for (si_loop = 0; si_loop < s_mesh.shader_count; si_loop++)
 		{
-			int32_t sh_h = pv_rs32(tag_buf + (shdr_addr - tag_base) + 12u);
-			int32_t sh_idx = (sh_h != -1) ? (sh_h & 0xFFFF) : -1;
+			uint32_t sb_off = (shdr_addr - tag_base) + (uint32_t)si_loop * 32u;
+			struct of_pv_tex *st = &s_mesh.shaders[si_loop];
+			int32_t sh_h, sh_idx;
+			st->tint[0] = 0.52f; st->tint[1] = 0.68f; st->tint[2] = 0.85f;
+			if (sb_off + 32u > tag_sz) continue;
+			sh_h = pv_rs32(tag_buf + sb_off + 12u);
+			sh_idx = (sh_h != -1) ? (sh_h & 0xFFFF) : -1;
 			if (sh_idx >= 0 && sh_idx < tag_count)
 			{
 				uint8_t const *si = tag_buf + inst_off + (uint32_t)sh_idx * 32u;
@@ -592,58 +929,33 @@ static int extract_mesh_from_raw_tagbuf(
 				{
 					int32_t bm_h = pv_rs32(tag_buf + (sda - tag_base) + 0xB0u);
 					int32_t bi = (bm_h != -1) ? (bm_h & 0xFFFF) : -1;
-					if (bi >= 0 && bi < tag_count)
-					{
-						uint8_t const *bmi = tag_buf + inst_off + (uint32_t)bi * 32u;
-						uint32_t bda = pv_r32(bmi + 0x14u);
-						uint32_t bna = pv_r32(bmi + 0x10u);
-						char const *bname = (bna >= tag_base && (bna - tag_base) < tag_sz)
-							? (char const *)(tag_buf + (bna - tag_base)) : "bitm";
-						if (bda >= tag_base && (bda - tag_base) + 0x6Cu <= tag_sz)
-						{
-							int32_t b_cnt = pv_rs32(tag_buf + (bda - tag_base) + 0x60u);
-							uint32_t b_addr = pv_r32(tag_buf + (bda - tag_base) + 0x64u);
-							if (b_cnt > 0 && b_addr >= tag_base && (b_addr - tag_base) + 48u <= tag_sz)
-							{
-								uint8_t const *bd = tag_buf + (b_addr - tag_base);
-								int w = pv_rs16(bd + 4u);
-								int h = pv_rs16(bd + 6u);
-								int fmt = pv_rs16(bd + 12u);
-								uint16_t bflg = pv_r16(bd + 14u);
-								uint32_t po = pv_r32(bd + 24u) & 0x7FFFFFFFu;
-								uint32_t ps = pv_r32(bd + 28u);
-								if (w > 0 && w <= 512 && h > 0 && h <= 512 && ps > 0 && ps <= 2u * 1024u * 1024u &&
-									(fmt == 14 || fmt == 15 || fmt == 16 || fmt == 10 || fmt == 11 || fmt == 6))
-								{
-									uint8_t *px = (uint8_t *)malloc(ps);
-									int ok_t = 0;
-									if (px)
-									{
-										if (mcc_rt)
-											ok_t = mcc_forge_browser_read_media(mcc_rt, 0, bname, 0u, (bflg & 0x100u) != 0, po, ps, px);
-										else if (donor && !(bflg & 0x100u))
-											ok_t = (tag_import_pack_read(donor, (long)po, (long)ps, px) == (long)ps);
-									}
-									if (ok_t)
-									{
-										s_mesh.tex_pixels = px;
-										s_mesh.tex_w = w;
-										s_mesh.tex_h = h;
-										s_mesh.tex_fmt = fmt;
-									}
-									else
-										free(px);
-								}
-							}
-						}
-					}
+					pv_load_bitmap_index_into_tex(tag_buf, tag_sz, tag_base, inst_off, tag_count, bi, donor, mcc_rt, st);
+				}
+				else if (sg == 'senv' && sda >= tag_base && (sda - tag_base) + 0x9Cu <= tag_sz)
+				{
+					int32_t bm_h = pv_rs32(tag_buf + (sda - tag_base) + 0x88u + 12u);
+					int32_t bi = (bm_h != -1) ? (bm_h & 0xFFFF) : -1;
+					pv_load_bitmap_index_into_tex(tag_buf, tag_sz, tag_base, inst_off, tag_count, bi, donor, mcc_rt, st);
+				}
+				else if (sg == 'sgla')
+				{
+					st->tint[0] = 0.55f; st->tint[1] = 0.82f; st->tint[2] = 0.96f;
+				}
+				else if (sg == 'smet')
+				{
+					st->tint[0] = 0.72f; st->tint[1] = 0.78f; st->tint[2] = 0.86f;
 				}
 			}
 		}
 	}
 
 	measure_pv_mesh();
-	return (s_mesh.vtx_count > 0 && s_mesh.tri_count > 0);
+	if (s_mesh.vtx_count > 0 && s_mesh.tri_count > 0)
+	{
+		s_pv_kind = OF_PV_MESH;
+		return 1;
+	}
+	return 0;
 }
 
 static int ensure_cached_donor_open(void)
@@ -707,18 +1019,17 @@ static void load_selected_pv_mesh(void)
 	if (!s_sel_path[0] || !s_sel_file[0])
 	{
 		s_dirty = 0;
+		s_pv_kind = OF_PV_NONE;
 		free_pv_mesh();
 		return;
 	}
 
 	cache_rc = ensure_cached_donor_open();
 	if (cache_rc < 0)
-	{
-		/* Still within 140ms cross-map debounce: show previous/waiting smoothly without blocking */
 		return;
-	}
 
 	s_dirty = 0;
+	s_pv_kind = OF_PV_NONE;
 	free_pv_mesh();
 	s_turn_step = 0;
 
@@ -747,10 +1058,300 @@ static void load_selected_pv_mesh(void)
 	s_pv_last_upload_ms = 0;
 }
 
+/* ---------- Software Rasterizer + Procedural 3D FX/Light/Sound/Sky Visualizers */
+
+static void pv_add_pixel(int x, int y, float add_r, float add_g, float add_b)
+{
+	uint32_t cur, nr, ng, nb;
+	if (x <= 0 || x >= OF_TAG_PREVIEW_SIZE - 1 || y <= 0 || y >= OF_TAG_PREVIEW_SIZE - 1)
+		return;
+	cur = s_pv_pixels[y * OF_TAG_PREVIEW_SIZE + x];
+	nr = ((cur >> 16) & 0xFFu) + (uint32_t)(add_r * 255.0f);
+	ng = ((cur >> 8) & 0xFFu) + (uint32_t)(add_g * 255.0f);
+	nb = (cur & 0xFFu) + (uint32_t)(add_b * 255.0f);
+	if (nr > 255u) nr = 255u;
+	if (ng > 255u) ng = 255u;
+	if (nb > 255u) nb = 255u;
+	s_pv_pixels[y * OF_TAG_PREVIEW_SIZE + x] = 0xFF000000u | (nr << 16) | (ng << 8) | nb;
+}
+
+static void pv_add_glow_disc(float cx, float cy, float rad, float r, float g, float b, float strength)
+{
+	int x0 = (int)floorf(cx - rad), x1 = (int)ceilf(cx + rad);
+	int y0 = (int)floorf(cy - rad), y1 = (int)ceilf(cy + rad);
+	float inv_r2 = (rad > 0.25f) ? (1.0f / (rad * rad)) : 1.0f;
+	int x, y;
+	if (x0 < 1) x0 = 1;
+	if (y0 < 1) y0 = 1;
+	if (x1 >= OF_TAG_PREVIEW_SIZE - 1) x1 = OF_TAG_PREVIEW_SIZE - 2;
+	if (y1 >= OF_TAG_PREVIEW_SIZE - 1) y1 = OF_TAG_PREVIEW_SIZE - 2;
+	for (y = y0; y <= y1; y++)
+	{
+		float dy = ((float)y + 0.5f) - cy;
+		for (x = x0; x <= x1; x++)
+		{
+			float dx = ((float)x + 0.5f) - cx;
+			float q = (dx * dx + dy * dy) * inv_r2;
+			if (q < 1.0f)
+			{
+				float w = (1.0f - q);
+				w = w * w * strength;
+				pv_add_pixel(x, y, r * w, g * w, b * w);
+			}
+		}
+	}
+}
+
+static void pv_add_line(float x0, float y0, float x1, float y1, float r, float g, float b, float strength)
+{
+	float dx = x1 - x0, dy = y1 - y0;
+	int steps = (int)ceilf(fmaxf(fabsf(dx), fabsf(dy))) + 1;
+	int s;
+	if (steps > 256) steps = 256;
+	for (s = 0; s <= steps; s++)
+	{
+		float t = (steps > 0) ? ((float)s / (float)steps) : 0.0f;
+		float px = x0 + dx * t;
+		float py = y0 + dy * t;
+		pv_add_glow_disc(px, py, 1.8f, r, g, b, strength * 0.7f);
+	}
+}
+
+static void pv_project_pt(float x, float y, float z, float ca, float sa, float ct, float st, float *ox, float *oy)
+{
+	float rx = x * ca - y * sa;
+	float ry = x * sa + y * ca;
+	*ox = (OF_TAG_PREVIEW_SIZE * 0.5f) + rx;
+	*oy = (OF_TAG_PREVIEW_SIZE * 0.52f) - (ry * st + z * ct);
+}
+
+static void render_pv_backdrop(void)
+{
+	int x, y;
+	for (y = 0; y < OF_TAG_PREVIEW_SIZE; y++)
+	{
+		for (x = 0; x < OF_TAG_PREVIEW_SIZE; x++)
+		{
+			s_pv_pixels[y * OF_TAG_PREVIEW_SIZE + x] = 0xFF07111Eu;
+			s_pv_depth[y * OF_TAG_PREVIEW_SIZE + x] = 1e30f;
+		}
+	}
+	for (x = 0; x < OF_TAG_PREVIEW_SIZE; x++)
+	{
+		s_pv_pixels[x] = 0xFF286098u;
+		s_pv_pixels[(OF_TAG_PREVIEW_SIZE - 1) * OF_TAG_PREVIEW_SIZE + x] = 0xFF286098u;
+	}
+	for (y = 0; y < OF_TAG_PREVIEW_SIZE; y++)
+	{
+		s_pv_pixels[y * OF_TAG_PREVIEW_SIZE] = 0xFF286098u;
+		s_pv_pixels[y * OF_TAG_PREVIEW_SIZE + OF_TAG_PREVIEW_SIZE - 1] = 0xFF286098u;
+	}
+}
+
+static void render_pv_fx_scene(float angle, float ca, float sa, float ct, float st)
+{
+	float t = (float)s_turn_step * 0.05f;
+	float cx = OF_TAG_PREVIEW_SIZE * 0.5f;
+	float cy = OF_TAG_PREVIEW_SIZE * 0.52f;
+	float r = s_fx_col[0], g = s_fx_col[1], b = s_fx_col[2];
+	float r2 = s_fx_col2[0], g2 = s_fx_col2[1], b2 = s_fx_col2[2];
+
+	if (s_pv_kind == OF_PV_LIGHT)
+	{
+		int k;
+		float pulse = 0.85f + 0.15f * sinf(t * 2.0f);
+		/* Volumetric floor cone + soft inverse-square orb + rotating halo rays */
+		pv_add_glow_disc(cx, cy + 28.0f, 44.0f, r * 0.35f, g * 0.35f, b * 0.35f, 0.55f);
+		pv_add_glow_disc(cx, cy - 6.0f, 46.0f * pulse, r, g, b, 0.72f);
+		pv_add_glow_disc(cx, cy - 6.0f, 16.0f * pulse, r2, g2, b2, 0.95f);
+		pv_add_glow_disc(cx, cy - 6.0f, 7.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+		for (k = 0; k < 8; k++)
+		{
+			float a = angle + (float)k * (6.2831853f / 8.0f);
+			float px, py;
+			pv_project_pt(cosf(a) * 34.0f, sinf(a) * 34.0f, -24.0f, ca, sa, ct, st, &px, &py);
+			pv_add_line(cx, cy - 6.0f, px, py, r, g, b, 0.45f);
+			pv_add_glow_disc(px, py, 4.0f, r2, g2, b2, 0.55f);
+		}
+		for (k = 0; k < 24; k++)
+		{
+			float a0 = (float)k * (6.2831853f / 24.0f);
+			float a1 = (float)(k + 1) * (6.2831853f / 24.0f);
+			float x0, y0, x1, y1;
+			pv_project_pt(cosf(a0) * 38.0f, sinf(a0) * 38.0f, -28.0f, ca, sa, ct, st, &x0, &y0);
+			pv_project_pt(cosf(a1) * 38.0f, sinf(a1) * 38.0f, -28.0f, ca, sa, ct, st, &x1, &y1);
+			pv_add_line(x0, y0, x1, y1, r, g, b, 0.75f);
+		}
+		return;
+	}
+
+	if (s_pv_kind == OF_PV_EFFECT)
+	{
+		int k;
+		float phase = fmodf(t * 0.45f, 1.0f);
+		float ring_r = 8.0f + phase * 42.0f;
+		float ring_a = 1.0f - phase;
+		pv_add_glow_disc(cx, cy, 24.0f * (0.7f + 0.3f * sinf(t * 3.0f)), r, g, b, 0.85f);
+		pv_add_glow_disc(cx, cy, 9.0f, r2, g2, b2, 1.0f);
+		for (k = 0; k < 28; k++)
+		{
+			float a0 = (float)k * (6.2831853f / 28.0f);
+			float a1 = (float)(k + 1) * (6.2831853f / 28.0f);
+			float x0, y0, x1, y1;
+			pv_project_pt(cosf(a0) * ring_r, sinf(a0) * ring_r, -6.0f, ca, sa, ct, st, &x0, &y0);
+			pv_project_pt(cosf(a1) * ring_r, sinf(a1) * ring_r, -6.0f, ca, sa, ct, st, &x1, &y1);
+			pv_add_line(x0, y0, x1, y1, r2, g2, b2, ring_a * 0.9f);
+		}
+		for (k = 0; k < 24; k++)
+		{
+			float p = fmodf(phase + (float)k * 0.13f, 1.0f);
+			float theta = (float)k * 2.39996f + angle * 0.5f;
+			float rr = 6.0f + p * 42.0f;
+			float zz = (p - 0.3f) * 38.0f + sinf((float)k * 1.7f) * 12.0f;
+			float px, py;
+			pv_project_pt(cosf(theta) * rr, sinf(theta) * rr, zz, ca, sa, ct, st, &px, &py);
+			pv_add_glow_disc(px, py, 5.0f * (1.1f - p * 0.6f), r2, g2, b2, (1.0f - p) * 0.95f);
+		}
+		return;
+	}
+
+	if (s_pv_kind == OF_PV_SOUND)
+	{
+		int w, k;
+		pv_add_glow_disc(cx, cy, 18.0f, r, g, b, 0.8f);
+		pv_add_glow_disc(cx, cy, 7.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+		for (w = 0; w < 3; w++)
+		{
+			float ph = fmodf(t * 0.4f + (float)w / 3.0f, 1.0f);
+			float rad = 10.0f + ph * 40.0f;
+			float alpha = (1.0f - ph) * 0.95f;
+			for (k = 0; k < 28; k++)
+			{
+				float a0 = (float)k * (6.2831853f / 28.0f);
+				float a1 = (float)(k + 1) * (6.2831853f / 28.0f);
+				float x0, y0, x1, y1;
+				pv_project_pt(cosf(a0) * rad, sinf(a0) * rad, 0.0f, ca, sa, ct, st, &x0, &y0);
+				pv_project_pt(cosf(a1) * rad, sinf(a1) * rad, 0.0f, ca, sa, ct, st, &x1, &y1);
+				pv_add_line(x0, y0, x1, y1, r, g, b, alpha);
+			}
+		}
+		return;
+	}
+
+	if (s_pv_kind == OF_PV_SKY)
+	{
+		int x, y, k;
+		float sx = cx + cosf(angle * 0.5f) * 24.0f;
+		float sy = 36.0f + sinf(angle * 0.5f) * 8.0f;
+		for (y = 2; y < OF_TAG_PREVIEW_SIZE - 2; y++)
+		{
+			float fy = (float)y / (float)OF_TAG_PREVIEW_SIZE;
+			float mix = fy * fy;
+			float sr = r * (1.0f - mix) + r2 * mix;
+			float sg = g * (1.0f - mix) + g2 * mix;
+			float sb = b * (1.0f - mix) + b2 * mix;
+			uint32_t col;
+			if (fy > 0.65f) { sr *= 0.45f; sg *= 0.45f; sb *= 0.52f; }
+			col = 0xFF000000u |
+				((uint32_t)fminf(255.0f, sr * 255.0f) << 16) |
+				((uint32_t)fminf(255.0f, sg * 255.0f) << 8) |
+				(uint32_t)fminf(255.0f, sb * 255.0f);
+			for (x = 2; x < OF_TAG_PREVIEW_SIZE - 2; x++)
+				s_pv_pixels[y * OF_TAG_PREVIEW_SIZE + x] = col;
+		}
+		pv_add_glow_disc(sx, sy, 26.0f, 1.0f, 0.92f, 0.72f, 0.75f);
+		pv_add_glow_disc(sx, sy, 8.0f, 1.0f, 1.0f, 0.95f, 1.0f);
+		for (k = -3; k <= 3; k++)
+		{
+			float x0, y0, x1, y1;
+			pv_project_pt((float)k * 16.0f, -48.0f, -20.0f, ca, sa, ct, st, &x0, &y0);
+			pv_project_pt((float)k * 16.0f,  48.0f, -20.0f, ca, sa, ct, st, &x1, &y1);
+			pv_add_line(x0, y0, x1, y1, 0.4f, 0.75f, 1.0f, 0.45f);
+		}
+		return;
+	}
+
+	if (s_pv_kind == OF_PV_LENS)
+	{
+		float sx = cx + sinf(angle * 0.7f) * 14.0f;
+		float sy = cy - 4.0f + cosf(angle * 0.7f) * 8.0f;
+		int k;
+		pv_add_line(14.0f, sy, (float)(OF_TAG_PREVIEW_SIZE - 14), sy, r2, g2, b2, 0.8f);
+		pv_add_glow_disc(sx, sy, 30.0f, r, g, b, 0.85f);
+		pv_add_glow_disc(sx, sy, 10.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+		for (k = 0; k < 6; k++)
+		{
+			float a = angle + (float)k * 1.0471975f;
+			pv_add_line(sx, sy, sx + cosf(a) * 32.0f, sy + sinf(a) * 32.0f, 1.0f, 0.95f, 0.8f, 0.6f);
+		}
+		pv_add_glow_disc(cx - (sx - cx) * 1.4f, cy - (sy - cy) * 1.4f, 12.0f, r2, g2, b2, 0.55f);
+		return;
+	}
+
+	if (s_pv_kind == OF_PV_WEATHER)
+	{
+		int k;
+		if (s_fx_weather_mode == 1) /* Fog */
+		{
+			for (k = 0; k < 10; k++)
+			{
+				float px, py;
+				float a = angle * 0.6f + (float)k * 0.628f;
+				pv_project_pt(cosf(a) * 24.0f, sinf(a) * 24.0f, ((k % 3) - 1) * 10.0f, ca, sa, ct, st, &px, &py);
+				pv_add_glow_disc(px, py, 24.0f, r2, g2, b2, 0.35f);
+			}
+		}
+		else /* Rain / Wind */
+		{
+			for (k = 0; k < 28; k++)
+			{
+				float p = fmodf(t * 0.7f + (float)k * 0.17f, 1.0f);
+				float gx = 16.0f + (float)((k * 37) % 96);
+				float gy = 14.0f + p * 96.0f;
+				float dx = (s_fx_weather_mode == 2) ? 18.0f : -5.0f;
+				float dy = (s_fx_weather_mode == 2) ? 4.0f : 16.0f;
+				pv_add_line(gx, gy, gx + dx, gy + dy, 0.45f, 0.82f, 1.0f, 0.75f);
+			}
+		}
+		return;
+	}
+
+	if (s_pv_kind == OF_PV_DECAL)
+	{
+		int x, y;
+		for (y = 26; y < OF_TAG_PREVIEW_SIZE - 26; y++)
+		{
+			for (x = 26; x < OF_TAG_PREVIEW_SIZE - 26; x++)
+			{
+				float u = (float)(x - 26) / (float)(OF_TAG_PREVIEW_SIZE - 52);
+				float v = (float)(y - 26) / (float)(OF_TAG_PREVIEW_SIZE - 52);
+				if (s_mesh.shader_count > 0 && s_mesh.shaders[0].pixels)
+				{
+					unsigned int rgba[4];
+					sample_pv_shader_tex(0, u, v, rgba);
+					s_pv_pixels[y * OF_TAG_PREVIEW_SIZE + x] =
+						0xFF000000u | (rgba[0] << 16) | (rgba[1] << 8) | rgba[2];
+				}
+				else
+				{
+					float du = u - 0.5f, dv = v - 0.5f;
+					float dist = sqrtf(du * du + dv * dv);
+					if (dist < 0.45f)
+					{
+						float ring = (fabsf(dist - 0.35f) < 0.04f || dist < 0.14f) ? 1.0f : 0.4f;
+						pv_add_pixel(x, y, r * ring, g * ring, b * ring);
+					}
+				}
+			}
+		}
+		return;
+	}
+}
+
 static void draw_pv_tri(
 	float const a[3], float const b[3], float const c[3],
 	float const ua[2], float const ub[2], float const uc[2],
-	float light, float rim, int textured)
+	int16_t shdr_idx, float light, float rim, int textured)
 {
 	float area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
 	int x0, y0, x1, y1, x, y;
@@ -762,9 +1363,9 @@ static void draw_pv_tri(
 
 	if (!textured)
 	{
-		unsigned int base_r = s_mesh.is_fallback_cube ? 38u : 46u;
-		unsigned int base_g = s_mesh.is_fallback_cube ? 98u : 72u;
-		unsigned int base_b = s_mesh.is_fallback_cube ? 148u : 104u;
+		unsigned int base_r = s_mesh.is_fallback_cube ? 38u : 56u;
+		unsigned int base_g = s_mesh.is_fallback_cube ? 98u : 82u;
+		unsigned int base_b = s_mesh.is_fallback_cube ? 148u : 114u;
 		unsigned int r = (unsigned int)((float)base_r + 125.0f * light + 55.0f * rim);
 		unsigned int g = (unsigned int)((float)base_g + 135.0f * light + 35.0f * rim);
 		unsigned int bl = (unsigned int)((float)base_b + 125.0f * light + 15.0f * rim);
@@ -802,9 +1403,9 @@ static void draw_pv_tri(
 			if (textured)
 			{
 				unsigned int rgba[4];
-				float shade = 0.30f + 0.78f * light + 0.16f * rim;
+				float shade = 0.34f + 0.76f * light + 0.16f * rim;
 				unsigned int r, g, bl;
-				sample_pv_tex(w0 * ua[0] + w1 * ub[0] + w2 * uc[0], w0 * ua[1] + w1 * ub[1] + w2 * uc[1], rgba);
+				sample_pv_shader_tex(shdr_idx, w0 * ua[0] + w1 * ub[0] + w2 * uc[0], w0 * ua[1] + w1 * ub[1] + w2 * uc[1], rgba);
 				r = (unsigned int)((float)rgba[0] * shade);
 				g = (unsigned int)((float)rgba[1] * shade);
 				bl = (unsigned int)((float)rgba[2] * shade);
@@ -823,7 +1424,6 @@ static void draw_pv_tri(
 
 static void render_pv_frame(void)
 {
-	int x, y;
 	long i;
 	float angle = (float)s_turn_step * 0.03f;
 	float ca = cosf(angle), sa = sinf(angle);
@@ -831,25 +1431,14 @@ static void render_pv_frame(void)
 	float cx = OF_TAG_PREVIEW_SIZE * 0.5f, cy = OF_TAG_PREVIEW_SIZE * 0.52f;
 	float fit = OF_TAG_PREVIEW_SIZE * 0.43f;
 	float scale = s_radius > 0.0001f ? fit / s_radius : 1.0f;
-	int textured = (s_mesh.tex_pixels != NULL && s_mesh.uv != NULL);
+	int textured = (s_mesh.shader_count > 0 && s_mesh.uv != NULL);
 
-	for (y = 0; y < OF_TAG_PREVIEW_SIZE; y++)
+	render_pv_backdrop();
+
+	if (s_pv_kind != OF_PV_MESH && s_pv_kind != OF_PV_FALLBACK_CUBE && s_pv_kind != OF_PV_NONE)
 	{
-		for (x = 0; x < OF_TAG_PREVIEW_SIZE; x++)
-		{
-			s_pv_pixels[y * OF_TAG_PREVIEW_SIZE + x] = 0xE007111Eu;
-			s_pv_depth[y * OF_TAG_PREVIEW_SIZE + x] = 1e30f;
-		}
-	}
-	for (x = 0; x < OF_TAG_PREVIEW_SIZE; x++)
-	{
-		s_pv_pixels[x] = 0xFF286098u;
-		s_pv_pixels[(OF_TAG_PREVIEW_SIZE - 1) * OF_TAG_PREVIEW_SIZE + x] = 0xFF286098u;
-	}
-	for (y = 0; y < OF_TAG_PREVIEW_SIZE; y++)
-	{
-		s_pv_pixels[y * OF_TAG_PREVIEW_SIZE] = 0xFF286098u;
-		s_pv_pixels[y * OF_TAG_PREVIEW_SIZE + OF_TAG_PREVIEW_SIZE - 1] = 0xFF286098u;
+		render_pv_fx_scene(angle, ca, sa, ct, st);
+		return;
 	}
 
 	if (s_mesh.vtx_count <= 0 || s_mesh.tri_count <= 0)
@@ -862,6 +1451,7 @@ static void render_pv_frame(void)
 		float p[3][3];
 		float ua[2] = { 0, 0 }, ub[2] = { 0, 0 }, uc[2] = { 0, 0 };
 		float ux, uy, uz, vx, vy, vz, nx, ny, nz, len, light, rim;
+		int16_t shdr = s_mesh.tri_shdr ? s_mesh.tri_shdr[i] : 0;
 		int k;
 
 		for (k = 0; k < 3; k++)
@@ -891,7 +1481,7 @@ static void render_pv_frame(void)
 			ub[0] = s_mesh.uv[i1][0]; ub[1] = s_mesh.uv[i1][1];
 			uc[0] = s_mesh.uv[i2][0]; uc[1] = s_mesh.uv[i2][1];
 		}
-		draw_pv_tri(p[0], p[1], p[2], ua, ub, uc, light, rim, textured);
+		draw_pv_tri(p[0], p[1], p[2], ua, ub, uc, shdr, light, rim, textured);
 	}
 }
 
@@ -923,6 +1513,7 @@ void openforge_tag_preview_clear(void)
 	s_sel_file[0] = '\0';
 	s_sel_fmt = 0;
 	s_dirty = 0;
+	s_pv_kind = OF_PV_NONE;
 	s_sel_change_ms = 0;
 	s_pv_last_upload_ms = 0;
 	free_pv_mesh();
@@ -978,7 +1569,7 @@ struct bitmap_data *openforge_tag_preview_picture(void)
 {
 	unsigned long now_ms;
 	load_selected_pv_mesh();
-	if (s_mesh.vtx_count <= 0 || s_mesh.tri_count <= 0)
+	if (s_pv_kind == OF_PV_NONE)
 		return NULL;
 	if (!s_pv_bmp)
 	{
@@ -1000,10 +1591,26 @@ struct bitmap_data *openforge_tag_preview_picture(void)
 
 int openforge_tag_preview_has_model(void)
 {
-	return (s_mesh.vtx_count > 0 && !s_mesh.is_fallback_cube);
+	return (s_pv_kind == OF_PV_MESH && s_mesh.vtx_count > 0 && !s_mesh.is_fallback_cube);
 }
 
 int openforge_tag_preview_is_loading(void)
 {
 	return (s_dirty && s_sel_file[0] && _stricmp(s_sel_file, s_cache_file) != 0) ? 1 : 0;
+}
+
+char const *openforge_tag_preview_kind_label(void)
+{
+	switch (s_pv_kind)
+	{
+	case OF_PV_MESH:    return "3D Mesh Preview";
+	case OF_PV_LIGHT:   return "Light Emitter Preview";
+	case OF_PV_EFFECT:  return "FX Burst Preview";
+	case OF_PV_SOUND:   return "Audio Emitter Preview";
+	case OF_PV_SKY:     return "Sky Dome Preview";
+	case OF_PV_LENS:    return "Lens Flare Preview";
+	case OF_PV_WEATHER: return "Weather FX Preview";
+	case OF_PV_DECAL:   return "Decal Surface Preview";
+	default:            return "Tag Descriptor";
+	}
 }

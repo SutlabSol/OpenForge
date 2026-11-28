@@ -1025,7 +1025,7 @@ static void draw_preview_pane(struct of_panel_layout const *lay, long font_index
 		}
 		else
 		{
-			of_panel_truncate_text(openforge_tag_preview_has_model() ? "3D Mesh Preview" : "Tag Descriptor",
+			of_panel_truncate_text(openforge_tag_preview_kind_label(),
 				pw, 0, trunc, sizeof(trunc));
 			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
 				(short)(lay->preview_rect.x1 - 6), (short)(ty + 16), 2, trunc, 0xFF8AA8C8u);

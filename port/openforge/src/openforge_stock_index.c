@@ -37,7 +37,7 @@ lazy single-map donor reader.
 #include "zlib.h"
 
 #define OFSI_CACHE_MAGIC        0x4953464Fu /* 'OFSI' */
-#define OFSI_CACHE_VERSION      5u
+#define OFSI_CACHE_VERSION      6u
 #define OFSI_MANUAL_MAGIC       0x494D464Fu /* 'OFMI' */
 #define OFSI_MANUAL_VERSION     1u
 #define OFSI_MAX_TAG_BUF        (48u * 1024u * 1024u)
@@ -88,6 +88,7 @@ struct ofsi_scan_cand
 	uint64_t size;
 	uint64_t mtime;
 	int priority;
+	int is_sp; /* 0 = MP (scenario_type 1), 1 = SP (0), 2 = other/UI */
 };
 
 struct ofsi_parse_target
@@ -133,6 +134,11 @@ struct tag_import_donor
 	uint32_t tags_va;
 	uint32_t tag_count;
 };
+
+static uint16_t read_u16_le(unsigned char const *p)
+{
+	return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
 
 static uint32_t read_u32_le(unsigned char const *p)
 {
@@ -814,12 +820,26 @@ static void collect_dir_recursive(
 				if (!dup)
 				{
 					struct ofsi_scan_cand *c = &cands[(*cand_count)++];
+					FILE *mfp;
+					unsigned char hdr[0x64];
 					snprintf(c->xbox_path, sizeof(c->xbox_path), "%s", xbox_full);
 					snprintf(c->full_path, sizeof(c->full_path), "%s", host_full);
 					snprintf(c->leaf_name, sizeof(c->leaf_name), "%s", fd.cFileName);
 					c->size = ((uint64_t)fd.nFileSizeHigh << 32) | (uint64_t)fd.nFileSizeLow;
 					c->mtime = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | (uint64_t)fd.ftLastWriteTime.dwLowDateTime;
 					c->priority = priority;
+					c->is_sp = 2;
+					mfp = fopen(host_full, "rb");
+					if (mfp)
+					{
+						if (fread(hdr, 1, sizeof(hdr), mfp) == sizeof(hdr) &&
+							read_u32_le(hdr + 0) == 0x68656164u)
+						{
+							uint16_t scen_type = read_u16_le(hdr + 0x60);
+							c->is_sp = (scen_type == 1) ? 0 : (scen_type == 0 ? 1 : 2);
+						}
+						fclose(mfp);
+					}
 				}
 			}
 		}
@@ -835,8 +855,17 @@ static int cmp_scan_cand(void const *a, void const *b)
 {
 	struct ofsi_scan_cand const *ca = (struct ofsi_scan_cand const *)a;
 	struct ofsi_scan_cand const *cb = (struct ofsi_scan_cand const *)b;
+	int a_bg, b_bg;
 	if (ca->priority != cb->priority)
 		return (ca->priority < cb->priority) ? -1 : 1;
+	/* Always scan Multiplayer maps (is_sp == 0) BEFORE Singleplayer (is_sp == 1) so
+	   shared stock assets resolve to clean MP tags and SP never overwrites MP entries. */
+	if (ca->is_sp != cb->is_sp)
+		return (ca->is_sp < cb->is_sp) ? -1 : 1;
+	a_bg = (_stricmp(ca->leaf_name, "bloodgulch.map") == 0);
+	b_bg = (_stricmp(cb->leaf_name, "bloodgulch.map") == 0);
+	if (a_bg != b_bg)
+		return a_bg ? -1 : 1;
 	return _stricmp(ca->full_path, cb->full_path);
 }
 
@@ -2123,7 +2152,7 @@ int openforge_stock_index_run_self_test(char *err, size_t err_cap)
 	}
 	openforge_map_inspect_close();
 
-	/* 4. Verify LE group FourCC reading and donor loading on stock bloodgulch/a30 */
+	/* 4. Verify MP-first ordering + LE group FourCC reading on stock maps */
 	warthog_idx = openforge_stock_index_find('vehi', "vehicles\\warthog\\mp_warthog");
 	if (warthog_idx < 0)
 		warthog_idx = openforge_stock_index_find('vehi', "vehicles\\warthog\\warthog");
@@ -2131,6 +2160,53 @@ int openforge_stock_index_run_self_test(char *err, size_t err_cap)
 	{
 		snprintf(err, err_cap, "warthog not found across %d entries", ec1);
 		return 0;
+	}
+	{
+		struct openforge_stock_entry const *we = openforge_stock_index_get(warthog_idx);
+		int saw_sp_before_mp = 0, seen_sp_map = 0, mi_idx;
+		for (mi_idx = 0; mi_idx < mc1; mi_idx++)
+		{
+			struct openforge_stock_map_info const *mi = openforge_stock_index_map_get(mi_idx);
+			FILE *mfp;
+			unsigned char hdr[0x64];
+			if (!mi || mi->format_version != _openforge_fmt_xbox_v5)
+				continue;
+			mfp = fopen(mi->file_path, "rb");
+			if (mfp)
+			{
+				if (fread(hdr, 1, sizeof(hdr), mfp) == sizeof(hdr) &&
+					read_u32_le(hdr + 0) == 0x68656164u)
+				{
+					uint16_t st = read_u16_le(hdr + 0x60);
+					if (st == 0) seen_sp_map = 1;
+					else if (st == 1 && seen_sp_map) saw_sp_before_mp = 1;
+				}
+				fclose(mfp);
+			}
+		}
+		if (saw_sp_before_mp)
+		{
+			snprintf(err, err_cap, "SP Xbox map appeared before MP Xbox map in stock index");
+			return 0;
+		}
+		if (we && we->source_file[0])
+		{
+			FILE *wfp = fopen(we->source_file, "rb");
+			unsigned char hdr[0x64];
+			if (wfp)
+			{
+				if (fread(hdr, 1, sizeof(hdr), wfp) == sizeof(hdr) &&
+					read_u32_le(hdr + 0) == 0x68656164u &&
+					read_u16_le(hdr + 0x60) == 0)
+				{
+					fclose(wfp);
+					snprintf(err, err_cap, "stock warthog resolved from SP map (%s) instead of MP map",
+						we->source_map);
+					return 0;
+				}
+				fclose(wfp);
+			}
+		}
 	}
 	d = tag_import_pack_open(NULL, openforge_stock_index_get(warthog_idx)->source_map);
 	if (!d)

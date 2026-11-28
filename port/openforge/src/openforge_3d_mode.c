@@ -7546,6 +7546,15 @@ static struct
 	float offset[3];
 } s_volume_grab = { -1 };
 
+static struct of_mission_pick s_hover_mpick = { 0, -1, 0 };
+static struct of_mission_pick s_grab_mpick = { 0, -1, 0 };
+static float s_grab_mpick_orig_pos[3] = { 0.0f, 0.0f, 0.0f };
+static float s_grab_mpick_orig_yaw = 0.0f;
+static float s_grab_mpick_orig_pitch = 0.0f;
+static float s_grab_mpick_orig_ext[3] = { 6.0f, 6.0f, 4.0f };
+static float s_grab_mpick_offset[3] = { 0.0f, 0.0f, 0.0f };
+static float s_hover_mpick_pt[3] = { 0.0f, 0.0f, 0.0f };
+
 static void forge_select_instance(int best)
 {
 	struct forge_live_instance *inst = &g_forge.live_instances[best];
@@ -8264,6 +8273,7 @@ void forge_3d_update(float dt)
 	int cur_f1, cur_f2, cur_f3, cur_f4, cur_f5, cur_f7, cur_f8, cur_f9, cur_f10, cur_b, cur_k, cur_m, cur_esc, cur_x, cur_bk, cur_lmb, cur_rot;
 	int cur_up, cur_down, cur_left, cur_right, cur_enter, cur_g, cur_z, cur_f, cur_del, cur_copy, cur_look_settings;
 	int cur_q, cur_e;
+	int studio_q_edge = 0, studio_e_edge = 0, studio_esc_edge = 0, studio_tab_prev = 0, studio_tab_next = 0;
 	float gp_lx = 0.0f, gp_ly = 0.0f, gp_rx = 0.0f, gp_ry = 0.0f, gp_lt = 0.0f, gp_rt = 0.0f;
 
 	if (!s_player_last_unit_init)
@@ -8950,7 +8960,11 @@ void forge_3d_update(float dt)
 		else if (((cur_esc && !prev_esc) || (cur_bk && !prev_bk)) &&
 			modal_before_hotkeys != _forge_modal_none &&
 			modal_before_hotkeys != _forge_modal_save_copy_as &&
-			modal_before_hotkeys != _forge_modal_tag_browser)
+			modal_before_hotkeys != _forge_modal_tag_browser &&
+			modal_before_hotkeys != _forge_modal_mission_studio &&
+			modal_before_hotkeys != _forge_modal_env_studio &&
+			modal_before_hotkeys != _forge_modal_ui_builder &&
+			modal_before_hotkeys != _forge_modal_phase6_studio)
 		{
 			int props_live = g_forge.grabbed_live_index;
 
@@ -9040,6 +9054,18 @@ void forge_3d_update(float dt)
 		{
 			forge_cancel_or_release_held_item();
 		}
+		else if (cur_esc && !prev_esc &&
+				 modal_before_hotkeys == _forge_modal_none &&
+				 g_forge.mode == _forge_mode_3d_monitor &&
+				 s_grab_mpick.kind != OF_MPICK_NONE)
+		{
+			openforge_mission_move_pick(&s_grab_mpick, s_grab_mpick_orig_pos, s_grab_mpick_orig_yaw, s_grab_mpick_orig_pitch);
+			if (s_grab_mpick.kind == OF_MPICK_TRIG_VOL)
+				openforge_mission_set_trigger_vol_extents(s_grab_mpick.index, s_grab_mpick_orig_ext);
+			s_grab_mpick.kind = OF_MPICK_NONE;
+			openforge_mission_set_hover_grab_3d(&s_hover_mpick, &s_grab_mpick);
+			forge_set_status("Cancelled Mission zone/marker move");
+		}
 
 		/* Controller Hold {B} (~350ms) to cancel / drop held item back to original transform */
 		if (g_forge.mode == _forge_mode_3d_monitor &&
@@ -9063,6 +9089,19 @@ void forge_3d_update(float dt)
 		}
 	}
 
+	/* Capture rising edges for Studio Modals BEFORE updating prev_q/prev_e/prev_esc */
+	{
+		static int s_prev_studio_tab = 0;
+		int cur_tab_key = (GetAsyncKeyState(VK_TAB) & 0x8000) != 0;
+		int shift_tab_down = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+		int studio_tab_edge = cur_tab_key && !s_prev_studio_tab;
+		s_prev_studio_tab = cur_tab_key;
+		studio_q_edge = cur_q && !prev_q;
+		studio_e_edge = cur_e && !prev_e;
+		studio_esc_edge = cur_esc && !prev_esc;
+		studio_tab_prev = studio_q_edge || (studio_tab_edge && shift_tab_down);
+		studio_tab_next = studio_e_edge || (studio_tab_edge && !shift_tab_down);
+	}
 	prev_f1 = cur_f1;
 	prev_f2 = cur_f2;
 	prev_f3 = cur_f3;
@@ -9189,14 +9228,14 @@ void forge_3d_update(float dt)
 	/* CUTSCENE VISUAL TIMELINE ([Alt+B]) */
 	if (g_forge.active_modal == _forge_modal_none && openforge_mission_timeline_active())
 	{
-		int tl_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
+		int tl_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
 		openforge_mission_timeline_input(
 			cur_up && !prev_up,
 			cur_down && !prev_down,
 			cur_left && !prev_left,
 			cur_right && !prev_right,
-			cur_q && !prev_q,
-			cur_e && !prev_e,
+			studio_q_edge,
+			studio_e_edge,
 			cur_enter && !prev_enter,
 			tl_back);
 		if (!openforge_mission_timeline_active())
@@ -9210,14 +9249,14 @@ void forge_3d_update(float dt)
 	/* MISSION STUDIO (Phase 4, [F8] or Map Settings) */
 	if (g_forge.active_modal == _forge_modal_mission_studio)
 	{
-		int ms_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
+		int ms_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
 		openforge_mission_input(
 			cur_up && !prev_up,
 			cur_down && !prev_down,
 			cur_left && !prev_left,
 			cur_right && !prev_right,
-			cur_q && !prev_q,
-			cur_e && !prev_e,
+			studio_tab_prev,
+			studio_tab_next,
 			cur_enter && !prev_enter,
 			ms_back);
 		if (g_forge.active_modal != _forge_modal_mission_studio)
@@ -9231,14 +9270,14 @@ void forge_3d_update(float dt)
 	/* WORLD & ENVIRONMENT STUDIO (Phase 3, [F7] or Map Settings) */
 	if (g_forge.active_modal == _forge_modal_env_studio)
 	{
-		int env_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
+		int env_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
 		openforge_env_input(
 			cur_up && !prev_up,
 			cur_down && !prev_down,
 			cur_left && !prev_left,
 			cur_right && !prev_right,
-			cur_q && !prev_q,
-			cur_e && !prev_e,
+			studio_tab_prev,
+			studio_tab_next,
 			cur_enter && !prev_enter,
 			env_back);
 		if (g_forge.active_modal != _forge_modal_env_studio)
@@ -9252,14 +9291,14 @@ void forge_3d_update(float dt)
 	/* UI.MAP SCENE BUILDER (Phase 5, [F9] or Map Settings) */
 	if (g_forge.active_modal == _forge_modal_ui_builder)
 	{
-		int ui_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
+		int ui_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
 		openforge_ui_builder_input(
 			cur_up && !prev_up,
 			cur_down && !prev_down,
 			cur_left && !prev_left,
 			cur_right && !prev_right,
-			cur_q && !prev_q,
-			cur_e && !prev_e,
+			studio_tab_prev,
+			studio_tab_next,
 			cur_enter && !prev_enter,
 			ui_back);
 		if (g_forge.active_modal != _forge_modal_ui_builder)
@@ -9287,14 +9326,14 @@ void forge_3d_update(float dt)
 	/* PHASE 6 VAULT, TOOLS & PREFLIGHT STUDIO ([F10] or Map Settings) */
 	if (g_forge.active_modal == _forge_modal_phase6_studio)
 	{
-		int p6_back = (cur_bk && !prev_bk) || (cur_esc && !prev_esc) || s_pointer_input.back;
+		int p6_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
 		openforge_phase6_studio_input(
 			cur_up && !prev_up,
 			cur_down && !prev_down,
 			cur_left && !prev_left,
 			cur_right && !prev_right,
-			cur_q && !prev_q,
-			cur_e && !prev_e,
+			studio_tab_prev,
+			studio_tab_next,
 			cur_enter && !prev_enter,
 			p6_back);
 		if (g_forge.active_modal != _forge_modal_phase6_studio)
@@ -10712,6 +10751,40 @@ void forge_3d_update(float dt)
 				}
 			}
 
+			/* Mission Trigger Zones / Kill Zones / Cutscene Cameras / Flags / Waypoints beat background objects when closer! */
+			s_hover_mpick.kind = OF_MPICK_NONE;
+			if (g_forge.hovered_live_index < 0 && g_forge.grabbed_live_index < 0 &&
+				s_grab_mpick.kind == OF_MPICK_NONE && g_forge.active_modal == _forge_modal_none)
+			{
+				float r_org[3] = { g_forge.cam_x, g_forge.cam_y, g_forge.cam_z };
+				float r_dir[3] = { fwd.i, fwd.j, fwd.k };
+				float mdist = surface_distance < 35.0f ? surface_distance + 1.0f : 35.0f;
+				struct of_mission_pick mp;
+				float mhit[3];
+				if (direct_obj_hit && g_forge.hovered_object_index != NONE)
+				{
+					struct object_datum *hobj_cmp = forge_valid_object_get(g_forge.hovered_object_index);
+					if (hobj_cmp)
+					{
+						float dx = hobj_cmp->object.position.x - g_forge.cam_x;
+						float dy = hobj_cmp->object.position.y - g_forge.cam_y;
+						float dz = hobj_cmp->object.position.z - g_forge.cam_z;
+						float od = (float)sqrt((double)(dx * dx + dy * dy + dz * dz)) + 0.1f;
+						if (od < mdist)
+							mdist = od;
+					}
+				}
+				if (openforge_mission_pick_3d(r_org, r_dir, mdist, &mp, mhit))
+				{
+					s_hover_mpick = mp;
+					s_hover_mpick_pt[0] = mhit[0];
+					s_hover_mpick_pt[1] = mhit[1];
+					s_hover_mpick_pt[2] = mhit[2];
+					g_forge.hovered_object_index = NONE;
+				}
+			}
+			openforge_mission_set_hover_grab_3d(&s_hover_mpick, &s_grab_mpick);
+
 			/* Update hovered_object_label for HUD display (including Player Spawns, Teleporters & KOTH/Oddball/CTF/Race markers) */
 			g_forge.hovered_object_label[0] = 0;
 			if (g_forge.hovered_live_index >= 0 && g_forge.hovered_live_index < g_forge.live_instance_count)
@@ -10811,6 +10884,11 @@ void forge_3d_update(float dt)
 				{
 					g_forge.hovered_object_index = NONE;
 				}
+			}
+			else if (s_hover_mpick.kind != OF_MPICK_NONE)
+			{
+				openforge_mission_describe_pick(&s_hover_mpick, g_forge.hovered_object_label,
+					sizeof(g_forge.hovered_object_label));
 			}
 		}
 
@@ -11001,25 +11079,28 @@ void forge_3d_update(float dt)
 			}
 		}
 
-		/* Grab / Release / Confirm Placement of Object on Physics Beam (Left Click or Enter when holding) */
+		/* Grab / Release / Confirm Placement of Object or Mission Zone/Marker (Left Click or Enter when holding) */
 		{
-			static int s_grabbed_cam_idx = -1;
-			if (g_forge.mode != _forge_mode_3d_monitor || g_forge.active_modal != _forge_modal_none ||
-				((cur_bk && !prev_bk) || (cur_esc && !prev_esc)))
+			if (g_forge.mode != _forge_mode_3d_monitor || g_forge.active_modal != _forge_modal_none)
 			{
-				s_grabbed_cam_idx = -1;
+				if (s_grab_mpick.kind != OF_MPICK_NONE && g_forge.mode != _forge_mode_3d_monitor)
+					s_grab_mpick.kind = OF_MPICK_NONE;
+				openforge_mission_set_hover_grab_3d(&s_hover_mpick, &s_grab_mpick);
 			}
 			if ((g_forge.active_modal == _forge_modal_none && cur_lmb && !prev_lmb) ||
-				(g_forge.active_modal == _forge_modal_none && g_forge.grabbed_live_index >= 0 && cur_enter && !prev_enter))
+				(g_forge.active_modal == _forge_modal_none && (g_forge.grabbed_live_index >= 0 || s_grab_mpick.kind != OF_MPICK_NONE) && cur_enter && !prev_enter))
 			{
 				if (g_forge.grabbed_live_index >= 0)
 				{
 					forge_place_held_item();
 				}
-				else if (s_grabbed_cam_idx >= 0)
+				else if (s_grab_mpick.kind != OF_MPICK_NONE)
 				{
-					forge_set_status("Placed Cutscene Camera #%02d", s_grabbed_cam_idx + 1);
-					s_grabbed_cam_idx = -1;
+					char desc[96];
+					openforge_mission_describe_pick(&s_grab_mpick, desc, sizeof(desc));
+					forge_set_status("Placed %s", desc[0] ? desc : "Mission Item");
+					s_grab_mpick.kind = OF_MPICK_NONE;
+					openforge_mission_set_hover_grab_3d(&s_hover_mpick, &s_grab_mpick);
 				}
 				else
 				{
@@ -11065,36 +11146,85 @@ void forge_3d_update(float dt)
 						}
 						forge_set_status("Holding '%s'", inst->tag_path);
 					}
-					else
+					else if (s_hover_mpick.kind != OF_MPICK_NONE)
 					{
-						float r_org[3] = { g_forge.cam_x, g_forge.cam_y, g_forge.cam_z };
-						float r_dir[3] = {
-							(float)(cos((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)),
-							(float)(sin((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)),
-							(float)sin((double)g_forge.cam_pitch)
-						};
-						int cp = openforge_mission_pick_cam_point(r_org, r_dir, 25.0f);
-						if (cp >= 0)
+						float pos[3], yaw = 0.0f, pitch = 0.0f, ext[3];
+						if (openforge_mission_get_pick_transform(&s_hover_mpick, pos, &yaw, &pitch, ext))
 						{
-							s_grabbed_cam_idx = cp;
-							forge_set_status("Moving Cutscene Camera #%02d (LMB Place)", cp + 1);
+							float px = s_hover_mpick_pt[0] - g_forge.cam_x;
+							float py = s_hover_mpick_pt[1] - g_forge.cam_y;
+							float pz = s_hover_mpick_pt[2] - g_forge.cam_z;
+							char desc[96];
+							s_grab_mpick = s_hover_mpick;
+							s_grab_mpick_orig_pos[0] = pos[0]; s_grab_mpick_orig_pos[1] = pos[1]; s_grab_mpick_orig_pos[2] = pos[2];
+							s_grab_mpick_orig_yaw = yaw;
+							s_grab_mpick_orig_pitch = pitch;
+							s_grab_mpick_orig_ext[0] = ext[0]; s_grab_mpick_orig_ext[1] = ext[1]; s_grab_mpick_orig_ext[2] = ext[2];
+							s_grab_mpick_offset[0] = pos[0] - s_hover_mpick_pt[0];
+							s_grab_mpick_offset[1] = pos[1] - s_hover_mpick_pt[1];
+							s_grab_mpick_offset[2] = pos[2] - s_hover_mpick_pt[2];
+							g_forge.grab_yaw = yaw;
+							g_forge.grab_pitch = pitch;
+							g_forge.grab_distance = (float)sqrt((double)(px * px + py * py + pz * pz));
+							if (g_forge.grab_distance < 1.5f) g_forge.grab_distance = 1.5f;
+							if (g_forge.grab_distance > 30.0f) g_forge.grab_distance = 30.0f;
+							openforge_mission_set_hover_grab_3d(&s_hover_mpick, &s_grab_mpick);
+							openforge_mission_describe_pick(&s_grab_mpick, desc, sizeof(desc));
+							forge_set_status("Holding %s (LMB Place, Shift/Ctrl+Scroll Resize, Del Delete)", desc[0] ? desc : "Mission Item");
 						}
 					}
 				}
 			}
-			if (s_grabbed_cam_idx >= 0 && g_forge.active_modal == _forge_modal_none)
+			if (s_grab_mpick.kind != OF_MPICK_NONE && g_forge.active_modal == _forge_modal_none)
 			{
 				long cw = 0;
-				float dist, cpos[3];
+				int shift_down = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+				int ctrl_down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+				float dist, cpos[3], pos_now[3], yaw_now = 0.0f, pitch_now = 0.0f, ext_now[3];
 				platform_scoreboard_scroll(1, &cw, NULL);
-				if (cw != 0) g_forge.grab_distance += (float)cw * 1.0f;
+				if (cw != 0)
+				{
+					if (s_grab_mpick.kind == OF_MPICK_TRIG_VOL && (shift_down || ctrl_down))
+					{
+						openforge_mission_scale_trigger_vol(s_grab_mpick.index,
+							shift_down ? (float)cw * 0.5f : 0.0f,
+							ctrl_down ? (float)cw * 0.5f : 0.0f);
+					}
+					else
+					{
+						g_forge.grab_distance += (float)cw * 1.0f;
+					}
+				}
 				if (g_forge.grab_distance < 1.5f) g_forge.grab_distance = 1.5f;
-				if (g_forge.grab_distance > 30.0f) g_forge.grab_distance = 30.0f;
+				if (g_forge.grab_distance > 35.0f) g_forge.grab_distance = 35.0f;
+				if (s_grab_mpick.kind == OF_MPICK_TRIG_VOL && (cur_g && !prev_g))
+					g_forge.grab_yaw += (float)(3.14159265358979323846 * 0.25);
 				dist = g_forge.grab_distance;
-				cpos[0] = g_forge.cam_x + (float)(cos((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)) * dist;
-				cpos[1] = g_forge.cam_y + (float)(sin((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)) * dist;
-				cpos[2] = g_forge.cam_z + (float)sin((double)g_forge.cam_pitch) * dist;
-				openforge_mission_move_cam_point(s_grabbed_cam_idx, cpos, g_forge.cam_yaw, g_forge.cam_pitch);
+				cpos[0] = g_forge.cam_x + (float)(cos((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)) * dist + s_grab_mpick_offset[0];
+				cpos[1] = g_forge.cam_y + (float)(sin((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)) * dist + s_grab_mpick_offset[1];
+				cpos[2] = g_forge.cam_z + (float)sin((double)g_forge.cam_pitch) * dist + s_grab_mpick_offset[2];
+				if (cur_z && !prev_z)
+				{
+					real_point3d ray_pt = { cpos[0], cpos[1], cpos[2] + 2.0f };
+					real_vector3d down_vec = { 0.0f, 0.0f, -40.0f };
+					struct collision_result fl_coll;
+					if (collision_test_vector(FLAG(_collision_test_structure_bit) | FLAG(_collision_test_front_facing_surfaces_bit),
+						&ray_pt, &down_vec, NONE, &fl_coll))
+					{
+						float half_z = 0.25f;
+						if (openforge_mission_get_pick_transform(&s_grab_mpick, pos_now, &yaw_now, &pitch_now, ext_now) &&
+							s_grab_mpick.kind == OF_MPICK_TRIG_VOL)
+						{
+							half_z = ext_now[2] * 0.5f;
+						}
+						cpos[2] = fl_coll.point.z + half_z;
+						s_grab_mpick_offset[2] = 0.0f;
+					}
+				}
+				if (s_grab_mpick.kind == OF_MPICK_CAM_POINT)
+					openforge_mission_move_pick(&s_grab_mpick, cpos, g_forge.cam_yaw, g_forge.cam_pitch);
+				else
+					openforge_mission_move_pick(&s_grab_mpick, cpos, g_forge.grab_yaw, 0.0f);
 			}
 		}
 
@@ -11324,45 +11454,69 @@ void forge_3d_update(float dt)
 			platform_scoreboard_scroll(0, NULL, NULL);
 		}
 
-		/* Delete Grabbed Object, once the button has been held */
+		/* Delete Grabbed Object (or Grabbed/Hovered Mission Trigger Zone / Marker), once the button has been held */
 		s_delete_hold_fraction = 0.0f;
-		if (!cur_del || g_forge.grabbed_live_index < 0)
 		{
-			s_del_hold_start_ms = 0;
-			if (!cur_del)
-				s_del_hold_done = 0;
-		}
-		else if (!s_del_hold_done)
-		{
-			uint32_t now_ms = (uint32_t)system_milliseconds();
+			int del_has_target = (g_forge.grabbed_live_index >= 0) ||
+				(s_grab_mpick.kind != OF_MPICK_NONE) ||
+				(s_hover_mpick.kind != OF_MPICK_NONE);
+			if (!cur_del || !del_has_target)
+			{
+				s_del_hold_start_ms = 0;
+				if (!cur_del)
+					s_del_hold_done = 0;
+			}
+			else if (!s_del_hold_done)
+			{
+				uint32_t now_ms = (uint32_t)system_milliseconds();
 
-			if (s_del_hold_start_ms == 0)
-				s_del_hold_start_ms = now_ms ? now_ms : 1;
-			s_delete_hold_fraction = (float)(now_ms - s_del_hold_start_ms) / (float)FORGE_DELETE_HOLD_MS;
+				if (s_del_hold_start_ms == 0)
+					s_del_hold_start_ms = now_ms ? now_ms : 1;
+				s_delete_hold_fraction = (float)(now_ms - s_del_hold_start_ms) / (float)FORGE_DELETE_HOLD_MS;
+			}
 		}
 		if (s_delete_hold_fraction >= 1.0f)
 		{
 			s_delete_hold_fraction = 0.0f;
 			s_del_hold_start_ms = 0;
 			s_del_hold_done = 1;
-			if (g_forge.koth_group_placing)
+			if (g_forge.grabbed_live_index >= 0)
 			{
-				int k;
-				for (k = 0; k < 10; k++)
+				if (g_forge.koth_group_placing)
 				{
-					int32_t nidx = g_forge.koth_group_live_indices[k];
-					if (nidx >= 0 && nidx < g_forge.live_instance_count)
-						forge_3d_delete_instance(nidx, 1);
+					int k;
+					for (k = 0; k < 10; k++)
+					{
+						int32_t nidx = g_forge.koth_group_live_indices[k];
+						if (nidx >= 0 && nidx < g_forge.live_instance_count)
+							forge_3d_delete_instance(nidx, 1);
+					}
+					g_forge.koth_group_placing = 0;
 				}
-				g_forge.koth_group_placing = 0;
+				else
+				{
+					forge_3d_delete_instance(g_forge.grabbed_live_index, 1);
+				}
+				g_forge.grabbed_live_index = -1;
+				g_forge.grabbed_object_index = NONE;
+				g_forge.grabbed_is_new_spawn = 0;
 			}
 			else
 			{
-				forge_3d_delete_instance(g_forge.grabbed_live_index, 1);
+				struct of_mission_pick del_p = (s_grab_mpick.kind != OF_MPICK_NONE) ? s_grab_mpick : s_hover_mpick;
+				char desc[96];
+				openforge_mission_describe_pick(&del_p, desc, sizeof(desc));
+				if (openforge_mission_delete_pick(&del_p))
+				{
+					if (s_grab_mpick.kind == del_p.kind && s_grab_mpick.index == del_p.index)
+						s_grab_mpick.kind = OF_MPICK_NONE;
+					if (s_hover_mpick.kind == del_p.kind && s_hover_mpick.index == del_p.index)
+						s_hover_mpick.kind = OF_MPICK_NONE;
+					openforge_mission_set_hover_grab_3d(&s_hover_mpick, &s_grab_mpick);
+					g_forge.hovered_object_label[0] = 0;
+					forge_set_status("Deleted %s", desc[0] ? desc : "Mission Item");
+				}
 			}
-			g_forge.grabbed_live_index = -1;
-			g_forge.grabbed_object_index = NONE;
-			g_forge.grabbed_is_new_spawn = 0;
 		}
 	}
 	else
@@ -12044,13 +12198,16 @@ void forge_3d_draw_hud(
 
 			/* Show hovered object/marker label right below reticle in base-game UI font
 			(not over the MAP SETTINGS hold's bar) */
-			if (g_forge.grabbed_live_index < 0 && g_forge.hovered_object_label[0] &&
-				s_map_settings_hold_fraction <= 0.0f)
+			if (g_forge.grabbed_live_index < 0 && s_grab_mpick.kind == OF_MPICK_NONE &&
+				g_forge.hovered_object_label[0] && s_map_settings_hold_fraction <= 0.0f)
 			{
 				char upper_lbl[96];
 				format_clean_uppercase_item_name(g_forge.hovered_object_label, upper_lbl, sizeof(upper_lbl));
-				snprintf(buf, sizeof(buf), "%s %s   %s SETTINGS   %s COPY", p_click, upper_lbl, p_look_settings, p_copy);
-				draw_ce_menu_str_box(0, font_index, (short)(cx - 180), (short)(cy + 16), (short)(cx + 180), (short)(cy + 42), 2, buf, 0xFFFFFFFFu);
+				if (s_hover_mpick.kind != OF_MPICK_NONE)
+					snprintf(buf, sizeof(buf), "%s GRAB %s   HOLD %s DELETE", p_click, upper_lbl, p_del);
+				else
+					snprintf(buf, sizeof(buf), "%s %s   %s SETTINGS   %s COPY", p_click, upper_lbl, p_look_settings, p_copy);
+				draw_ce_menu_str_box(0, font_index, (short)(cx - 210), (short)(cy + 16), (short)(cx + 210), (short)(cy + 42), 2, buf, 0xFFFFFFFFu);
 			}
 
 			/* Top-Right Forge Mode Status & Budget Box (positioned right below the health/shield HUD,
@@ -12150,6 +12307,24 @@ void forge_3d_draw_hud(
 					snprintf(line2, sizeof(line2),
 						"%s FLOOR  %s OPTIONS  HOLD %s DELETE  %s CANCEL",
 						p_floor, p_opts, p_del, p_cancel);
+					draw_sized_bottom_pill_bar(
+						font_index, window_x0, window_x1, (short)(window_y1 - 2),
+						line1, line2, 0, _forge_ui_area_bottom_bar, 0xFF2896FFu, &bar_top_y);
+				}
+				else if (s_grab_mpick.kind != OF_MPICK_NONE)
+				{
+					char line1[160];
+					char line2[160];
+					snprintf(line1, sizeof(line1),
+						s_grab_mpick.kind == OF_MPICK_TRIG_VOL
+							? "%s PLACE  %s %.0fM  SHIFT/CTRL+SCROLL SIZE  %s FLOOR"
+							: "%s PLACE  %s %.0fM  %s FLOOR",
+						p_click, p_dist, g_forge.grab_distance, p_floor);
+					snprintf(line2, sizeof(line2),
+						s_grab_mpick.kind == OF_MPICK_TRIG_VOL
+							? "[G] ROTATE 45  HOLD %s DELETE  %s CANCEL"
+							: "HOLD %s DELETE  %s CANCEL",
+						p_del, p_cancel);
 					draw_sized_bottom_pill_bar(
 						font_index, window_x0, window_x1, (short)(window_y1 - 2),
 						line1, line2, 0, _forge_ui_area_bottom_bar, 0xFF2896FFu, &bar_top_y);

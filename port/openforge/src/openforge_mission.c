@@ -148,6 +148,8 @@ static int s_link_filter_mode = 0; /* 0 = SELECTED CHANNEL, 1 = ALL, 2 = OFF */
 static int s_timeline_active = 0;
 static int s_debug_active = 0;
 static int s_hovered_cam_idx = -1;
+static struct of_mission_pick s_hover_pick_3d = { 0, -1, 0 };
+static struct of_mission_pick s_grab_pick_3d = { 0, -1, 0 };
 static struct openforge_mission_state *s_test_undo_snapshot = NULL;
 static int s_test_undo_active = 0;
 static int s_test_highlight_trig = -1;
@@ -871,6 +873,420 @@ int openforge_mission_link_filter_mode(void)
 	return s_link_filter_mode;
 }
 
+static void of_trigger_vol_corners(struct openforge_trigger_volume_entry const *v, float c[8][3])
+{
+	float cy = cosf(v->yaw), sy = sinf(v->yaw);
+	int j;
+	for (j = 0; j < 8; j++)
+	{
+		float lx = ((j & 1) ? 0.5f : -0.5f) * v->extents[0];
+		float ly = ((j & 2) ? 0.5f : -0.5f) * v->extents[1];
+		float lz = ((j & 4) ? 0.5f : -0.5f) * v->extents[2];
+		c[j][0] = v->pos[0] + lx * cy - ly * sy;
+		c[j][1] = v->pos[1] + lx * sy + ly * cy;
+		c[j][2] = v->pos[2] + lz;
+	}
+}
+
+static int of_picks_equal(struct of_mission_pick const *a, struct of_mission_pick const *b)
+{
+	if (!a || !b) return 0;
+	if (a->kind == OF_MPICK_NONE || a->kind != b->kind) return 0;
+	if (a->index != b->index) return 0;
+	if (a->kind == OF_MPICK_WAYPOINT && a->sub != b->sub) return 0;
+	return 1;
+}
+
+static int of_ray_point_hit(
+	float const ray_org[3],
+	float const ray_dir[3],
+	float max_dist,
+	float const pt[3],
+	float radius,
+	float *out_t)
+{
+	float vx = pt[0] - ray_org[0];
+	float vy = pt[1] - ray_org[1];
+	float vz = pt[2] - ray_org[2];
+	float proj = vx * ray_dir[0] + vy * ray_dir[1] + vz * ray_dir[2];
+	float d2;
+	if (proj < 0.35f || proj > max_dist) return 0;
+	d2 = (vx * vx + vy * vy + vz * vz) - proj * proj;
+	if (d2 > radius * radius) return 0;
+	*out_t = proj;
+	return 1;
+}
+
+static int of_ray_segment_hit(
+	float const ray_org[3],
+	float const ray_dir[3],
+	float max_dist,
+	float const p0[3],
+	float const p1[3],
+	float radius,
+	float *out_t,
+	float out_hit[3])
+{
+	float ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
+	float wx = ray_org[0] - p0[0], wy = ray_org[1] - p0[1], wz = ray_org[2] - p0[2];
+	float a = 1.0f; /* ray_dir normalized */
+	float b = ray_dir[0] * ux + ray_dir[1] * uy + ray_dir[2] * uz;
+	float c = ux * ux + uy * uy + uz * uz;
+	float d = ray_dir[0] * wx + ray_dir[1] * wy + ray_dir[2] * wz;
+	float e = ux * wx + uy * wy + uz * wz;
+	float denom = a * c - b * b;
+	float sN, sD = denom, tN, tD = denom;
+	float sc, tc, dx, dy, dz, dist2;
+
+	if (denom < 1e-6f)
+	{
+		sN = 0.0f; sD = 1.0f;
+		tN = e; tD = c;
+	}
+	else
+	{
+		sN = b * e - c * d;
+		tN = a * e - b * d;
+		if (sN < 0.0f) { sN = 0.0f; tN = e; tD = c; }
+	}
+	if (tN < 0.0f)
+	{
+		tN = 0.0f;
+		if (-d < 0.0f) sN = 0.0f;
+		else { sN = -d; sD = a; }
+	}
+	else if (tN > tD)
+	{
+		tN = tD;
+		if ((-d + b) < 0.0f) sN = 0.0f;
+		else { sN = (-d + b); sD = a; }
+	}
+	sc = (fabsf(sN) < 1e-6f) ? 0.0f : (sN / sD);
+	tc = (fabsf(tN) < 1e-6f) ? 0.0f : (tN / tD);
+	if (sc < 0.35f || sc > max_dist) return 0;
+	if (tc < 0.0f) tc = 0.0f;
+	if (tc > 1.0f) tc = 1.0f;
+
+	dx = (ray_org[0] + ray_dir[0] * sc) - (p0[0] + ux * tc);
+	dy = (ray_org[1] + ray_dir[1] * sc) - (p0[1] + uy * tc);
+	dz = (ray_org[2] + ray_dir[2] * sc) - (p0[2] + uz * tc);
+	dist2 = dx * dx + dy * dy + dz * dz;
+	if (dist2 > radius * radius) return 0;
+
+	*out_t = sc;
+	if (out_hit)
+	{
+		out_hit[0] = p0[0] + ux * tc;
+		out_hit[1] = p0[1] + uy * tc;
+		out_hit[2] = p0[2] + uz * tc;
+	}
+	return 1;
+}
+
+int openforge_mission_pick_3d(
+	float const ray_org[3],
+	float const ray_dir[3],
+	float max_dist,
+	struct of_mission_pick *out_pick,
+	float out_hit_pos[3])
+{
+	static int const k_edges[12][2] = {
+		{0,1}, {1,3}, {3,2}, {2,0},
+		{4,5}, {5,7}, {7,6}, {6,4},
+		{0,4}, {1,5}, {2,6}, {3,7}
+	};
+	struct of_mission_pick best = { OF_MPICK_NONE, -1, 0 };
+	float best_t = max_dist;
+	float best_hit[3] = { 0.0f, 0.0f, 0.0f };
+	int i, j;
+
+	ensure_mission_init();
+	if (out_pick) memset(out_pick, 0, sizeof(*out_pick));
+	if (!ray_org || !ray_dir) return 0;
+
+	/* 1. Trigger & Kill Volumes (center handle diamond + all 12 wireframe OBB edges) */
+	for (i = 0; i < OPENFORGE_MAX_TRIG_VOLUMES; i++)
+	{
+		struct openforge_trigger_volume_entry const *v = &s_mission.volumes[i];
+		struct of_mission_pick cand = { OF_MPICK_TRIG_VOL, i, 0 };
+		float c[8][3], t = 0.0f, hp[3];
+		int ei;
+		if (!v->active || of_picks_equal(&cand, &s_grab_pick_3d)) continue;
+		if (of_ray_point_hit(ray_org, ray_dir, best_t, v->pos, 0.65f, &t))
+		{
+			best_t = t; best = cand;
+			best_hit[0] = v->pos[0]; best_hit[1] = v->pos[1]; best_hit[2] = v->pos[2];
+		}
+		of_trigger_vol_corners(v, c);
+		for (ei = 0; ei < 12; ei++)
+		{
+			if (of_ray_segment_hit(ray_org, ray_dir, best_t, c[k_edges[ei][0]], c[k_edges[ei][1]], 0.45f, &t, hp))
+			{
+				best_t = t; best = cand;
+				best_hit[0] = hp[0]; best_hit[1] = hp[1]; best_hit[2] = hp[2];
+			}
+		}
+	}
+
+	/* 2. Cutscene Camera Points */
+	for (i = 0; i < OPENFORGE_MAX_CAM_POINTS; i++)
+	{
+		struct openforge_cam_point_entry const *cp = &s_mission.cam_points[i];
+		struct of_mission_pick cand = { OF_MPICK_CAM_POINT, i, 0 };
+		float t = 0.0f;
+		if (!cp->active || of_picks_equal(&cand, &s_grab_pick_3d)) continue;
+		if (of_ray_point_hit(ray_org, ray_dir, best_t, cp->pos, 0.65f, &t))
+		{
+			best_t = t; best = cand;
+			best_hit[0] = cp->pos[0]; best_hit[1] = cp->pos[1]; best_hit[2] = cp->pos[2];
+		}
+	}
+
+	/* 3. Cutscene Flags */
+	for (i = 0; i < OPENFORGE_MAX_CUTSCENE_FLAGS; i++)
+	{
+		struct openforge_cutscene_flag_entry const *fl = &s_mission.flags[i];
+		struct of_mission_pick cand = { OF_MPICK_CUTSCENE_FLAG, i, 0 };
+		float t = 0.0f;
+		if (!fl->active || of_picks_equal(&cand, &s_grab_pick_3d)) continue;
+		if (of_ray_point_hit(ray_org, ray_dir, best_t, fl->pos, 0.55f, &t))
+		{
+			best_t = t; best = cand;
+			best_hit[0] = fl->pos[0]; best_hit[1] = fl->pos[1]; best_hit[2] = fl->pos[2];
+		}
+	}
+
+	/* 4. Dropship / Ground Route Waypoints */
+	for (i = 0; i < OPENFORGE_MAX_DROPSHIP_ROUTES; i++)
+	{
+		struct openforge_dropship_route const *r = &s_mission.routes[i];
+		if (!r->active) continue;
+		for (j = 0; j < r->waypoint_count; j++)
+		{
+			struct of_mission_pick cand = { OF_MPICK_WAYPOINT, i, j };
+			float t = 0.0f;
+			if (of_picks_equal(&cand, &s_grab_pick_3d)) continue;
+			if (of_ray_point_hit(ray_org, ray_dir, best_t, r->waypoints[j].pos, 0.50f, &t))
+			{
+				best_t = t; best = cand;
+				best_hit[0] = r->waypoints[j].pos[0];
+				best_hit[1] = r->waypoints[j].pos[1];
+				best_hit[2] = r->waypoints[j].pos[2];
+			}
+		}
+	}
+
+	s_hovered_cam_idx = (best.kind == OF_MPICK_CAM_POINT) ? best.index : -1;
+	if (out_pick) *out_pick = best;
+	if (out_hit_pos)
+	{
+		out_hit_pos[0] = best_hit[0];
+		out_hit_pos[1] = best_hit[1];
+		out_hit_pos[2] = best_hit[2];
+	}
+	return best.kind != OF_MPICK_NONE;
+}
+
+void openforge_mission_set_hover_grab_3d(struct of_mission_pick const *hover, struct of_mission_pick const *grab)
+{
+	if (hover) s_hover_pick_3d = *hover;
+	else memset(&s_hover_pick_3d, 0, sizeof(s_hover_pick_3d));
+	if (grab) s_grab_pick_3d = *grab;
+	else memset(&s_grab_pick_3d, 0, sizeof(s_grab_pick_3d));
+	s_hovered_cam_idx = (s_hover_pick_3d.kind == OF_MPICK_CAM_POINT) ? s_hover_pick_3d.index : -1;
+}
+
+void openforge_mission_describe_pick(struct of_mission_pick const *pick, char *buf, size_t buf_sz)
+{
+	if (!buf || buf_sz == 0) return;
+	buf[0] = '\0';
+	if (!pick) return;
+	ensure_mission_init();
+	if (pick->kind == OF_MPICK_TRIG_VOL && pick->index >= 0 && pick->index < OPENFORGE_MAX_TRIG_VOLUMES &&
+		s_mission.volumes[pick->index].active)
+	{
+		struct openforge_trigger_volume_entry const *v = &s_mission.volumes[pick->index];
+		snprintf(buf, buf_sz, "%s %s (%.1fx%.1fx%.1fm)",
+			v->is_kill_volume ? "KILL ZONE" : "TRIGGER ZONE",
+			v->name, v->extents[0], v->extents[1], v->extents[2]);
+	}
+	else if (pick->kind == OF_MPICK_CAM_POINT && pick->index >= 0 && pick->index < OPENFORGE_MAX_CAM_POINTS &&
+		s_mission.cam_points[pick->index].active)
+	{
+		snprintf(buf, buf_sz, "CUTSCENE CAM #%02d (%s)",
+			pick->index + 1, s_mission.cam_points[pick->index].name);
+	}
+	else if (pick->kind == OF_MPICK_CUTSCENE_FLAG && pick->index >= 0 && pick->index < OPENFORGE_MAX_CUTSCENE_FLAGS &&
+		s_mission.flags[pick->index].active)
+	{
+		snprintf(buf, buf_sz, "CUTSCENE FLAG %s", s_mission.flags[pick->index].name);
+	}
+	else if (pick->kind == OF_MPICK_WAYPOINT && pick->index >= 0 && pick->index < OPENFORGE_MAX_DROPSHIP_ROUTES &&
+		s_mission.routes[pick->index].active && pick->sub >= 0 && pick->sub < s_mission.routes[pick->index].waypoint_count)
+	{
+		snprintf(buf, buf_sz, "%s ROUTE #%d WP %d",
+			s_mission.routes[pick->index].is_flying ? "DROPSHIP" : "GROUND",
+			pick->index + 1, pick->sub + 1);
+	}
+}
+
+int openforge_mission_get_pick_transform(
+	struct of_mission_pick const *pick,
+	float out_pos[3],
+	float *out_yaw,
+	float *out_pitch,
+	float out_extents[3])
+{
+	ensure_mission_init();
+	if (!pick || pick->kind == OF_MPICK_NONE) return 0;
+	if (pick->kind == OF_MPICK_TRIG_VOL && pick->index >= 0 && pick->index < OPENFORGE_MAX_TRIG_VOLUMES &&
+		s_mission.volumes[pick->index].active)
+	{
+		struct openforge_trigger_volume_entry const *v = &s_mission.volumes[pick->index];
+		if (out_pos) { out_pos[0] = v->pos[0]; out_pos[1] = v->pos[1]; out_pos[2] = v->pos[2]; }
+		if (out_yaw) *out_yaw = v->yaw;
+		if (out_pitch) *out_pitch = 0.0f;
+		if (out_extents) { out_extents[0] = v->extents[0]; out_extents[1] = v->extents[1]; out_extents[2] = v->extents[2]; }
+		return 1;
+	}
+	if (pick->kind == OF_MPICK_CAM_POINT && pick->index >= 0 && pick->index < OPENFORGE_MAX_CAM_POINTS &&
+		s_mission.cam_points[pick->index].active)
+	{
+		struct openforge_cam_point_entry const *cp = &s_mission.cam_points[pick->index];
+		if (out_pos) { out_pos[0] = cp->pos[0]; out_pos[1] = cp->pos[1]; out_pos[2] = cp->pos[2]; }
+		if (out_yaw) *out_yaw = cp->yaw;
+		if (out_pitch) *out_pitch = cp->pitch;
+		if (out_extents) { out_extents[0] = out_extents[1] = out_extents[2] = 0.5f; }
+		return 1;
+	}
+	if (pick->kind == OF_MPICK_CUTSCENE_FLAG && pick->index >= 0 && pick->index < OPENFORGE_MAX_CUTSCENE_FLAGS &&
+		s_mission.flags[pick->index].active)
+	{
+		struct openforge_cutscene_flag_entry const *fl = &s_mission.flags[pick->index];
+		if (out_pos) { out_pos[0] = fl->pos[0]; out_pos[1] = fl->pos[1]; out_pos[2] = fl->pos[2]; }
+		if (out_yaw) *out_yaw = fl->yaw;
+		if (out_pitch) *out_pitch = 0.0f;
+		if (out_extents) { out_extents[0] = out_extents[1] = out_extents[2] = 0.5f; }
+		return 1;
+	}
+	if (pick->kind == OF_MPICK_WAYPOINT && pick->index >= 0 && pick->index < OPENFORGE_MAX_DROPSHIP_ROUTES &&
+		s_mission.routes[pick->index].active && pick->sub >= 0 && pick->sub < s_mission.routes[pick->index].waypoint_count)
+	{
+		struct openforge_route_waypoint const *wp = &s_mission.routes[pick->index].waypoints[pick->sub];
+		if (out_pos) { out_pos[0] = wp->pos[0]; out_pos[1] = wp->pos[1]; out_pos[2] = wp->pos[2]; }
+		if (out_yaw) *out_yaw = 0.0f;
+		if (out_pitch) *out_pitch = 0.0f;
+		if (out_extents) { out_extents[0] = out_extents[1] = out_extents[2] = 0.5f; }
+		return 1;
+	}
+	return 0;
+}
+
+void openforge_mission_move_pick(struct of_mission_pick const *pick, float const pos[3], float yaw, float pitch)
+{
+	ensure_mission_init();
+	if (!pick || !pos) return;
+	if (pick->kind == OF_MPICK_TRIG_VOL && pick->index >= 0 && pick->index < OPENFORGE_MAX_TRIG_VOLUMES &&
+		s_mission.volumes[pick->index].active)
+	{
+		struct openforge_trigger_volume_entry *v = &s_mission.volumes[pick->index];
+		v->pos[0] = pos[0]; v->pos[1] = pos[1]; v->pos[2] = pos[2];
+		v->yaw = yaw;
+	}
+	else if (pick->kind == OF_MPICK_CAM_POINT && pick->index >= 0 && pick->index < OPENFORGE_MAX_CAM_POINTS &&
+		s_mission.cam_points[pick->index].active)
+	{
+		struct openforge_cam_point_entry *cp = &s_mission.cam_points[pick->index];
+		cp->pos[0] = pos[0]; cp->pos[1] = pos[1]; cp->pos[2] = pos[2];
+		cp->yaw = yaw; cp->pitch = pitch;
+		s_mui.sel_cam = pick->index;
+	}
+	else if (pick->kind == OF_MPICK_CUTSCENE_FLAG && pick->index >= 0 && pick->index < OPENFORGE_MAX_CUTSCENE_FLAGS &&
+		s_mission.flags[pick->index].active)
+	{
+		struct openforge_cutscene_flag_entry *fl = &s_mission.flags[pick->index];
+		fl->pos[0] = pos[0]; fl->pos[1] = pos[1]; fl->pos[2] = pos[2];
+		fl->yaw = yaw;
+	}
+	else if (pick->kind == OF_MPICK_WAYPOINT && pick->index >= 0 && pick->index < OPENFORGE_MAX_DROPSHIP_ROUTES &&
+		s_mission.routes[pick->index].active && pick->sub >= 0 && pick->sub < s_mission.routes[pick->index].waypoint_count)
+	{
+		struct openforge_route_waypoint *wp = &s_mission.routes[pick->index].waypoints[pick->sub];
+		wp->pos[0] = pos[0]; wp->pos[1] = pos[1]; wp->pos[2] = pos[2];
+	}
+}
+
+void openforge_mission_scale_trigger_vol(int vol_idx, float dxy, float dz)
+{
+	struct openforge_trigger_volume_entry *v;
+	ensure_mission_init();
+	if (vol_idx < 0 || vol_idx >= OPENFORGE_MAX_TRIG_VOLUMES) return;
+	v = &s_mission.volumes[vol_idx];
+	if (!v->active) return;
+	v->extents[0] += dxy;
+	v->extents[1] += dxy;
+	v->extents[2] += dz;
+	if (v->extents[0] < 1.0f) v->extents[0] = 1.0f;
+	if (v->extents[1] < 1.0f) v->extents[1] = 1.0f;
+	if (v->extents[2] < 1.0f) v->extents[2] = 1.0f;
+	if (v->extents[0] > 80.0f) v->extents[0] = 80.0f;
+	if (v->extents[1] > 80.0f) v->extents[1] = 80.0f;
+	if (v->extents[2] > 50.0f) v->extents[2] = 50.0f;
+}
+
+void openforge_mission_set_trigger_vol_extents(int vol_idx, float const ext[3])
+{
+	struct openforge_trigger_volume_entry *v;
+	ensure_mission_init();
+	if (!ext || vol_idx < 0 || vol_idx >= OPENFORGE_MAX_TRIG_VOLUMES) return;
+	v = &s_mission.volumes[vol_idx];
+	if (!v->active) return;
+	v->extents[0] = ext[0]; v->extents[1] = ext[1]; v->extents[2] = ext[2];
+}
+
+int openforge_mission_delete_pick(struct of_mission_pick const *pick)
+{
+	ensure_mission_init();
+	if (!pick || pick->kind == OF_MPICK_NONE) return 0;
+	if (pick->kind == OF_MPICK_TRIG_VOL && pick->index >= 0 && pick->index < OPENFORGE_MAX_TRIG_VOLUMES &&
+		s_mission.volumes[pick->index].active)
+	{
+		s_mission.volumes[pick->index].active = 0;
+		if (of_picks_equal(&s_hover_pick_3d, pick)) memset(&s_hover_pick_3d, 0, sizeof(s_hover_pick_3d));
+		if (of_picks_equal(&s_grab_pick_3d, pick)) memset(&s_grab_pick_3d, 0, sizeof(s_grab_pick_3d));
+		return 1;
+	}
+	if (pick->kind == OF_MPICK_CAM_POINT && pick->index >= 0 && pick->index < OPENFORGE_MAX_CAM_POINTS &&
+		s_mission.cam_points[pick->index].active)
+	{
+		s_mission.cam_points[pick->index].active = 0;
+		if (of_picks_equal(&s_hover_pick_3d, pick)) memset(&s_hover_pick_3d, 0, sizeof(s_hover_pick_3d));
+		if (of_picks_equal(&s_grab_pick_3d, pick)) memset(&s_grab_pick_3d, 0, sizeof(s_grab_pick_3d));
+		return 1;
+	}
+	if (pick->kind == OF_MPICK_CUTSCENE_FLAG && pick->index >= 0 && pick->index < OPENFORGE_MAX_CUTSCENE_FLAGS &&
+		s_mission.flags[pick->index].active)
+	{
+		s_mission.flags[pick->index].active = 0;
+		if (of_picks_equal(&s_hover_pick_3d, pick)) memset(&s_hover_pick_3d, 0, sizeof(s_hover_pick_3d));
+		if (of_picks_equal(&s_grab_pick_3d, pick)) memset(&s_grab_pick_3d, 0, sizeof(s_grab_pick_3d));
+		return 1;
+	}
+	if (pick->kind == OF_MPICK_WAYPOINT && pick->index >= 0 && pick->index < OPENFORGE_MAX_DROPSHIP_ROUTES &&
+		s_mission.routes[pick->index].active && pick->sub >= 0 && pick->sub < s_mission.routes[pick->index].waypoint_count)
+	{
+		struct openforge_dropship_route *r = &s_mission.routes[pick->index];
+		int j;
+		for (j = pick->sub; j + 1 < r->waypoint_count; j++)
+			r->waypoints[j] = r->waypoints[j + 1];
+		r->waypoint_count--;
+		if (of_picks_equal(&s_hover_pick_3d, pick)) memset(&s_hover_pick_3d, 0, sizeof(s_hover_pick_3d));
+		if (of_picks_equal(&s_grab_pick_3d, pick)) memset(&s_grab_pick_3d, 0, sizeof(s_grab_pick_3d));
+		return 1;
+	}
+	return 0;
+}
+
 int openforge_mission_pick_cam_point(float const ray_org[3], float const ray_dir[3], float max_dist)
 {
 	int i, best = -1;
@@ -881,17 +1297,11 @@ int openforge_mission_pick_cam_point(float const ray_org[3], float const ray_dir
 	for (i = 0; i < OPENFORGE_MAX_CAM_POINTS; i++)
 	{
 		struct openforge_cam_point_entry const *cp = &s_mission.cam_points[i];
-		float vx, vy, vz, proj, d2;
+		float t = 0.0f;
 		if (!cp->active) continue;
-		vx = cp->pos[0] - ray_org[0];
-		vy = cp->pos[1] - ray_org[1];
-		vz = cp->pos[2] - ray_org[2];
-		proj = vx * ray_dir[0] + vy * ray_dir[1] + vz * ray_dir[2];
-		if (proj < 0.5f || proj > best_t) continue;
-		d2 = (vx * vx + vy * vy + vz * vz) - proj * proj;
-		if (d2 <= 0.65f * 0.65f)
+		if (of_ray_point_hit(ray_org, ray_dir, best_t, cp->pos, 0.65f, &t))
 		{
-			best_t = proj;
+			best_t = t;
 			best = i;
 		}
 	}
@@ -901,17 +1311,11 @@ int openforge_mission_pick_cam_point(float const ray_org[3], float const ray_dir
 
 void openforge_mission_move_cam_point(int cam_idx, float const pos[3], float yaw, float pitch)
 {
-	ensure_mission_init();
-	if (cam_idx < 0 || cam_idx >= OPENFORGE_MAX_CAM_POINTS || !pos)
-		return;
-	if (!s_mission.cam_points[cam_idx].active)
-		return;
-	s_mission.cam_points[cam_idx].pos[0] = pos[0];
-	s_mission.cam_points[cam_idx].pos[1] = pos[1];
-	s_mission.cam_points[cam_idx].pos[2] = pos[2];
-	s_mission.cam_points[cam_idx].yaw = yaw;
-	s_mission.cam_points[cam_idx].pitch = pitch;
-	s_mui.sel_cam = cam_idx;
+	struct of_mission_pick p;
+	p.kind = OF_MPICK_CAM_POINT;
+	p.index = cam_idx;
+	p.sub = 0;
+	openforge_mission_move_pick(&p, pos, yaw, pitch);
 }
 
 void openforge_mission_timeline_toggle(void)
@@ -1139,30 +1543,34 @@ void openforge_mission_render_3d(void)
 	int hl_active = (s_test_highlight_trig >= 0 && (uint32_t)GetTickCount() < s_test_highlight_until_ms);
 	ensure_mission_init();
 
-	/* Trigger & Kill Volumes (amber = trigger=1, red = kill=0) */
+	/* Trigger & Kill Volumes (amber = trigger=1, red = kill=0, cyan = hovered/grabbed=2) */
 	for (i = 0; i < OPENFORGE_MAX_TRIG_VOLUMES; i++)
 	{
 		struct openforge_trigger_volume_entry const *v = &s_mission.volumes[i];
-		float c[8][3];
+		struct of_mission_pick vp = { OF_MPICK_TRIG_VOL, i, 0 };
+		int is_hi = of_picks_equal(&vp, &s_hover_pick_3d) || of_picks_equal(&vp, &s_grab_pick_3d);
+		float c[8][3], thick = is_hi ? 3.2f : 1.6f;
 		int col;
 		if (!v->active) continue;
-		col = v->is_kill_volume ? 0 : 1;
-		for (j = 0; j < 8; j++)
-		{
-			float lx = ((j & 1) ? 0.5f : -0.5f) * v->extents[0];
-			float ly = ((j & 2) ? 0.5f : -0.5f) * v->extents[1];
-			float lz = ((j & 4) ? 0.5f : -0.5f) * v->extents[2];
-			float cy = cosf(v->yaw), sy = sinf(v->yaw);
-			c[j][0] = v->pos[0] + lx * cy - ly * sy;
-			c[j][1] = v->pos[1] + lx * sy + ly * cy;
-			c[j][2] = v->pos[2] + lz;
-		}
-		openforge_draw_world_line(c[0], c[1], col, 1.5f); openforge_draw_world_line(c[1], c[3], col, 1.5f);
-		openforge_draw_world_line(c[3], c[2], col, 1.5f); openforge_draw_world_line(c[2], c[0], col, 1.5f);
-		openforge_draw_world_line(c[4], c[5], col, 1.5f); openforge_draw_world_line(c[5], c[7], col, 1.5f);
-		openforge_draw_world_line(c[7], c[6], col, 1.5f); openforge_draw_world_line(c[6], c[4], col, 1.5f);
-		openforge_draw_world_line(c[0], c[4], col, 1.5f); openforge_draw_world_line(c[1], c[5], col, 1.5f);
-		openforge_draw_world_line(c[2], c[6], col, 1.5f); openforge_draw_world_line(c[3], c[7], col, 1.5f);
+		col = is_hi ? 2 : (v->is_kill_volume ? 0 : 1);
+		of_trigger_vol_corners(v, c);
+		openforge_draw_world_line(c[0], c[1], col, thick); openforge_draw_world_line(c[1], c[3], col, thick);
+		openforge_draw_world_line(c[3], c[2], col, thick); openforge_draw_world_line(c[2], c[0], col, thick);
+		openforge_draw_world_line(c[4], c[5], col, thick); openforge_draw_world_line(c[5], c[7], col, thick);
+		openforge_draw_world_line(c[7], c[6], col, thick); openforge_draw_world_line(c[6], c[4], col, thick);
+		openforge_draw_world_line(c[0], c[4], col, thick); openforge_draw_world_line(c[1], c[5], col, thick);
+		openforge_draw_world_line(c[2], c[6], col, thick); openforge_draw_world_line(c[3], c[7], col, thick);
+		openforge_draw_world_diamond(v->pos, is_hi ? 0.56f : 0.36f, col);
+	}
+
+	/* Cutscene Flags */
+	for (i = 0; i < OPENFORGE_MAX_CUTSCENE_FLAGS; i++)
+	{
+		struct openforge_cutscene_flag_entry const *fl = &s_mission.flags[i];
+		struct of_mission_pick fp = { OF_MPICK_CUTSCENE_FLAG, i, 0 };
+		int is_hi = of_picks_equal(&fp, &s_hover_pick_3d) || of_picks_equal(&fp, &s_grab_pick_3d);
+		if (!fl->active) continue;
+		openforge_draw_world_diamond(fl->pos, is_hi ? 0.52f : 0.32f, is_hi ? 1 : 2);
 	}
 
 	/* Cutscene Camera Frustums + Spline */
@@ -1270,7 +1678,9 @@ void openforge_mission_render_3d(void)
 		if (!r->active) continue;
 		for (j = 0; j < r->waypoint_count; j++)
 		{
-			openforge_draw_world_diamond(r->waypoints[j].pos, r->waypoints[j].unload_here ? 0.55f : 0.3f, col);
+			struct of_mission_pick wp = { OF_MPICK_WAYPOINT, i, j };
+			int w_hi = of_picks_equal(&wp, &s_hover_pick_3d) || of_picks_equal(&wp, &s_grab_pick_3d);
+			openforge_draw_world_diamond(r->waypoints[j].pos, w_hi ? 0.62f : (r->waypoints[j].unload_here ? 0.55f : 0.3f), w_hi ? 2 : col);
 			if (j > 0)
 				openforge_draw_world_line(r->waypoints[j - 1].pos, r->waypoints[j].pos, col, 2.0f);
 		}
@@ -1739,7 +2149,7 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 		OF_PANEL_LEFT_INSPECTOR, OPENFORGE_MISSION_TAB_COUNT, 0, use_subbar, &lay);
 	snprintf(hdr_r, sizeof(hdr_r), "CH:%02d", openforge_mission_selected_channel());
 	of_panel_draw_frame(&lay, font_index, "MISSION STUDIO [F8]", hdr_r, s_ui_tabs, s_mui.tab,
-		NULL, "[Q/E]TAB  [/]SUB  [ENTER]ACT  [T]TEST");
+		NULL, "[Q/E/TAB]TAB  [/]SUB  [ENTER]ACT  [T]TEST");
 
 	if (use_subbar)
 	{
@@ -1826,8 +2236,8 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			{
 			case 0: snprintf(lbl, sizeof(lbl), "TRIGGER SLOT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_trig, tr->active ? tr->name : "EMPTY"); break;
 			case 1: snprintf(lbl, sizeof(lbl), "CHANNEL ID"); snprintf(val, sizeof(val), "CH %02d", tr->channel_id); break;
-			case 2: snprintf(lbl, sizeof(lbl), "PLACE TRIGGER VOL"); break;
-			case 3: snprintf(lbl, sizeof(lbl), "PLACE KILL VOL"); break;
+			case 2: snprintf(lbl, sizeof(lbl), "PLACE TRIGGER VOL"); snprintf(val, sizeof(val), "LMB GRAB / DEL"); break;
+			case 3: snprintf(lbl, sizeof(lbl), "PLACE KILL VOL"); snprintf(val, sizeof(val), "SHIFT/CTRL+SCR SIZE"); break;
 			case 4: snprintf(lbl, sizeof(lbl), "CONDITION"); snprintf(val, sizeof(val), "%s", tr->active ? s_cond_names[tr->cond_type % OF_COND_COUNT] : "-"); break;
 			case 5: snprintf(lbl, sizeof(lbl), "ACTION 1"); snprintf(val, sizeof(val), "%s", (tr->active && tr->actions[0].active) ? s_act_names[tr->actions[0].action_type % OF_ACT_COUNT] : "NONE"); break;
 			case 6: snprintf(lbl, sizeof(lbl), "DELAY / ENABLED"); snprintf(val, sizeof(val), "%.1fS / %s", tr->delay_sec, tr->enabled ? "ON" : "OFF"); break;
