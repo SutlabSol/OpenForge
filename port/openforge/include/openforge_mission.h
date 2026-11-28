@@ -74,7 +74,8 @@ struct of_squad_diff_profile
 
 enum openforge_mission_tab
 {
-	OPENFORGE_MISSION_TAB_TRIGGERS = 0,
+	OPENFORGE_MISSION_TAB_STOCK_MAP = 0,
+	OPENFORGE_MISSION_TAB_TRIGGERS,
 	OPENFORGE_MISSION_TAB_AI,
 	OPENFORGE_MISSION_TAB_CUTSCENES,
 	OPENFORGE_MISSION_TAB_DROPSHIPS,
@@ -356,6 +357,8 @@ struct of_mission_pick
 	int index;
 	int sub;
 };
+
+void openforge_mission_inspect_pick(struct of_mission_pick const *pick);
 
 void openforge_mission_cycle_link_filter(void);
 int openforge_mission_link_filter_mode(void);

@@ -61,6 +61,7 @@ extern unsigned char skulls_effect_no_objects;
 #include "openforge_env_studio.h"
 #include "openforge_ui_panels.h"
 #include "openforge_mission.h"
+#include "openforge_stock_mission.h"
 #include "openforge_packs.h"
 #include "openforge_tag_browser.h"
 #include "openforge_tools.h"
@@ -8719,6 +8720,13 @@ void forge_3d_update(float dt)
 	{
 		openforge_tools_cycle_symmetry();
 	}
+	{
+		static int prev_j = 0;
+		int cur_j = (GetAsyncKeyState('J') & 0x8000) != 0;
+		if (cur_j && !prev_j && g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_none)
+			openforge_stock_mission_cycle_3d_preset();
+		prev_j = cur_j;
+	}
 	if (cur_m && !prev_m && g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_none)
 	{
 		int32_t target = (g_forge.grabbed_live_index >= 0) ? g_forge.grabbed_live_index : g_forge.hovered_live_index;
@@ -8925,6 +8933,13 @@ void forge_3d_update(float dt)
 			else
 				forge_props_open();
 		}
+		else if (cur_x && !prev_x && g_forge.mode == _forge_mode_3d_monitor &&
+				 modal_before_hotkeys == _forge_modal_none && g_forge.grabbed_live_index < 0 &&
+				 (s_grab_mpick.kind != OF_MPICK_NONE || s_hover_mpick.kind != OF_MPICK_NONE))
+		{
+			struct of_mission_pick ip = (s_grab_mpick.kind != OF_MPICK_NONE) ? s_grab_mpick : s_hover_mpick;
+			openforge_mission_inspect_pick(&ip);
+		}
 		s_map_settings_back = 0;
 		if (((cur_esc && !prev_esc) || (cur_bk && !prev_bk)) &&
 			modal_before_hotkeys == _forge_modal_map_settings)
@@ -9034,7 +9049,7 @@ void forge_3d_update(float dt)
 				 s_grab_mpick.kind != OF_MPICK_NONE)
 		{
 			openforge_mission_move_pick(&s_grab_mpick, s_grab_mpick_orig_pos, s_grab_mpick_orig_yaw, s_grab_mpick_orig_pitch);
-			if (s_grab_mpick.kind == OF_MPICK_TRIG_VOL)
+			if (s_grab_mpick.kind == OF_MPICK_TRIG_VOL || s_grab_mpick.kind == OF_MPICK_STOCK_TRIG_VOL)
 				openforge_mission_set_trigger_vol_extents(s_grab_mpick.index, s_grab_mpick_orig_ext);
 			s_grab_mpick.kind = OF_MPICK_NONE;
 			openforge_mission_set_hover_grab_3d(&s_hover_mpick, &s_grab_mpick);
@@ -11137,9 +11152,12 @@ void forge_3d_update(float dt)
 				platform_scoreboard_scroll(1, &cw, NULL);
 				if (cw != 0)
 				{
-					if (s_grab_mpick.kind == OF_MPICK_TRIG_VOL && (shift_down || ctrl_down))
+					if ((s_grab_mpick.kind == OF_MPICK_TRIG_VOL || s_grab_mpick.kind == OF_MPICK_STOCK_TRIG_VOL) &&
+						(shift_down || ctrl_down))
 					{
-						openforge_mission_scale_trigger_vol(s_grab_mpick.index,
+						int idx_arg = (s_grab_mpick.kind == OF_MPICK_STOCK_TRIG_VOL)
+							? (-2 - s_grab_mpick.index) : s_grab_mpick.index;
+						openforge_mission_scale_trigger_vol(idx_arg,
 							shift_down ? (float)cw * 0.5f : 0.0f,
 							ctrl_down ? (float)cw * 0.5f : 0.0f);
 					}
@@ -11150,7 +11168,7 @@ void forge_3d_update(float dt)
 				}
 				if (g_forge.grab_distance < 1.5f) g_forge.grab_distance = 1.5f;
 				if (g_forge.grab_distance > 35.0f) g_forge.grab_distance = 35.0f;
-				if (s_grab_mpick.kind == OF_MPICK_TRIG_VOL && (cur_g && !prev_g))
+				if ((s_grab_mpick.kind == OF_MPICK_TRIG_VOL || s_grab_mpick.kind == OF_MPICK_STOCK_TRIG_VOL) && (cur_g && !prev_g))
 					g_forge.grab_yaw += (float)(3.14159265358979323846 * 0.25);
 				dist = g_forge.grab_distance;
 				cpos[0] = g_forge.cam_x + (float)(cos((double)g_forge.cam_yaw) * cos((double)g_forge.cam_pitch)) * dist + s_grab_mpick_offset[0];
@@ -11166,7 +11184,7 @@ void forge_3d_update(float dt)
 					{
 						float half_z = 0.25f;
 						if (openforge_mission_get_pick_transform(&s_grab_mpick, pos_now, &yaw_now, &pitch_now, ext_now) &&
-							s_grab_mpick.kind == OF_MPICK_TRIG_VOL)
+							(s_grab_mpick.kind == OF_MPICK_TRIG_VOL || s_grab_mpick.kind == OF_MPICK_STOCK_TRIG_VOL))
 						{
 							half_z = ext_now[2] * 0.5f;
 						}
@@ -11174,7 +11192,7 @@ void forge_3d_update(float dt)
 						s_grab_mpick_offset[2] = 0.0f;
 					}
 				}
-				if (s_grab_mpick.kind == OF_MPICK_CAM_POINT)
+				if (s_grab_mpick.kind == OF_MPICK_CAM_POINT || s_grab_mpick.kind == OF_MPICK_STOCK_CAM_POINT)
 					openforge_mission_move_pick(&s_grab_mpick, cpos, g_forge.cam_yaw, g_forge.cam_pitch);
 				else
 					openforge_mission_move_pick(&s_grab_mpick, cpos, g_forge.grab_yaw, 0.0f);
@@ -12120,13 +12138,16 @@ void forge_3d_draw_hud(
 
 			/* Show hovered object/marker label right below reticle in base-game UI font
 			(not over the MAP SETTINGS hold's bar) */
-			if (g_forge.grabbed_live_index < 0 && s_grab_mpick.kind == OF_MPICK_NONE &&
+			if (g_forge.active_modal == _forge_modal_none &&
+				g_forge.grabbed_live_index < 0 && s_grab_mpick.kind == OF_MPICK_NONE &&
 				g_forge.hovered_object_label[0] && s_map_settings_hold_fraction <= 0.0f)
 			{
 				char upper_lbl[96];
 				format_clean_uppercase_item_name(g_forge.hovered_object_label, upper_lbl, sizeof(upper_lbl));
-				if (s_hover_mpick.kind != OF_MPICK_NONE)
-					snprintf(buf, sizeof(buf), "%s GRAB %s   %s DELETE", p_click, upper_lbl, p_del);
+				if (s_hover_mpick.kind >= OF_MPICK_STOCK_TRIG_VOL)
+					snprintf(buf, sizeof(buf), "%s GRAB %s   [X] INSPECT   %s MUTE", p_click, upper_lbl, p_del);
+				else if (s_hover_mpick.kind != OF_MPICK_NONE)
+					snprintf(buf, sizeof(buf), "%s GRAB %s   [X] INSPECT   %s DELETE", p_click, upper_lbl, p_del);
 				else
 					snprintf(buf, sizeof(buf), "%s %s   %s SETTINGS   %s COPY", p_click, upper_lbl, p_look_settings, p_copy);
 				draw_ce_menu_str_box(0, font_index, (short)(cx - 210), (short)(cy + 16), (short)(cx + 210), (short)(cy + 42), 2, buf, 0xFFFFFFFFu);
@@ -12191,7 +12212,7 @@ void forge_3d_draw_hud(
 				openforge_mission_debug_draw(window_x0, window_y0, window_x1, window_y1, font_index);
 			}
 			if (openforge_campaign_sandbox_active() &&
-				(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_mission_studio))
+				g_forge.active_modal == _forge_modal_none)
 			{
 				struct of_panel_layout b_lay;
 				int sb_enc = 0, sb_scr = 0, sb_vol = 0, sb_bsps = 1;
@@ -12203,15 +12224,17 @@ void forge_3d_draw_hud(
 					OF_PANEL_LEFT_INSPECTOR, 1, 0, 1, &b_lay);
 				bx0 = b_lay.banner_rect.x0;
 				by0 = b_lay.banner_rect.y0;
-				bw = 520;
+				bw = 540;
 				bh = 56;
 				set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)bx0, (float)by0);
 				draw_ce_pause_box(bx0, by0, bw, bh, 0);
 				snprintf(buf, sizeof(buf), "CAMPAIGN SANDBOX (AI FROZEN)  BSP %d/%d", cur_bsp, sb_bsps);
 				draw_ce_menu_str_box(0, font_index, (short)(bx0 + 14), (short)(by0 + 8),
 					(short)(bx0 + bw - 14), (short)(by0 + 28), 0, buf, 0xFFFFD060u);
-				snprintf(buf, sizeof(buf), "STOCK:%d ENC / %d SCR / %d VOL  [L]:%s  [Ctrl+F6] CH",
-					sb_enc, sb_scr, sb_vol, s_lnm[openforge_mission_link_filter_mode() % 3]);
+				snprintf(buf, sizeof(buf), "STOCK:%d ENC/%d SCR/%d VOL  [J]:%s  [L]:%s  [F8]",
+					sb_enc, sb_scr, sb_vol,
+					openforge_stock_mission_layer_label(),
+					s_lnm[openforge_mission_link_filter_mode() % 3]);
 				draw_ce_menu_str_box(0, font_index, (short)(bx0 + 14), (short)(by0 + 28),
 					(short)(bx0 + bw - 14), (short)(by0 + bh - 6), 0, buf, 0xFF6EC6FFu);
 			}
@@ -12235,18 +12258,20 @@ void forge_3d_draw_hud(
 				}
 				else if (s_grab_mpick.kind != OF_MPICK_NONE)
 				{
+					int is_vol = (s_grab_mpick.kind == OF_MPICK_TRIG_VOL || s_grab_mpick.kind == OF_MPICK_STOCK_TRIG_VOL);
+					int is_stock = (s_grab_mpick.kind >= OF_MPICK_STOCK_TRIG_VOL);
 					char line1[160];
 					char line2[160];
 					snprintf(line1, sizeof(line1),
-						s_grab_mpick.kind == OF_MPICK_TRIG_VOL
+						is_vol
 							? "%s PLACE  %s %.0fM  SHIFT/CTRL+SCROLL SIZE  %s FLOOR"
 							: "%s PLACE  %s %.0fM  %s FLOOR",
 						p_click, p_dist, g_forge.grab_distance, p_floor);
 					snprintf(line2, sizeof(line2),
-						s_grab_mpick.kind == OF_MPICK_TRIG_VOL
-							? "[G] ROTATE 45  %s DELETE  %s CANCEL"
-							: "%s DELETE  %s CANCEL",
-						p_del, p_cancel);
+						is_vol
+							? "[G] ROTATE 45  [X] INSPECT  %s %s  %s CANCEL"
+							: "[X] INSPECT  %s %s  %s CANCEL",
+						p_del, is_stock ? "MUTE" : "DELETE", p_cancel);
 					draw_sized_bottom_pill_bar(
 						font_index, window_x0, window_x1, (short)(window_y1 - 2),
 						line1, line2, 0, _forge_ui_area_bottom_bar, 0xFF2896FFu, &bar_top_y);

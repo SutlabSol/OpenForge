@@ -1115,7 +1115,7 @@ static void map_settings_row_text(int row, char *label, size_t label_size, char 
 		snprintf(value, value_size, "[F8]");
 		break;
 	case _map_settings_row_phase6_tools:
-		snprintf(label, label_size, "PACKS, TOOLS & PREFLIGHT");
+		snprintf(label, label_size, "PACKS & TOOLS");
 		snprintf(value, value_size, "[F10]");
 		break;
 	case _map_settings_row_undo:

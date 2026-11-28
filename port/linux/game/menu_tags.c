@@ -2454,6 +2454,37 @@ static void pause_campaign_patch(struct cache_file_tag_instance *instances)
 	}
 }
 
+boolean menu_tags_is_campaign_pause_list(long list_tag)
+{
+	long screen = tag_loaded(UI_WIDGET_DEFINITION_TAG, CAMPAIGN_PAUSE_SCREEN);
+	struct ui_widget_definition const *definition;
+	struct ui_widget_child_reference const *children;
+	long child;
+
+	if (screen == NONE || list_tag == NONE)
+		return FALSE;
+	definition = tag_get(UI_WIDGET_DEFINITION_TAG, screen);
+	children = definition->child_widgets.address;
+	for (child = 0; child < definition->child_widgets.count; child++)
+	{
+		if (children[child].widget_tag.index == list_tag)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+void menu_tags_campaign_pause_grow(short shift)
+{
+	long screen = tag_loaded(UI_WIDGET_DEFINITION_TAG, CAMPAIGN_PAUSE_SCREEN);
+	struct ui_widget_definition *definition;
+
+	if (screen == NONE || shift <= 0)
+		return;
+	definition = tag_get(UI_WIDGET_DEFINITION_TAG, screen);
+	pause_campaign_shift_prompts(definition, shift);
+	pause_campaign_grow_box(definition, shift);
+}
+
 /* The full-screen campaign pause menu also serves network co-op. Local
 split-screen keeps its separate layout. */
 static boolean full_screen_campaign_map(void)

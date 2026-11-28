@@ -25,6 +25,7 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_baker.h"
 #include "openforge_env_studio.h"
 #include "openforge_mission.h"
+#include "openforge_stock_mission.h"
 #include "openforge_hs_gen.h"
 #include "openforge_audio_import.h"
 #include "openforge_packs.h"
@@ -698,6 +699,7 @@ int openforge_baker_cli_maybe_run(void)
 	uint8_t *out_bytes = NULL;
 	uint32_t out_size = 0;
 	int v_idx = -1;
+	int stock_muted_script_idx = -1;
 
 	/* Parse Windows command line safely with CommandLineToArgvA fallback */
 	int mode = 0; /* 1=bake-test, 2=env-test, 3=mission-test, 5=phase6-test */
@@ -789,6 +791,13 @@ int openforge_baker_cli_maybe_run(void)
 				dst_path = argv[i + 2];
 				break;
 			}
+			if (strcmp(argv[i], "--openforge-stock-mission-test") == 0)
+			{
+				mode = 6;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
 			if (strcmp(argv[i], "--openforge-phase6-test") == 0 && i + 4 < argc)
 			{
 				mode = 5;
@@ -828,6 +837,7 @@ int openforge_baker_cli_maybe_run(void)
 	openforge_variants_clear();
 	openforge_env_level_reset();
 	openforge_mission_level_reset();
+	openforge_stock_mission_reset();
 	openforge_audio_level_reset();
 	if (mode == 5)
 	{
@@ -1097,6 +1107,140 @@ int openforge_baker_cli_maybe_run(void)
 		es->lights[0].radius = 28.0f;
 		es->lights[0].cast_shadows = 1;
 	}
+	else if (mode == 6)
+	{
+		uint8_t *src_b = NULL, *ce_b = NULL;
+		uint32_t src_sz = 0, ce_sz = 0;
+		struct of_stock_mission_state *sm_mut;
+		struct openforge_mission_state *ms;
+		int orig_vols = 0, orig_encs = 0, orig_recs = 0, orig_scripts = 0;
+		int32_t s_ver;
+
+		if (!of_read_entire_file(src_path, &src_b, &src_sz) || src_sz < 0x800u)
+		{
+			fprintf(stderr, "OPENFORGE STOCK MISSION TEST FAIL: cannot read %s\n", src_path);
+			free(edits);
+			exit(1);
+		}
+		s_ver = b_rs32(src_b + 0x04u);
+		if (s_ver == CACHE_FILE_VERSION_XBOX)
+		{
+			err_buf[0] = '\0';
+			if (!openforge_transcode_xbox_v5_to_ce_v609(src_b, src_sz, &ce_b, &ce_sz, err_buf, sizeof(err_buf)))
+			{
+				fprintf(stderr, "OPENFORGE STOCK MISSION TEST FAIL: transcode failed: %s\n", err_buf);
+				free(src_b);
+				free(edits);
+				exit(1);
+			}
+			free(src_b);
+			src_b = NULL;
+		}
+		else if (s_ver == CACHE_FILE_VERSION_CUSTOM_EDITION)
+		{
+			ce_b = src_b;
+			ce_sz = src_sz;
+			src_b = NULL;
+		}
+		else
+		{
+			fprintf(stderr, "OPENFORGE STOCK MISSION TEST FAIL: unsupported map version %ld\n", (long)s_ver);
+			free(src_b);
+			free(edits);
+			exit(1);
+		}
+		{
+			uint32_t s_toff = b_r32(ce_b + 0x10u);
+			uint32_t s_scnr_handle = (s_toff + 0x28u <= ce_sz) ? b_r32(ce_b + s_toff + 0x04u) : 0u;
+			uint16_t s_scnr_idx = (uint16_t)(s_scnr_handle & 0xFFFFu);
+			uint32_t inst_off = s_toff + 0x28u + (uint32_t)s_scnr_idx * 32u;
+			uint32_t s_scnr_va = (inst_off + 32u <= ce_sz) ? b_r32(ce_b + inst_off + 0x14u) : 0u;
+			uint32_t s_scnr_off = (s_scnr_va >= OF_CE_TAG_BASE) ? (s_scnr_va - OF_CE_TAG_BASE) : 0u;
+			if (s_scnr_va < OF_CE_TAG_BASE ||
+				!openforge_stock_mission_capture_from_ce_buf(ce_b, ce_sz, s_toff, s_scnr_off))
+			{
+				fprintf(stderr, "OPENFORGE STOCK MISSION TEST FAIL: stock capture failed\n");
+				free(ce_b);
+				free(edits);
+				exit(1);
+			}
+			free(ce_b);
+		}
+		sm_mut = openforge_stock_mission_get_mut();
+		if (!sm_mut->captured || sm_mut->vol_count < 10 || sm_mut->enc_count < 5 ||
+			sm_mut->rec_count < 5 || sm_mut->script_count < 10 || sm_mut->link_count < 1)
+		{
+			fprintf(stderr, "OPENFORGE STOCK MISSION TEST FAIL: captured=%d v=%d e=%d r=%d s=%d links=%d\n",
+				sm_mut->captured, sm_mut->vol_count, sm_mut->enc_count,
+				sm_mut->rec_count, sm_mut->script_count, sm_mut->link_count);
+			free(edits);
+			exit(1);
+		}
+		orig_vols = sm_mut->vol_count;
+		orig_encs = sm_mut->enc_count;
+		orig_recs = sm_mut->rec_count;
+		orig_scripts = sm_mut->script_count;
+
+		/* Apply in-place stock edits: move/scale vol 0, mute vol 1, edit squad 0, replace rec 0, mute 1 script */
+		sm_mut->volumes[0].pos[2] += 1.5f;
+		sm_mut->volumes[0].extents[0] += 2.0f;
+		sm_mut->volumes[0].modified = 1;
+		sm_mut->volumes[1].muted = 1;
+		sm_mut->volumes[1].modified = 1;
+		if (sm_mut->encounters[0].squad_count > 0)
+		{
+			struct of_stock_squad *sq0 = &sm_mut->encounters[0].squads[0];
+			sq0->max_count = 6;
+			sq0->min_count = 4;
+			sq0->modified = 1;
+			if (sq0->start_count > 0)
+			{
+				sq0->starts[0].pos[2] += 0.5f;
+				sq0->starts[0].modified = 1;
+			}
+			snprintf(sq0->override_actor_path, sizeof(sq0->override_actor_path), "characters\\grunt\\grunt minor");
+		}
+		ms = openforge_mission_get_mut();
+		{
+			int ri = openforge_stock_mission_create_route_for_rec(0);
+			if (ri < 0)
+			{
+				fprintf(stderr, "OPENFORGE STOCK MISSION TEST FAIL: could not create dropship route override\n");
+				free(edits);
+				exit(1);
+			}
+			ms->routes[ri].waypoint_count = 2;
+			ms->routes[ri].waypoints[1].pos[0] = ms->routes[ri].waypoints[0].pos[0] + 15.0f;
+			ms->routes[ri].waypoints[1].pos[1] = ms->routes[ri].waypoints[0].pos[1];
+			ms->routes[ri].waypoints[1].pos[2] = ms->routes[ri].waypoints[0].pos[2] + 6.0f;
+			ms->routes[ri].waypoints[1].speed = 12.0f;
+		}
+		for (i = 0; i < sm_mut->script_count; i++)
+		{
+			if (sm_mut->scripts[i].orig_script_type == 0 ||
+				sm_mut->scripts[i].orig_script_type == 1 ||
+				sm_mut->scripts[i].orig_script_type == 2)
+			{
+				sm_mut->scripts[i].disabled = 1;
+				stock_muted_script_idx = i;
+				break;
+			}
+		}
+		ms->script_mode = 1; /* REMIX */
+		ms->triggers[0].active = 1;
+		ms->triggers[0].enabled = 1;
+		ms->triggers[0].one_shot = 1;
+		ms->triggers[0].channel_id = 0;
+		snprintf(ms->triggers[0].name, sizeof(ms->triggers[0].name), "stock_remix_trig");
+		ms->triggers[0].cond_type = OF_COND_PLAYER_IN_VOLUME;
+		snprintf(ms->triggers[0].target_name, sizeof(ms->triggers[0].target_name), "%s", sm_mut->volumes[0].name);
+		ms->triggers[0].actions[0].active = 1;
+		ms->triggers[0].actions[0].action_type = OF_ACT_AI_PLACE;
+		snprintf(ms->triggers[0].actions[0].arg1, sizeof(ms->triggers[0].actions[0].arg1), "%s", sm_mut->encounters[0].name);
+		printf("  captured stock mission: %dV %dE %dR %dC %dS %d links (muted script #%d=%s)\n",
+			orig_vols, orig_encs, orig_recs, sm_mut->cam_count, orig_scripts, sm_mut->link_count,
+			stock_muted_script_idx, stock_muted_script_idx >= 0 ? sm_mut->scripts[stock_muted_script_idx].name : "-");
+	}
 	else
 	{
 		char const *src_vehi = "vehicles\\warthog\\warthog";
@@ -1197,7 +1341,9 @@ int openforge_baker_cli_maybe_run(void)
 			}
 		}
 		printf("OPENFORGE %s PASS:\n",
-			mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"));
+			mode == 6 ? "STOCK MISSION TEST" :
+			(mode == 5 ? "PHASE6 TEST" :
+			(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"))));
 		printf("  src=%s\n", src_path);
 		printf("  dst=%s\n", dst_path);
 		printf("  version=%ld file_length=%lu tag_off=0x%lX tag_size=%lu (%.2f MB) tag_count=%ld\n",
@@ -1209,7 +1355,9 @@ int openforge_baker_cli_maybe_run(void)
 			(mode == 1 && !found_variant_tag))
 		{
 			fprintf(stderr, "OPENFORGE %s CONTRACT VIOLATION\n",
-				mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"));
+				mode == 6 ? "STOCK MISSION TEST" :
+				(mode == 5 ? "PHASE6 TEST" :
+				(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"))));
 			free(out_bytes);
 			exit(1);
 		}
@@ -1361,6 +1509,76 @@ int openforge_baker_cli_maybe_run(void)
 			if (!pack_variant_found || rep.fail_count > 0)
 			{
 				fprintf(stderr, "OPENFORGE PHASE6 TEST CONTRACT VIOLATION\n");
+				free(out_bytes);
+				exit(1);
+			}
+		}
+		if (mode == 6)
+		{
+			uint32_t scnr_handle = b_r32(out_bytes + toff + 0x04u);
+			uint16_t scnr_idx = (uint16_t)(scnr_handle & 0xFFFFu);
+			uint32_t scnr_va = b_r32(out_bytes + toff + 0x28u + (uint32_t)scnr_idx * 32u + 0x14u);
+			uint32_t scnr_foff = toff + (scnr_va - OF_CE_TAG_BASE);
+			uint32_t syn_sz = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x00u);
+			uint32_t syn_va = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x0Cu);
+			uint32_t syn_foff = toff + (syn_va - OF_CE_TAG_BASE);
+			uint32_t da_sig = (syn_foff + sizeof(struct data_array) <= out_size)
+				? b_r32(out_bytes + syn_foff + (uint32_t)offsetof(struct data_array, signature))
+				: 0u;
+			int32_t tv_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, trigger_volumes) + 0x00u);
+			int32_t enc_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, ai_encounters) + 0x00u);
+			int32_t rec_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, recorded_animations) + 0x00u);
+			int32_t scr_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_scripts) + 0x00u);
+			uint32_t scr_va = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_scripts) + 0x04u);
+			uint32_t scr_foff = (scr_va >= OF_CE_TAG_BASE) ? (toff + (scr_va - OF_CE_TAG_BASE)) : 0u;
+			int muted_type_ok = 1;
+			struct of_stock_mission_state const *sm_chk = openforge_stock_mission_get();
+			char proj_path[560];
+			char *dot;
+			FILE *pf;
+			int has_stock_ofproj = 0;
+
+			if (stock_muted_script_idx >= 0 && stock_muted_script_idx < scr_cnt &&
+				scr_foff && scr_foff + (uint32_t)scr_cnt * 92u <= out_size)
+			{
+				uint16_t stype = b_r16(out_bytes + scr_foff + (uint32_t)stock_muted_script_idx * 92u + 32u);
+				muted_type_ok = (stype == 1u); /* _hs_script_dormant */
+			}
+			snprintf(proj_path, sizeof(proj_path), "%s", dst_path);
+			dot = strrchr(proj_path, '.');
+			if (dot) snprintf(dot, sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
+			pf = fopen(proj_path, "rb");
+			if (pf)
+			{
+				long psz = 0;
+				if (fseek(pf, 0, SEEK_END) == 0 && (psz = ftell(pf)) > 0 && fseek(pf, 0, SEEK_SET) == 0)
+				{
+					char *pstr = (char *)malloc((size_t)psz + 1u);
+					if (pstr)
+					{
+						size_t nr = fread(pstr, 1, (size_t)psz, pf);
+						pstr[nr] = '\0';
+						has_stock_ofproj = (strstr(pstr, "STOCK_VOL|") != NULL &&
+							strstr(pstr, "STOCK_SQ|") != NULL &&
+							strstr(pstr, "STOCK_REC|") != NULL &&
+							strstr(pstr, "STOCK_SCR|") != NULL);
+						free(pstr);
+					}
+				}
+				fclose(pf);
+			}
+			printf("  stock_bake: tv=%ld/%d enc=%ld/%d rec=%ld/%d scripts=%ld/%d syn=%lu/0x%08lX muted_ok=%d ofproj=%d\n",
+				(long)tv_cnt, sm_chk->vol_count,
+				(long)enc_cnt, sm_chk->enc_count,
+				(long)rec_cnt, sm_chk->rec_count,
+				(long)scr_cnt, sm_chk->script_count,
+				(unsigned long)syn_sz, (unsigned long)da_sig,
+				muted_type_ok, has_stock_ofproj);
+			if (tv_cnt < sm_chk->vol_count || enc_cnt < sm_chk->enc_count ||
+				rec_cnt < sm_chk->rec_count || scr_cnt <= sm_chk->script_count ||
+				syn_sz != 380076u || da_sig != 'd@t@' || !muted_type_ok || !has_stock_ofproj)
+			{
+				fprintf(stderr, "OPENFORGE STOCK MISSION TEST BAKE CHECK FAIL\n");
 				free(out_bytes);
 				exit(1);
 			}

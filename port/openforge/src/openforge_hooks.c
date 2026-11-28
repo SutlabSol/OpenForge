@@ -35,6 +35,7 @@
 #include "openforge_engine.h"
 #include "openforge_test_mode.h"
 #include "openforge_mission.h"
+#include "openforge_stock_mission.h"
 #include "openforge_audio_import.h"
 #include "openforge_packs.h"
 #include "openforge_tag_browser.h"
@@ -2327,6 +2328,7 @@ int forge_campaign_level_strip(void)
 		extern int forge_sections_count(void);
 
 		forge_sections_level_stripped(scen);
+		openforge_stock_mission_capture(scen);
 		openforge_mission_set_campaign_sandbox(
 			1,
 			(int)scen->ai_encounters.count,
@@ -3033,6 +3035,7 @@ void menu_tags_unloaded(void)
 	extern void forge_sections_level_reset(void);
 
 	forge_sections_level_reset();
+	openforge_stock_mission_reset();
 	openforge_mission_level_reset();
 	openforge_audio_level_reset();
 	forge_runtime_on_map_unload();
@@ -3252,59 +3255,129 @@ void menu_tags_loaded(char const *map_name)
 					}
 					if (found_at >= 0)
 					{
-						uint8_t *new_children = (uint8_t *)malloc((size_t)(c_count + 1) * 0x50u);
-						if (new_children)
+						extern boolean menu_tags_is_campaign_pause_list(long list_tag);
+						extern void menu_tags_campaign_pause_grow(short shift);
+						extern char *tag_get_name(long tag_index);
+						long list_tag_idx = grown[i].tag_index;
+						boolean is_campaign_list = menu_tags_is_campaign_pause_list(list_tag_idx);
+
+						if (is_campaign_list)
 						{
-							int16_t old_y0 = *(int16_t const *)(c_arr + 0 * 0x50u + 0x36);
-							int16_t spacing = (c_count + 1 <= 4) ? 29 : 25;
-							int16_t base_y = (old_y0 >= 60) ? (int16_t)(old_y0 - 20) : 0;
-							long list_tag_idx = grown[i].tag_index;
-							long s_idx;
-
-							if (found_at > 0)
-								memcpy(new_children, c_arr, (size_t)found_at * 0x50u);
-							memcpy(new_children + (size_t)found_at * 0x50u, c_arr + (size_t)found_at * 0x50u, 0x50u);
-							*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x00) = 'DeLa';
-							*(char const **)(new_children + (size_t)found_at * 0x50u + 0x04) = "pc\\pause\\save_forge_button";
-							*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x08) = 0;
-							*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x0C) = btn_tag;
-
-							for (c = found_at; c < c_count; c++)
+							int32_t revert_at = -1;
+							int drop_revert = (g_forge_session_enabled && !openforge_test_mode_from_editor_active());
+							for (c = 0; c < c_count; c++)
 							{
-								uint8_t *dst_c = new_children + (size_t)(c + 1) * 0x50u;
-								memcpy(dst_c, c_arr + (size_t)c * 0x50u, 0x50u);
-							}
-							for (c = 0; c < c_count + 1; c++)
-							{
-								uint8_t *dst_c = new_children + (size_t)c * 0x50u;
-								*(int16_t *)(dst_c + 0x36) = (int16_t)(base_y + c * spacing);
-							}
-							*(int32_t *)(w_def + 0x3E0) = c_count + 1;
-							*(uint8_t **)(w_def + 0x3E4) = new_children;
-							*(int16_t *)(w_def + 0x28) = (int16_t)(*(int16_t const *)(w_def + 0x28) + spacing); /* bounds.y1 */
-
-							/* Shift the pause list widget itself upward inside its parent screen widget so all 4 options sit centered inside the box */
-							if (old_y0 < 60)
-							{
-								int16_t lift = (old_y0 > 10) ? 14 : 22;
-								for (s_idx = 0; s_idx < existing_count; s_idx++)
+								int32_t ct = *(int32_t const *)(c_arr + (size_t)c * 0x50u + 0x0C);
+								char const *cname = (ct != NONE) ? tag_get_name(ct) : NULL;
+								size_t clen = cname ? strlen(cname) : 0;
+								const char *suf = "\\restart_at_save_point_button";
+								size_t slen = strlen(suf);
+								if (cname && clen >= slen && strcmp(cname + clen - slen, suf) == 0)
 								{
-									uint8_t *sw_def;
-									int32_t sc_count, sc;
-									uint8_t *sc_arr;
-									if (grown[s_idx].group_tag != 'DeLa' || !grown[s_idx].base_address)
-										continue;
-									sw_def = (uint8_t *)grown[s_idx].base_address;
-									sc_count = *(int32_t const *)(sw_def + 0x3E0);
-									sc_arr = *(uint8_t *const *)(sw_def + 0x3E4);
-									if (sc_count <= 0 || sc_count > 16 || !sc_arr)
-										continue;
-									for (sc = 0; sc < sc_count; sc++)
+									revert_at = c;
+									break;
+								}
+							}
+							{
+								int32_t new_count = (drop_revert && revert_at >= 0) ? c_count : (c_count + 1);
+								uint8_t *new_children = (uint8_t *)malloc((size_t)new_count * 0x50u);
+								if (new_children)
+								{
+									int16_t old_y0 = *(int16_t const *)(c_arr + 0 * 0x50u + 0x36);
+									int16_t pitch = (c_count >= 2)
+										? (int16_t)(*(int16_t const *)(c_arr + 1 * 0x50u + 0x36) - old_y0)
+										: 30;
+									int32_t w = 0;
+									if (pitch <= 0) pitch = 30;
+									for (c = 0; c < c_count && w < new_count; c++)
 									{
-										if (*(int32_t const *)(sc_arr + (size_t)sc * 0x50u + 0x0C) == list_tag_idx)
+										if (c == found_at && w < new_count)
 										{
-											*(int16_t *)(sc_arr + (size_t)sc * 0x50u + 0x36) =
-												(int16_t)(*(int16_t const *)(sc_arr + (size_t)sc * 0x50u + 0x36) - lift);
+											memcpy(new_children + (size_t)w * 0x50u, c_arr + (size_t)found_at * 0x50u, 0x50u);
+											*(int32_t *)(new_children + (size_t)w * 0x50u + 0x00) = 'DeLa';
+											*(char const **)(new_children + (size_t)w * 0x50u + 0x04) = "pc\\pause\\save_forge_button";
+											*(int32_t *)(new_children + (size_t)w * 0x50u + 0x08) = 0;
+											*(int32_t *)(new_children + (size_t)w * 0x50u + 0x0C) = btn_tag;
+											w++;
+										}
+										if (drop_revert && c == revert_at)
+											continue;
+										if (w < new_count)
+										{
+											memcpy(new_children + (size_t)w * 0x50u, c_arr + (size_t)c * 0x50u, 0x50u);
+											w++;
+										}
+									}
+									for (c = 0; c < new_count; c++)
+									{
+										*(int16_t *)(new_children + (size_t)c * 0x50u + 0x36) = (int16_t)(old_y0 + c * pitch);
+									}
+									*(int32_t *)(w_def + 0x3E0) = new_count;
+									*(uint8_t **)(w_def + 0x3E4) = new_children;
+									if (new_count > c_count)
+									{
+										short grow_px = (short)((new_count - c_count) * pitch);
+										*(int16_t *)(w_def + 0x28) = (int16_t)(*(int16_t const *)(w_def + 0x28) + grow_px);
+										menu_tags_campaign_pause_grow(grow_px);
+									}
+								}
+							}
+						}
+						else
+						{
+							uint8_t *new_children = (uint8_t *)malloc((size_t)(c_count + 1) * 0x50u);
+							if (new_children)
+							{
+								int16_t old_y0 = *(int16_t const *)(c_arr + 0 * 0x50u + 0x36);
+								int16_t spacing = (c_count + 1 <= 4) ? 29 : 25;
+								int16_t base_y = (old_y0 >= 60) ? (int16_t)(old_y0 - 20) : 0;
+								long s_idx;
+
+								if (found_at > 0)
+									memcpy(new_children, c_arr, (size_t)found_at * 0x50u);
+								memcpy(new_children + (size_t)found_at * 0x50u, c_arr + (size_t)found_at * 0x50u, 0x50u);
+								*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x00) = 'DeLa';
+								*(char const **)(new_children + (size_t)found_at * 0x50u + 0x04) = "pc\\pause\\save_forge_button";
+								*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x08) = 0;
+								*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x0C) = btn_tag;
+
+								for (c = found_at; c < c_count; c++)
+								{
+									uint8_t *dst_c = new_children + (size_t)(c + 1) * 0x50u;
+									memcpy(dst_c, c_arr + (size_t)c * 0x50u, 0x50u);
+								}
+								for (c = 0; c < c_count + 1; c++)
+								{
+									uint8_t *dst_c = new_children + (size_t)c * 0x50u;
+									*(int16_t *)(dst_c + 0x36) = (int16_t)(base_y + c * spacing);
+								}
+								*(int32_t *)(w_def + 0x3E0) = c_count + 1;
+								*(uint8_t **)(w_def + 0x3E4) = new_children;
+								*(int16_t *)(w_def + 0x28) = (int16_t)(*(int16_t const *)(w_def + 0x28) + spacing); /* bounds.y1 */
+
+								/* Shift the pause list widget itself upward inside its parent screen widget so all 4 options sit centered inside the box */
+								if (old_y0 < 60)
+								{
+									int16_t lift = (old_y0 > 10) ? 14 : 22;
+									for (s_idx = 0; s_idx < existing_count; s_idx++)
+									{
+										uint8_t *sw_def;
+										int32_t sc_count, sc;
+										uint8_t *sc_arr;
+										if (grown[s_idx].group_tag != 'DeLa' || !grown[s_idx].base_address)
+											continue;
+										sw_def = (uint8_t *)grown[s_idx].base_address;
+										sc_count = *(int32_t const *)(sw_def + 0x3E0);
+										sc_arr = *(uint8_t *const *)(sw_def + 0x3E4);
+										if (sc_count <= 0 || sc_count > 16 || !sc_arr)
+											continue;
+										for (sc = 0; sc < sc_count; sc++)
+										{
+											if (*(int32_t const *)(sc_arr + (size_t)sc * 0x50u + 0x0C) == list_tag_idx)
+											{
+												*(int16_t *)(sc_arr + (size_t)sc * 0x50u + 0x36) =
+													(int16_t)(*(int16_t const *)(sc_arr + (size_t)sc * 0x50u + 0x36) - lift);
+											}
 										}
 									}
 								}

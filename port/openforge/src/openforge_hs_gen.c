@@ -16,6 +16,7 @@
 #include "memory/data.h"
 #include "openforge_hs_gen.h"
 #include "openforge_mission.h"
+#include "openforge_stock_mission.h"
 #include "openforge_audio_import.h"
 
 #include <ctype.h>
@@ -1781,6 +1782,7 @@ int openforge_hs_compile_into_ce(
 	uint32_t syn_size = (uint32_t)(sizeof(struct data_array) + HS_MAX_NODES * sizeof(struct hs_syntax_node));
 	uint32_t syn_foff, str_foff;
 	uint32_t scr_arr_foff = 0, glb_arr_foff = 0, ref_arr_foff = 0;
+	int32_t preserved_scr_cnt = 0;
 
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
 	if (!out || !out->data || !hsc_source)
@@ -1861,6 +1863,7 @@ int openforge_hs_compile_into_ce(
 			uint32_t afo = tag_data_offset + (ex_scr_addr - OF_CE_TAG_BASE);
 			memcpy(c.scripts, out->data + afo, (size_t)ex_scr_cnt * sizeof(struct hs_script));
 			c.script_count = ex_scr_cnt;
+			preserved_scr_cnt = ex_scr_cnt;
 		}
 		if (ex_glb_cnt > 0 && ex_glb_cnt <= HS_MAX_GLOBALS && ex_glb_addr >= OF_CE_TAG_BASE)
 		{
@@ -1995,6 +1998,32 @@ int openforge_hs_compile_into_ce(
 
 	for (i = 0; i < fcnt; i++) sexpr_free(forms[i]);
 	free(forms);
+
+	/* Apply non-destructive vanilla script mutes (dormant + single reusable primitive void no-op node) */
+	if (ms && ms->script_mode == 1 && preserved_scr_cnt > 0 && openforge_stock_mission_has_disabled_scripts())
+	{
+		struct hs_syntax_node *noop_n = NULL;
+		int32_t noop_d = hc_alloc_node(&c, &noop_n);
+		if (noop_d != NONE && noop_n)
+		{
+			int si;
+			noop_n->constant_type = _hs_type_void;
+			noop_n->type = _hs_type_void;
+			noop_n->flags = (short)(HS_FLAG_PRIMITIVE | HS_FLAG_PERMANENT);
+			noop_n->data = 0;
+			noop_n->string_offset = 0;
+			for (si = 0; si < preserved_scr_cnt && si < c.script_count; si++)
+			{
+				if (!openforge_stock_mission_script_disabled(si))
+					continue;
+				if (c.scripts[si].script_type == _hs_script_static ||
+					c.scripts[si].script_type == _hs_script_stub)
+					continue;
+				c.scripts[si].script_type = _hs_script_dormant;
+				c.scripts[si].root_expression_index = noop_d;
+			}
+		}
+	}
 
 	/* Allocate string constants in CE buffer (includes trailing NUL + 0x400 console buffer) */
 	{
