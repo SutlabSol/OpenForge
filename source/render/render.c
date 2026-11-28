@@ -267,8 +267,7 @@ void render_frame_pregame(
 	{
 		extern int openforge_tag_browser_active(void);
 		extern int openforge_packs_active(void);
-		extern int openforge_ui_builder_active(void);
-		if (!openforge_tag_browser_active() && !openforge_packs_active() && !openforge_ui_builder_active())
+		if (!openforge_tag_browser_active() && !openforge_packs_active())
 			render_ui_widgets(0, &window->rasterizer_camera.viewport_bounds);
 	}
 #else
@@ -449,8 +448,7 @@ static void render_window(
 		{
 			extern int openforge_tag_browser_active(void);
 			extern int openforge_packs_active(void);
-			extern int openforge_ui_builder_active(void);
-			if (!openforge_tag_browser_active() && !openforge_packs_active() && !openforge_ui_builder_active())
+			if (!openforge_tag_browser_active() && !openforge_packs_active())
 				render_ui_widgets(local_player_index, &rasterizer_camera->viewport_bounds);
 		}
 #else

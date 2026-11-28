@@ -26,7 +26,7 @@ def read_version() -> str:
         for line in VERSION_H.read_text(encoding="utf-8").splitlines():
             if "#define OPENFORGE_VERSION_STRING" in line:
                 return line.split('"')[1]
-    return "1.1.3"
+    return "1.1.4"
 
 
 def _fit_cap_font(target_cap_px: int = 78) -> ImageFont.FreeTypeFont:
@@ -149,10 +149,6 @@ def build_xml(version: str) -> str:
 \t\t<frame png="ce/port/openforge/menu_asset_packs__0.png" width="320" height="64"/>
 \t\t<frame png="ce/port/openforge/menu_asset_packs__1.png" width="320" height="64"/>
 \t</bitmap>
-\t<bitmap name="openforge/menu_uimap_builder">
-\t\t<frame png="ce/port/openforge/menu_uimap_builder__0.png" width="320" height="64"/>
-\t\t<frame png="ce/port/openforge/menu_uimap_builder__1.png" width="320" height="64"/>
-\t</bitmap>
 \t<bitmap name="openforge/menu_settings">
 \t\t<frame png="ce/port/openforge/menu_settings__0.png" width="320" height="64"/>
 \t\t<frame png="ce/port/openforge/menu_settings__1.png" width="320" height="64"/>
@@ -172,18 +168,6 @@ def build_xml(version: str) -> str:
 \t<bitmap name="openforge/menu_test_mp">
 \t\t<frame png="ce/port/openforge/menu_test_mp__0.png" width="440" height="64"/>
 \t\t<frame png="ce/port/openforge/menu_test_mp__1.png" width="440" height="64"/>
-\t</bitmap>
-\t<bitmap name="openforge/menu_uimap_launch">
-\t\t<frame png="ce/port/openforge/menu_uimap_launch__0.png" width="440" height="64"/>
-\t\t<frame png="ce/port/openforge/menu_uimap_launch__1.png" width="440" height="64"/>
-\t</bitmap>
-\t<bitmap name="openforge/menu_uimap_apply">
-\t\t<frame png="ce/port/openforge/menu_uimap_apply__0.png" width="440" height="64"/>
-\t\t<frame png="ce/port/openforge/menu_uimap_apply__1.png" width="440" height="64"/>
-\t</bitmap>
-\t<bitmap name="openforge/menu_uimap_restore">
-\t\t<frame png="ce/port/openforge/menu_uimap_restore__0.png" width="440" height="64"/>
-\t\t<frame png="ce/port/openforge/menu_uimap_restore__1.png" width="440" height="64"/>
 \t</bitmap>
 \t<bitmap name="openforge/menu_packs_open">
 \t\t<frame png="ce/port/openforge/menu_packs_open__0.png" width="440" height="64"/>
@@ -212,9 +196,6 @@ def build_xml(version: str) -> str:
 \t</bitmap>
 \t<bitmap name="openforge/header_asset_packs">
 \t\t<frame png="ce/port/openforge/header_asset_packs.png" width="512" height="64"/>
-\t</bitmap>
-\t<bitmap name="openforge/header_uimap_builder">
-\t\t<frame png="ce/port/openforge/header_uimap_builder.png" width="512" height="64"/>
 \t</bitmap>
 
 \t<!-- Main Menu Root -->
@@ -256,11 +237,6 @@ def build_xml(version: str) -> str:
 \t\t<on event="start" open="main_menu/openforge/asset_packs_screen"/>
 \t\t<on event="left_mouse" run="mouse emit accept event"/>
 \t</widget>
-\t<widget name="main_menu/openforge_item_uimap_builder" type="text" width="320" height="33" bitmap="openforge/menu_uimap_builder">
-\t\t<on event="a" open="main_menu/openforge/uimap_builder_screen"/>
-\t\t<on event="start" open="main_menu/openforge/uimap_builder_screen"/>
-\t\t<on event="left_mouse" run="mouse emit accept event"/>
-\t</widget>
 \t<widget name="main_menu/openforge_item_settings" type="text" width="320" height="33" bitmap="openforge/menu_settings">
 \t\t<on event="a" run="profile set edit begin" label="settings" open="main_menu/settings_select/player_setup/player_profile_edit/player_profile_edit_screen" branch="true"/>
 \t\t<on event="start" run="profile set edit begin" label="settings" open="main_menu/settings_select/player_setup/player_profile_edit/player_profile_edit_screen" branch="true"/>
@@ -278,9 +254,8 @@ def build_xml(version: str) -> str:
 \t\t<child widget="main_menu/openforge_item_coop_forge" x="160" y="244"/>
 \t\t<child widget="main_menu/openforge_item_test_map" x="160" y="278"/>
 \t\t<child widget="main_menu/openforge_item_asset_packs" x="160" y="312"/>
-\t\t<child widget="main_menu/openforge_item_uimap_builder" x="160" y="346"/>
-\t\t<child widget="main_menu/openforge_item_settings" x="160" y="380"/>
-\t\t<child widget="main_menu/openforge_item_quit" x="160" y="414"/>
+\t\t<child widget="main_menu/openforge_item_settings" x="160" y="346"/>
+\t\t<child widget="main_menu/openforge_item_quit" x="160" y="380"/>
 \t</widget>
 
 \t<!-- Co-Op Forge Host/Join Screen (isolated OPENFORGE_NETWORK_VERSION) -->
@@ -391,40 +366,6 @@ def build_xml(version: str) -> str:
 \t\t<child widget="main_menu/openforge/asset_packs_body"/>
 \t\t<child widget="main_menu/openforge/asset_packs_list"/>
 \t</widget>
-
-\t<!-- UI.Map Scene Builder Screen (Phase 5) -->
-\t<widget name="main_menu/openforge/header_uimap_builder" controller="1" left="35" top="11" width="363" height="59" bitmap="openforge/header_uimap_builder">
-\t</widget>
-\t<widget name="main_menu/openforge/uimap_builder_body" type="text" controller="1" left="68" top="88" width="504" height="96" text="UI.MAP SCENE &amp; MENU BUILDER (XBOX V5)\\nEdit the 3D menu backdrop, camera, fog, and title music.\\nApply keeps a safe maps/ui.map.stock.bak backup." font="ui\\small_ui" color="#FF6EC6FF">
-\t</widget>
-\t<widget name="main_menu/openforge/uimap_launch_item" type="text" width="440" height="33" bitmap="openforge/menu_uimap_launch">
-\t\t<on event="a" run="openforge uimap launch"/>
-\t\t<on event="start" run="openforge uimap launch"/>
-\t\t<on event="left_mouse" run="mouse emit accept event"/>
-\t</widget>
-\t<widget name="main_menu/openforge/uimap_apply_item" type="text" width="440" height="33" bitmap="openforge/menu_uimap_apply">
-\t\t<on event="a" run="openforge uimap apply"/>
-\t\t<on event="start" run="openforge uimap apply"/>
-\t\t<on event="left_mouse" run="mouse emit accept event"/>
-\t</widget>
-\t<widget name="main_menu/openforge/uimap_restore_item" type="text" width="440" height="33" bitmap="openforge/menu_uimap_restore">
-\t\t<on event="a" run="openforge uimap restore"/>
-\t\t<on event="start" run="openforge uimap restore"/>
-\t\t<on event="left_mouse" run="mouse emit accept event"/>
-\t</widget>
-\t<widget name="main_menu/openforge/uimap_builder_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
-\t\t<child widget="main_menu/openforge/uimap_launch_item" x="100" y="206"/>
-\t\t<child widget="main_menu/openforge/uimap_apply_item" x="100" y="244"/>
-\t\t<child widget="main_menu/openforge/uimap_restore_item" x="100" y="282"/>
-\t\t<child widget="main_menu/openforge/test_map_bar" y="414"/>
-\t</widget>
-\t<widget name="main_menu/openforge/uimap_builder_screen" width="640" height="480" flags="pass_unhandled_to_focused_child" bitmap="bitmaps/gradient">
-\t\t<on event="b" back="true"/>
-\t\t<on event="back" back="true"/>
-\t\t<child widget="main_menu/openforge/header_uimap_builder"/>
-\t\t<child widget="main_menu/openforge/uimap_builder_body"/>
-\t\t<child widget="main_menu/openforge/uimap_builder_list"/>
-\t</widget>
 </menus>
 '''
 
@@ -436,15 +377,11 @@ def main() -> None:
     generated += render_menu_button("CO-OP FORGE", "menu_coop_forge")
     generated += render_menu_button("TEST MAP", "menu_test_map")
     generated += render_menu_button("ASSET PACKS", "menu_asset_packs")
-    generated += render_menu_button("UI.MAP BUILDER", "menu_uimap_builder")
     generated += render_menu_button("SETTINGS", "menu_settings")
     generated += render_menu_button("QUIT", "menu_quit")
     generated += render_menu_button("SOLO TEST", "menu_test_solo", width_units=440)
     generated += render_menu_button("CO-OP HOST (VANILLA)", "menu_test_coop", width_units=440)
     generated += render_menu_button("MULTIPLAYER TEST", "menu_test_mp", width_units=440)
-    generated += render_menu_button("LAUNCH SCENE BUILDER", "menu_uimap_launch", width_units=440)
-    generated += render_menu_button("APPLY CUSTOM UI.MAP", "menu_uimap_apply", width_units=440)
-    generated += render_menu_button("RESTORE STOCK UI.MAP", "menu_uimap_restore", width_units=440)
     generated += render_menu_button("OPEN PACK VAULT", "menu_packs_open", width_units=440)
     generated += render_menu_button("RESCAN PACKS", "menu_packs_rescan", width_units=440)
     generated += render_menu_button("TAG OPTIONS / BROWSER", "menu_tag_browser", width_units=440)
@@ -453,7 +390,6 @@ def main() -> None:
     generated.append(render_header("CO-OP FORGE", "header_coop_forge.png"))
     generated.append(render_header("TEST MAP", "header_test_map.png"))
     generated.append(render_header("ASSET PACKS", "header_asset_packs.png"))
-    generated.append(render_header("UI.MAP BUILDER", "header_uimap_builder.png"))
 
     xml_text = build_xml(read_version())
     import re as _re
@@ -469,7 +405,11 @@ def main() -> None:
     XML_PATH.write_text(xml_text, encoding="utf-8")
 
     data = json.loads(MENUS_JSON.read_text(encoding="utf-8"))
-    files = list(data["files"])
+    gen_set = set(generated)
+    files = [
+        rel for rel in data["files"]
+        if not (rel.startswith("ce/port/openforge/") or rel == XML_REL) or rel in gen_set
+    ]
     for rel in generated:
         if rel not in files:
             files.append(rel)

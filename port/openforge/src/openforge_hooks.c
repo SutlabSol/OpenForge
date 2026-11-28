@@ -36,7 +36,6 @@
 #include "openforge_test_mode.h"
 #include "openforge_mission.h"
 #include "openforge_audio_import.h"
-#include "openforge_ui_builder.h"
 #include "openforge_packs.h"
 #include "openforge_tag_browser.h"
 
@@ -1509,11 +1508,6 @@ int openforge_handle_menu_event(char const *name)
 		g_forge_session_enabled = 0;
 		return 1;
 	}
-	if (!strcmp(name, "openforge uimap launch"))
-	{
-		openforge_ui_builder_enter();
-		return 1;
-	}
 	if (!strcmp(name, "openforge packs open"))
 	{
 		openforge_packs_enter();
@@ -1547,46 +1541,6 @@ int openforge_handle_menu_event(char const *name)
 		openforge_packs_scan(1);
 		forge_runtime_reload_catalogs();
 		ui_play_audio_feedback_sound(2);
-		return 1;
-	}
-	if (!strcmp(name, "openforge uimap apply") || !strcmp(name, "openforge uimap restore"))
-	{
-		char err[256] = "";
-		char msg[320] = "";
-		static wchar_t wmsg[320];
-		size_t c;
-		int is_restore = (!strcmp(name, "openforge uimap restore"));
-		int ok = is_restore
-			? openforge_ui_builder_restore_stock(NULL, err, sizeof(err))
-			: openforge_ui_builder_apply_to_maps_dir(NULL, err, sizeof(err));
-		if (ok)
-		{
-			ui_play_audio_feedback_sound(2);
-			snprintf(msg, sizeof(msg), "%s",
-				is_restore
-					? "\rRestored Stock ui.map\rmaps\\ui.map restored from ui.map.stock.bak."
-					: "\rCustom Xbox v5 ui.map Applied!\rStock backup preserved in maps\\ui.map.stock.bak.\rRestart OpenForge to reload the menu backdrop.");
-		}
-		else
-		{
-			char short_err[72] = "Operation failed";
-			if (err[0])
-			{
-				char const *tail = strrchr(err, '\\');
-				if (!tail || strlen(err) <= 64)
-					snprintf(short_err, sizeof(short_err), "%.64s", err);
-				else
-					snprintf(short_err, sizeof(short_err), "missing ...%s", tail);
-			}
-			ui_play_audio_feedback_sound(1);
-			snprintf(msg, sizeof(msg), "\rUI.map %s Failed\r%s",
-				is_restore ? "Restore" : "Apply",
-				short_err);
-		}
-		for (c = 0; msg[c] && c + 1 < sizeof(wmsg) / sizeof(wmsg[0]); c++)
-			wmsg[c] = (wchar_t)(unsigned char)msg[c];
-		wmsg[c] = 0;
-		display_error_text_deferred(wmsg, 0);
 		return 1;
 	}
 	if (!strcmp(name, "openforge menu noop"))
@@ -2460,18 +2414,6 @@ void network_chat_update(void)
 			display_error_text_deferred(msg, 0);
 		}
 
-		if (openforge_ui_builder_active())
-		{
-			float ui_dt = 0.016f;
-			if (g_last_forge_frame_ms != 0)
-			{
-				unsigned long d = now - g_last_forge_frame_ms;
-				if (d > 0 && d < 250) ui_dt = (float)d / 1000.0f;
-			}
-			g_last_forge_frame_ms = now;
-			openforge_ui_builder_update(ui_dt);
-			return;
-		}
 		if (openforge_packs_active())
 		{
 			openforge_packs_update(0.016f);
@@ -2492,10 +2434,6 @@ void network_chat_update(void)
 				{
 					extern void openforge_tag_browser_enter(void);
 					openforge_tag_browser_enter();
-				}
-				else if (strcmp(vshot, "uimap_modal") == 0 && s_menu_shot_frames == 8)
-				{
-					openforge_ui_builder_enter();
 				}
 				else if (strcmp(vshot, "asset_packs_modal") == 0 && s_menu_shot_frames == 8)
 				{
@@ -2737,13 +2675,6 @@ struct observer_result const *render_interpolation_camera(
 	{
 		forge_render_begin_monitor_visibility();
 	}
-	if (base && local_player_index == 0 && openforge_ui_builder_active())
-	{
-		static struct observer_result s_ui_obs;
-		s_ui_obs = *base;
-		if (openforge_ui_builder_override_camera(&s_ui_obs))
-			return &s_ui_obs;
-	}
 	if (base && g_forge_session_enabled && g_forge.initialized &&
 		!forge_is_main_menu_active() && local_player_index == 0 &&
 		g_forge.mode == _forge_mode_3d_monitor)
@@ -2762,18 +2693,7 @@ struct observer_result const *render_interpolation_camera(
 void interface_draw_screen(void)
 {
 	orig_interface_draw_screen();
-	if (openforge_ui_builder_active() && forge_is_main_menu_active())
-	{
-		extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
-		rectangle2d window = render.camera.window_bounds;
-		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
-		rasterizer_hud_begin();
-		if (!openforge_ui_builder_wants_clear_backdrop())
-			openforge_ui_draw_rect(window.x0, window.y0, window.x1, window.y1, 0x58030812u);
-		openforge_ui_builder_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
-		rasterizer_hud_end();
-	}
-	else if (openforge_packs_active() && forge_is_main_menu_active())
+	if (openforge_packs_active() && forge_is_main_menu_active())
 	{
 		extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 		rectangle2d window = render.camera.window_bounds;

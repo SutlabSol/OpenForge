@@ -156,7 +156,6 @@ enum forge_ui_modal
 	_forge_modal_map_settings,
 	_forge_modal_env_studio,
 	_forge_modal_mission_studio,
-	_forge_modal_ui_builder,
 	_forge_modal_phase6_studio,
 	_forge_modal_tag_browser
 };

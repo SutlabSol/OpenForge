@@ -61,7 +61,6 @@ extern unsigned char skulls_effect_no_objects;
 #include "openforge_env_studio.h"
 #include "openforge_ui_panels.h"
 #include "openforge_mission.h"
-#include "openforge_ui_builder.h"
 #include "openforge_packs.h"
 #include "openforge_tag_browser.h"
 #include "openforge_tools.h"
@@ -8692,37 +8691,17 @@ void forge_3d_update(float dt)
 			openforge_env_menu_open();
 		}
 	}
-	/* Cross-Map Tag Browser [F9] vs UI.Map Scene Builder [Shift+F9], plus [F3]/[F4] inside UI Builder */
+	/* Cross-Map Tag Browser [F9] */
 	if (cur_f9 && !prev_f9 && g_forge.mode == _forge_mode_3d_monitor)
 	{
-		if (GetAsyncKeyState(VK_SHIFT) & 0x8000)
-		{
-			if (g_forge.active_modal == _forge_modal_ui_builder)
-				g_forge.active_modal = _forge_modal_none;
-			else
-			{
-				if (g_forge.grabbed_live_index >= 0)
-					forge_cancel_or_release_held_item();
-				openforge_ui_builder_get_mut();
-				g_forge.active_modal = _forge_modal_ui_builder;
-			}
-		}
+		if (g_forge.active_modal == _forge_modal_tag_browser)
+			openforge_tag_browser_close();
 		else
 		{
-			if (g_forge.active_modal == _forge_modal_tag_browser)
-				openforge_tag_browser_close();
-			else
-			{
-				if (g_forge.grabbed_live_index >= 0)
-					forge_cancel_or_release_held_item();
-				openforge_tag_browser_open_modal();
-			}
+			if (g_forge.grabbed_live_index >= 0)
+				forge_cancel_or_release_held_item();
+			openforge_tag_browser_open_modal();
 		}
-	}
-	if (g_forge.active_modal == _forge_modal_ui_builder)
-	{
-		if (cur_f3 && !prev_f3) openforge_ui_builder_toggle_safe_zones();
-		if (cur_f4 && !prev_f4) openforge_ui_builder_toggle_cam_preview();
 	}
 	/* Phase 6 Vault, Symmetry, Prefabs, Scatter & Preflight [F10], plus [K] symmetry & [M] multi-select */
 	if (cur_f10 && !prev_f10 && g_forge.mode == _forge_mode_3d_monitor)
@@ -8959,7 +8938,6 @@ void forge_3d_update(float dt)
 			modal_before_hotkeys != _forge_modal_tag_browser &&
 			modal_before_hotkeys != _forge_modal_mission_studio &&
 			modal_before_hotkeys != _forge_modal_env_studio &&
-			modal_before_hotkeys != _forge_modal_ui_builder &&
 			modal_before_hotkeys != _forge_modal_phase6_studio)
 		{
 			int props_live = g_forge.grabbed_live_index;
@@ -9277,27 +9255,6 @@ void forge_3d_update(float dt)
 			cur_enter && !prev_enter,
 			env_back);
 		if (g_forge.active_modal != _forge_modal_env_studio)
-		{
-			prev_enter = 1;
-			prev_lmb = 1;
-		}
-		goto update_prev_keys;
-	}
-
-	/* UI.MAP SCENE BUILDER (Phase 5, [F9] or Map Settings) */
-	if (g_forge.active_modal == _forge_modal_ui_builder)
-	{
-		int ui_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
-		openforge_ui_builder_input(
-			cur_up && !prev_up,
-			cur_down && !prev_down,
-			cur_left && !prev_left,
-			cur_right && !prev_right,
-			studio_tab_prev,
-			studio_tab_next,
-			cur_enter && !prev_enter,
-			ui_back);
-		if (g_forge.active_modal != _forge_modal_ui_builder)
 		{
 			prev_enter = 1;
 			prev_lmb = 1;
@@ -12924,15 +12881,6 @@ void forge_3d_draw_hud(
 			short cy = (short)((window_y0 + window_y1) / 2);
 			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
 			openforge_env_draw_panel(window_x0, window_y0, window_x1, window_y1, font_index);
-		}
-
-		/* UI.MAP SCENE BUILDER ([F9]) */
-		if (g_forge.active_modal == _forge_modal_ui_builder)
-		{
-			short cx = (short)((window_x0 + window_x1) / 2);
-			short cy = (short)((window_y0 + window_y1) / 2);
-			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
-			openforge_ui_builder_draw(window_x0, window_y0, window_x1, window_y1, font_index);
 		}
 
 		/* CROSS-MAP TAG BROWSER ([F9]) */
