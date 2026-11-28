@@ -7886,7 +7886,7 @@ UNDO and REDO (the MAP SETTINGS menu's rows, everywhere; ctrl+z and ctrl+y on
 a desktop's keyboard): what was moved, turned or had its properties changed,
 and what was placed, a few steps back. A step is the object as it was and as
 it is after (each whole, so any step stands alone); a placing's undoing deletes
-it, its redoing places it again. Deleting stays the hold to delete's, not
+it, its redoing places it again. Deleting is immediate on Delete, not
 undone: a deleted object's steps go, as do those of a slot something else
 takes. Each machine has its own, of what it did; what it puts back goes to the
 others as a move, a placing or a delete does. */
@@ -8209,11 +8209,9 @@ static void forge_settings_selection_drop_to_floor(void)
 
 /* how far the reticle selects (world units, 3.048 m each) */
 #define FORGE_SELECT_RANGE 10.0f
-/* how long the delete button is held */
-#define FORGE_DELETE_HOLD_MS 800u
-/* the hold's progress, for the HUD: 0 to 1 */
-static float s_delete_hold_fraction;
-/* and UNDO's, the same length */
+/* how long the undo row in properties is held */
+#define FORGE_UNDO_HOLD_MS 800u
+/* UNDO hold progress, for the properties modal: 0 to 1 */
 static float s_undo_hold_fraction;
 
 /* whether the level's walls and ground leave a point in sight of the camera.
@@ -8258,9 +8256,7 @@ void forge_3d_update(float dt)
 {
 	static int prev_f1, prev_f2, prev_f3, prev_f4, prev_f5, prev_f7, prev_f8, prev_f9, prev_f10, prev_b, prev_k, prev_m, prev_esc, prev_x, prev_bk, prev_lmb;
 	static int prev_up, prev_down, prev_left, prev_right, prev_enter, prev_g, prev_z, prev_f, prev_rot, prev_q, prev_e;
-	static int prev_copy, prev_look_settings;
-	static uint32_t s_del_hold_start_ms = 0;
-	static int s_del_hold_done = 0;
+	static int prev_copy, prev_look_settings, prev_del;
 	static uint32_t s_undo_hold_start_ms = 0;
 	static int s_undo_hold_done = 0;
 	static int s_gp_a_held_over = 0, s_gp_b_held_over = 0;
@@ -9721,7 +9717,7 @@ void forge_3d_update(float dt)
 
 				if (s_undo_hold_start_ms == 0)
 					s_undo_hold_start_ms = now_ms ? now_ms : 1;
-				s_undo_hold_fraction = (float)(now_ms - s_undo_hold_start_ms) / (float)FORGE_DELETE_HOLD_MS;
+				s_undo_hold_fraction = (float)(now_ms - s_undo_hold_start_ms) / (float)FORGE_UNDO_HOLD_MS;
 				if (s_undo_hold_fraction >= 1.0f)
 				{
 					s_undo_hold_fraction = 0.0f;
@@ -11454,32 +11450,9 @@ void forge_3d_update(float dt)
 			platform_scoreboard_scroll(0, NULL, NULL);
 		}
 
-		/* Delete Grabbed Object (or Grabbed/Hovered Mission Trigger Zone / Marker), once the button has been held */
-		s_delete_hold_fraction = 0.0f;
+		/* Delete Grabbed Object (or Grabbed/Hovered Mission Trigger Zone / Marker) immediately on key press */
+		if (cur_del && !prev_del)
 		{
-			int del_has_target = (g_forge.grabbed_live_index >= 0) ||
-				(s_grab_mpick.kind != OF_MPICK_NONE) ||
-				(s_hover_mpick.kind != OF_MPICK_NONE);
-			if (!cur_del || !del_has_target)
-			{
-				s_del_hold_start_ms = 0;
-				if (!cur_del)
-					s_del_hold_done = 0;
-			}
-			else if (!s_del_hold_done)
-			{
-				uint32_t now_ms = (uint32_t)system_milliseconds();
-
-				if (s_del_hold_start_ms == 0)
-					s_del_hold_start_ms = now_ms ? now_ms : 1;
-				s_delete_hold_fraction = (float)(now_ms - s_del_hold_start_ms) / (float)FORGE_DELETE_HOLD_MS;
-			}
-		}
-		if (s_delete_hold_fraction >= 1.0f)
-		{
-			s_delete_hold_fraction = 0.0f;
-			s_del_hold_start_ms = 0;
-			s_del_hold_done = 1;
 			if (g_forge.grabbed_live_index >= 0)
 			{
 				if (g_forge.koth_group_placing)
@@ -11501,7 +11474,7 @@ void forge_3d_update(float dt)
 				g_forge.grabbed_object_index = NONE;
 				g_forge.grabbed_is_new_spawn = 0;
 			}
-			else
+			else if (s_grab_mpick.kind != OF_MPICK_NONE || s_hover_mpick.kind != OF_MPICK_NONE)
 			{
 				struct of_mission_pick del_p = (s_grab_mpick.kind != OF_MPICK_NONE) ? s_grab_mpick : s_hover_mpick;
 				char desc[96];
@@ -11533,6 +11506,7 @@ update_prev_keys:
 	prev_g = cur_g;
 	prev_z = cur_z;
 	prev_f = cur_f;
+	prev_del = cur_del;
 	prev_copy = cur_copy;
 	prev_look_settings = cur_look_settings;
 	prev_rot = cur_rot;
@@ -12177,17 +12151,8 @@ void forge_3d_draw_hud(
 			rt.x0 = (short)(cx - 1); rt.y0 = (short)(cy + 6); rt.x1 = (short)(cx + 2); rt.y1 = (short)(cy + 12);
 			draw_quad(&rt, ret_col);
 
-			/* The delete button's hold, filling under the reticle */
-			if (s_delete_hold_fraction > 0.0f)
-			{
-				rt.x0 = (short)(cx - 41); rt.y0 = (short)(cy + 20); rt.x1 = (short)(cx + 41); rt.y1 = (short)(cy + 26);
-				draw_quad(&rt, 0xC0061224u);
-				rt.x0 = (short)(cx - 40); rt.y0 = (short)(cy + 21);
-				rt.x1 = (short)(cx - 40 + (short)(80.0f * s_delete_hold_fraction)); rt.y1 = (short)(cy + 25);
-				draw_quad(&rt, 0xFFFF4040u);
-			}
-			/* and the palette button's, toward MAP SETTINGS (in the reticle's blue) */
-			else if (s_map_settings_hold_fraction > 0.0f)
+			/* The palette button's hold toward MAP SETTINGS (in the reticle's blue) */
+			if (s_map_settings_hold_fraction > 0.0f)
 			{
 				rt.x0 = (short)(cx - 41); rt.y0 = (short)(cy + 20); rt.x1 = (short)(cx + 41); rt.y1 = (short)(cy + 26);
 				draw_quad(&rt, 0xC0061224u);
@@ -12204,7 +12169,7 @@ void forge_3d_draw_hud(
 				char upper_lbl[96];
 				format_clean_uppercase_item_name(g_forge.hovered_object_label, upper_lbl, sizeof(upper_lbl));
 				if (s_hover_mpick.kind != OF_MPICK_NONE)
-					snprintf(buf, sizeof(buf), "%s GRAB %s   HOLD %s DELETE", p_click, upper_lbl, p_del);
+					snprintf(buf, sizeof(buf), "%s GRAB %s   %s DELETE", p_click, upper_lbl, p_del);
 				else
 					snprintf(buf, sizeof(buf), "%s %s   %s SETTINGS   %s COPY", p_click, upper_lbl, p_look_settings, p_copy);
 				draw_ce_menu_str_box(0, font_index, (short)(cx - 210), (short)(cy + 16), (short)(cx + 210), (short)(cy + 42), 2, buf, 0xFFFFFFFFu);
@@ -12305,7 +12270,7 @@ void forge_3d_draw_hud(
 						"%s PLACE  %s %.0fM  %s PITCH/YAW  %s SURFACE",
 						p_click, p_dist, g_forge.grab_distance, p_rot, p_surf);
 					snprintf(line2, sizeof(line2),
-						"%s FLOOR  %s OPTIONS  HOLD %s DELETE  %s CANCEL",
+						"%s FLOOR  %s OPTIONS  %s DELETE  %s CANCEL",
 						p_floor, p_opts, p_del, p_cancel);
 					draw_sized_bottom_pill_bar(
 						font_index, window_x0, window_x1, (short)(window_y1 - 2),
@@ -12322,8 +12287,8 @@ void forge_3d_draw_hud(
 						p_click, p_dist, g_forge.grab_distance, p_floor);
 					snprintf(line2, sizeof(line2),
 						s_grab_mpick.kind == OF_MPICK_TRIG_VOL
-							? "[G] ROTATE 45  HOLD %s DELETE  %s CANCEL"
-							: "HOLD %s DELETE  %s CANCEL",
+							? "[G] ROTATE 45  %s DELETE  %s CANCEL"
+							: "%s DELETE  %s CANCEL",
 						p_del, p_cancel);
 					draw_sized_bottom_pill_bar(
 						font_index, window_x0, window_x1, (short)(window_y1 - 2),

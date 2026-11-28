@@ -28,7 +28,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.1.2"
+    return "1.1.3"
 
 
 def build_release_zip(out_zip: Path) -> None:
@@ -88,6 +88,8 @@ def build_release_zip(out_zip: Path) -> None:
             "(alongside halo.exe, SDL3.dll, brokers.txt, masters.txt, and config.toml).\n\n"
             "Zero existing OpenCE files are overwritten.\n"
             "All OpenForge configs, asset packs, tag caches, and UI assets live inside OpenForge/.\n\n"
+            "New in v1.1.3:\n"
+            "- Removed 800ms Forge Mode hold-to-delete timer: pressing Delete/Backspace deletes immediately\n\n"
             "New in v1.1.2:\n"
             "- Full multi-region/multi-shader 3D Tag Preview (Warthog hull/tires/turret) + 3D Light/Effect/Sound/Sky visualizers\n"
             "- Multiplayer-first Stock Xbox Tag Cache (bloodgulch & MP maps prioritized, never overwritten by SP maps)\n"
