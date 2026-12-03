@@ -1,0 +1,93 @@
+schema_version = 1
+
+[meta]
+id = "odst_drop_firefight"
+name = "ODST Drop Firefight"
+author = "OpenForge Team"
+version = "1.0.0"
+category = "firefight"
+min_openforge_version = "1.6.0"
+vanilla_opence_safe = true
+description = "Wave-paced ODST drop-zone defense template with configurable wave count, intermission delay, HUD alerts, and intensity preset."
+
+[[parameters]]
+key = "wave_limit"
+label = "MAX WAVES"
+type = "int"
+default = 5
+min = 1
+max = 20
+step = 1
+
+[[parameters]]
+key = "wave_pause_sec"
+label = "WAVE PAUSE (SEC)"
+type = "float"
+default = 5.0
+min = 3.0
+max = 20.0
+step = 1.0
+
+[[parameters]]
+key = "hud_banners"
+label = "HUD BANNERS"
+type = "bool"
+default = true
+
+[[parameters]]
+key = "drop_intensity"
+label = "DROP INTENSITY"
+type = "enum"
+options = ["normal", "heroic", "legendary"]
+default = 1
+
+[hud_messages]
+hmt_odst_drop = "ODST DROP ZONE ACTIVE ({{drop_intensity}})!"
+hmt_odst_wave = "NEXT HOSTILE WAVE INBOUND!"
+hmt_odst_clear = "ALL {{wave_limit}} WAVES CLEARED - VICTORY!"
+
+[[starter_kit]]
+kind = "trigger_volume"
+name = "tv_odst_lz"
+offset = [6.0, 0.0, -1.0]
+extents = [10.0, 10.0, 4.0]
+param_int = 0
+
+[[starter_kit]]
+kind = "encounter"
+name = "enc_odst_wave"
+offset = [14.0, 0.0, -1.0]
+extents = [4.0, 4.0, 2.0]
+param_int = 4
+tag_path = "characters\\elite\\elite_major"
+
+[script_template]
+source = """
+(global real of_prof_ready 0.0)
+(global real odst_wave 1.0)
+(global real odst_max {{wave_limit}}.0)
+(global real odst_timer 0.0)
+(global short odst_hud {{hud_banners}})
+
+(script startup odst_init
+  (set of_prof_ready 1.0)
+  (if (= odst_hud 1) (hud_set_help_text hmt_odst_drop))
+)
+
+(script continuous odst_wave_loop
+  (sleep 30)
+  (set odst_timer (+ odst_timer 1.0))
+  (if (>= odst_timer {{wave_pause_sec}})
+    (begin
+      (set odst_timer 0.0)
+      (if (< odst_wave odst_max)
+        (begin
+          (set odst_wave (+ odst_wave 1.0))
+          (if (= odst_hud 1) (hud_set_help_text hmt_odst_wave))
+        )
+        (if (= odst_hud 1) (hud_set_help_text hmt_odst_clear))
+      )
+    )
+  )
+)
+"""

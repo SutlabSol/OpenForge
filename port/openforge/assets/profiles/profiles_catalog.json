@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "repo": "OpenCE-Forge/OpenForge-Script-Hub",
+  "entries": [
+    {
+      "id": "gun_game_classic",
+      "name": "Gun Game Classic",
+      "author": "OpenForge Team",
+      "version": "1.0.0",
+      "category": "arcade",
+      "description": "Classic escalating tier progression with custom HMT HUD banners and configurable starting tier, timer cadence, and weapon set.",
+      "sha256": "297db97488c2ac08b9fd2e1f583ef85fecbe4fc90dc8f9b38e4ecf5dce53c366",
+      "file": "gun_game_classic.ofprofile",
+      "download_url": "https://raw.githubusercontent.com/OpenCE-Forge/OpenForge-Script-Hub/main/profiles/gun_game_classic.ofprofile",
+      "verified_vanilla": true
+    },
+    {
+      "id": "odst_drop_firefight",
+      "name": "ODST Drop Firefight",
+      "author": "OpenForge Team",
+      "version": "1.0.0",
+      "category": "firefight",
+      "description": "Wave-paced ODST drop-zone defense template with configurable wave count, intermission delay, HUD alerts, and intensity preset.",
+      "sha256": "92a9b76337a26ae9e5b1c4b1fd8a9501b9d2ab578b27069c003614362c5543d0",
+      "file": "odst_drop_firefight.ofprofile",
+      "download_url": "https://raw.githubusercontent.com/OpenCE-Forge/OpenForge-Script-Hub/main/profiles/odst_drop_firefight.ofprofile",
+      "verified_vanilla": true
+    }
+  ]
+}

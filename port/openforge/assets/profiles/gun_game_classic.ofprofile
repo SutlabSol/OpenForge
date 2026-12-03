@@ -1,0 +1,101 @@
+schema_version = 1
+
+[meta]
+id = "gun_game_classic"
+name = "Gun Game Classic"
+author = "OpenForge Team"
+version = "1.0.0"
+category = "arcade"
+min_openforge_version = "1.6.0"
+vanilla_opence_safe = true
+description = "Classic escalating tier progression with custom HMT HUD banners and configurable starting tier, timer cadence, and weapon set."
+
+[[parameters]]
+key = "start_tier"
+label = "STARTING TIER"
+type = "int"
+default = 1
+min = 1
+max = 5
+step = 1
+
+[[parameters]]
+key = "tier_interval_sec"
+label = "TIER TIMER (SEC)"
+type = "int"
+default = 30
+min = 15
+max = 120
+step = 5
+
+[[parameters]]
+key = "hud_banners"
+label = "HUD BANNERS"
+type = "bool"
+default = true
+
+[[parameters]]
+key = "weapon_set"
+label = "WEAPON SET"
+type = "enum"
+options = ["classic", "covenant", "heavy"]
+default = 0
+
+[hud_messages]
+hmt_gg_start = "GUN GAME - TIER {{start_tier}} ({{weapon_set}})!"
+hmt_gg_tier = "GUN GAME - PROMOTED TO NEXT WEAPON TIER!"
+hmt_gg_win = "GUN GAME VICTORY - FINAL TIER REACHED!"
+
+[[starter_kit]]
+kind = "trigger_volume"
+name = "tv_gg_arena"
+offset = [6.0, 0.0, -1.0]
+extents = [8.0, 8.0, 4.0]
+param_int = 0
+
+[[starter_kit]]
+kind = "cam_point"
+name = "cam_gg_intro"
+offset = [-4.0, -4.0, 3.0]
+extents = [1.0, 1.0, 1.0]
+param_int = 0
+
+[[tag_hints]]
+group = "weap"
+path = "weapons\\pistol\\pistol"
+required = false
+
+[[tag_hints]]
+group = "weap"
+path = "weapons\\assault rifle\\assault rifle"
+required = false
+
+[script_template]
+source = """
+(global real of_prof_ready 0.0)
+(global real gg_tier {{start_tier}}.0)
+(global real gg_elapsed 0.0)
+(global short gg_hud {{hud_banners}})
+
+(script startup gg_init
+  (set of_prof_ready 1.0)
+  (if (= gg_hud 1) (hud_set_help_text hmt_gg_start))
+)
+
+(script continuous gg_timer_loop
+  (sleep 30)
+  (set gg_elapsed (+ gg_elapsed 1.0))
+  (if (>= gg_elapsed {{tier_interval_sec}}.0)
+    (begin
+      (set gg_elapsed 0.0)
+      (if (< gg_tier 5.0)
+        (begin
+          (set gg_tier (+ gg_tier 1.0))
+          (if (= gg_hud 1) (hud_set_help_text hmt_gg_tier))
+        )
+        (if (= gg_hud 1) (hud_set_help_text hmt_gg_win))
+      )
+    )
+  )
+)
+"""
