@@ -9,6 +9,7 @@
 #include "cseries.h"
 #include "sound/sound_definitions.h"
 #include "openforge_audio_import.h"
+#include "openforge_stock_index.h"
 #include "openforge_engine.h"
 
 #define STB_VORBIS_HEADER_ONLY
@@ -65,6 +66,23 @@ extern int32_t openforge_cb_alloc_custom_tag(
 	uint32_t *out_handle,
 	uint32_t *out_name_addr);
 extern uint32_t openforge_cb_buf_alloc(struct forge_byte_buf *buf, uint32_t size, uint32_t align);
+extern int32_t openforge_cb_import_donor_tag_ex(
+	struct forge_byte_buf *out,
+	uint32_t *io_tag_data_offset,
+	uint32_t scnr_off,
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *donor_map_path_or_null,
+	uint32_t reserve_flags);
+extern int openforge_cb_extract_stock_sound_raw(
+	char const *map_file_path,
+	uint32_t group_tag,
+	char const *tag_path,
+	uint8_t **out_encoded_data,
+	uint32_t *out_encoded_bytes,
+	int *out_compression,
+	int *out_rate,
+	int *out_channels);
 
 #ifdef _WIN32
 #include <xtl.h>
@@ -253,6 +271,179 @@ static uint32_t adpcm_encode_xbox(
 
 	*out_buf = buf;
 	return total_bytes;
+}
+
+static int16_t adpcm_decode_nibble(struct of_adpcm_state *state, uint8_t nibble)
+{
+	int step = s_adpcm_step_table[state->step_index];
+	int diff = step >> 3;
+	if (nibble & 4) diff += step;
+	if (nibble & 2) diff += (step >> 1);
+	if (nibble & 1) diff += (step >> 2);
+	state->predictor += (nibble & 8) ? -diff : diff;
+	if (state->predictor < -32768) state->predictor = -32768;
+	if (state->predictor > 32767) state->predictor = 32767;
+	state->step_index += s_adpcm_index_table[nibble & 7];
+	if (state->step_index < 0) state->step_index = 0;
+	if (state->step_index > ADPCM_STEP_INDEX_MAX) state->step_index = ADPCM_STEP_INDEX_MAX;
+	return (int16_t)state->predictor;
+}
+
+static int adpcm_decode_xbox(
+	uint8_t const *src,
+	uint32_t src_bytes,
+	int channels,
+	int16_t **out_pcm,
+	int32_t *out_frames)
+{
+	uint32_t blk_bytes;
+	int32_t blk_cnt, frames, bi;
+	int16_t *pcm;
+
+	*out_pcm = NULL;
+	*out_frames = 0;
+	if (!src || (channels != 1 && channels != 2))
+		return 0;
+	blk_bytes = (uint32_t)ADPCM_BLOCK_BYTES * (uint32_t)channels;
+	blk_cnt = (int32_t)(src_bytes / blk_bytes);
+	if (blk_cnt <= 0)
+		return 0;
+	frames = blk_cnt * ADPCM_BLOCK_SAMPLES;
+	pcm = (int16_t *)calloc((size_t)frames * (size_t)channels, sizeof(int16_t));
+	if (!pcm)
+		return 0;
+
+	for (bi = 0; bi < blk_cnt; bi++)
+	{
+		uint8_t const *block = src + (uint32_t)bi * blk_bytes;
+		uint8_t const *nibbles = block + 4 * channels;
+		int ch;
+		for (ch = 0; ch < channels; ch++)
+		{
+			struct of_adpcm_state st;
+			uint8_t const *hdr = block + ch * 4;
+			int grp;
+			st.predictor = (int16_t)au_r16(hdr + 0);
+			st.step_index = (int)hdr[2];
+			if (st.step_index < 0) st.step_index = 0;
+			if (st.step_index > ADPCM_STEP_INDEX_MAX) st.step_index = ADPCM_STEP_INDEX_MAX;
+			for (grp = 0; grp < 8; grp++)
+			{
+				uint8_t const *gbytes = nibbles + (grp * channels + ch) * 4;
+				int by;
+				for (by = 0; by < 4; by++)
+				{
+					uint8_t b = gbytes[by];
+					int32_t f0 = bi * ADPCM_BLOCK_SAMPLES + grp * 8 + by * 2;
+					pcm[f0 * channels + ch] = adpcm_decode_nibble(&st, b & 0x0Fu);
+					pcm[(f0 + 1) * channels + ch] = adpcm_decode_nibble(&st, (b >> 4) & 0x0Fu);
+				}
+			}
+		}
+	}
+
+	*out_pcm = pcm;
+	*out_frames = frames;
+	return 1;
+}
+
+static int resolve_stock_sound_map_file(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map_or_null,
+	char *out_path,
+	size_t out_sz)
+{
+	int idx;
+	struct openforge_stock_entry const *e;
+	if (!out_path || out_sz == 0)
+		return 0;
+	out_path[0] = '\0';
+	if (!openforge_stock_index_ready())
+		openforge_stock_index_load_cached_only();
+	idx = openforge_stock_index_find_in_map(group_tag, tag_path, source_map_or_null);
+	if (idx >= 0)
+	{
+		e = openforge_stock_index_get(idx);
+		if (e && e->source_file[0])
+		{
+			snprintf(out_path, out_sz, "%s", e->source_file);
+			return 1;
+		}
+	}
+	if (source_map_or_null && source_map_or_null[0])
+	{
+		static char const *const dirs[3] = { "maps", "build/windows/maps", "custom_maps" };
+		int d;
+		for (d = 0; d < 3; d++)
+		{
+			FILE *tf;
+			snprintf(out_path, out_sz, "%s/%s.map", dirs[d], source_map_or_null);
+			tf = fopen(out_path, "rb");
+			if (tf) { fclose(tf); return 1; }
+		}
+	}
+	return 0;
+}
+
+static int decode_stock_sound_to_pcm(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map_or_null,
+	int16_t **out_pcm,
+	int32_t *out_frames,
+	int *out_ch,
+	int *out_rate)
+{
+	char map_file[512];
+	uint8_t *raw = NULL;
+	uint32_t raw_sz = 0;
+	int comp = 0, rate = 22050, ch = 1;
+	int ok = 0;
+
+	*out_pcm = NULL;
+	*out_frames = 0;
+	if (!resolve_stock_sound_map_file(group_tag, tag_path, source_map_or_null, map_file, sizeof(map_file)))
+		return 0;
+	if (!openforge_cb_extract_stock_sound_raw(map_file, group_tag, tag_path, &raw, &raw_sz, &comp, &rate, &ch))
+		return 0;
+
+	if (comp == 1)
+	{
+		ok = adpcm_decode_xbox(raw, raw_sz, ch, out_pcm, out_frames);
+	}
+	else if (comp == 0 && raw_sz >= 2u * (uint32_t)ch)
+	{
+		int32_t frames = (int32_t)(raw_sz / (2u * (uint32_t)ch));
+		int16_t *pcm = (int16_t *)malloc((size_t)frames * (size_t)ch * sizeof(int16_t));
+		if (pcm)
+		{
+			memcpy(pcm, raw, (size_t)frames * (size_t)ch * sizeof(int16_t));
+			*out_pcm = pcm;
+			*out_frames = frames;
+			ok = 1;
+		}
+	}
+	else if (comp == 3)
+	{
+		int ogg_ch = ch, ogg_rate = rate;
+		int ogg_frames = stb_vorbis_decode_memory(raw, (int)raw_sz, &ogg_ch, &ogg_rate, out_pcm);
+		if (ogg_frames > 0 && *out_pcm)
+		{
+			*out_frames = (int32_t)ogg_frames;
+			ch = ogg_ch;
+			rate = ogg_rate;
+			ok = 1;
+		}
+	}
+
+	free(raw);
+	if (ok)
+	{
+		*out_ch = ch;
+		*out_rate = rate;
+	}
+	return ok;
 }
 
 /* ---------- WAV & OGG decoding */
@@ -714,6 +905,100 @@ int openforge_audio_import_file(
 	return 1;
 }
 
+int openforge_audio_add_stock_tag(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map_or_null,
+	int *out_idx,
+	char *err_buf,
+	size_t err_sz)
+{
+	char const *slash;
+	char base[64], slug[64];
+	int i, slot = -1;
+	int16_t *pcm = NULL;
+	int32_t frames = 0;
+	int ch = 1, rate = 22050;
+
+	if (out_idx) *out_idx = -1;
+	if (err_buf && err_sz > 0) err_buf[0] = '\0';
+	if (!tag_path || !tag_path[0])
+	{
+		if (err_buf) snprintf(err_buf, err_sz, "missing stock tag path");
+		return 0;
+	}
+	if (group_tag != 'snd!' && group_tag != 'lsnd')
+		group_tag = 'snd!';
+
+	slash = strrchr(tag_path, '\\');
+	if (!slash) slash = strrchr(tag_path, '/');
+	snprintf(base, sizeof(base), "%s", slash ? slash + 1 : tag_path);
+	au_slugify(base, slug, sizeof(slug));
+
+	for (i = 0; i < OPENFORGE_MAX_AUDIO_CLIPS; i++)
+	{
+		if (s_clips[i].active &&
+			(_stricmp(s_clips[i].name, slug) == 0 || _stricmp(s_clips[i].tag_path, tag_path) == 0))
+		{
+			slot = i;
+			break;
+		}
+		if (!s_clips[i].active && slot < 0)
+			slot = i;
+	}
+	if (slot < 0)
+	{
+		if (err_buf) snprintf(err_buf, err_sz, "maximum %d audio clips reached", OPENFORGE_MAX_AUDIO_CLIPS);
+		return 0;
+	}
+
+	decode_stock_sound_to_pcm(group_tag, tag_path, source_map_or_null, &pcm, &frames, &ch, &rate);
+
+	free_clip_buffers(&s_clips[slot]);
+	memset(&s_clips[slot], 0, sizeof(s_clips[slot]));
+	s_clips[slot].active = 1;
+	s_clips[slot].is_stock_tag = 1;
+	s_clips[slot].stock_group_tag = group_tag;
+	s_clips[slot].is_looping_music = (group_tag == 'lsnd') ? 1 : 0;
+	snprintf(s_clips[slot].name, sizeof(s_clips[slot].name), "%s", slug);
+	snprintf(s_clips[slot].tag_path, sizeof(s_clips[slot].tag_path), "%s", tag_path);
+	if (source_map_or_null && source_map_or_null[0])
+		snprintf(s_clips[slot].stock_source_map, sizeof(s_clips[slot].stock_source_map), "%s", source_map_or_null);
+	s_clips[slot].sample_rate = rate;
+	s_clips[slot].channels = ch;
+	s_clips[slot].gain = 1.0f;
+	if (pcm && frames > 0)
+	{
+		s_clips[slot].pcm_preview = pcm;
+		s_clips[slot].pcm_frames = (uint32_t)frames;
+		s_clips[slot].preview_rate = rate;
+		s_clips[slot].preview_channels = ch;
+		s_clips[slot].duration_ms = (int32_t)(((double)frames * 1000.0) / (double)rate);
+	}
+	else
+	{
+		s_clips[slot].duration_ms = 2000;
+	}
+
+	if (out_idx) *out_idx = slot;
+	return 1;
+}
+
+int openforge_audio_audition_stock_tag(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map_or_null)
+{
+	int16_t *pcm = NULL;
+	int32_t frames = 0;
+	int ch = 1, rate = 22050, ok;
+	if (!decode_stock_sound_to_pcm(group_tag, tag_path, source_map_or_null, &pcm, &frames, &ch, &rate))
+		return 0;
+	ok = openforge_host_audio_play(pcm, (uint32_t)frames, ch, rate);
+	free(pcm);
+	return ok;
+}
+
 void openforge_audio_remove(int idx)
 {
 	if (idx < 0 || idx >= OPENFORGE_MAX_AUDIO_CLIPS)
@@ -767,9 +1052,16 @@ void openforge_audio_stop_audition(void)
 int openforge_audio_audition(int idx)
 {
 	struct openforge_audio_clip *c = openforge_audio_get_mut(idx);
-	if (!c || !c->pcm_preview || c->pcm_frames == 0)
+	if (!c)
 		return 0;
-	return openforge_host_audio_play(c->pcm_preview, c->pcm_frames, c->preview_channels, c->preview_rate);
+	if (c->pcm_preview && c->pcm_frames > 0)
+		return openforge_host_audio_play(c->pcm_preview, c->pcm_frames, c->preview_channels, c->preview_rate);
+	if (c->is_stock_tag)
+		return openforge_audio_audition_stock_tag(
+			c->stock_group_tag ? c->stock_group_tag : (c->is_looping_music ? 'lsnd' : 'snd!'),
+			c->tag_path,
+			c->stock_source_map[0] ? c->stock_source_map : NULL);
+	return 0;
 }
 
 /* ---------- .ofproj persistence */
@@ -783,9 +1075,20 @@ void openforge_audio_write_ofproj(FILE *f)
 		struct openforge_audio_clip const *c = &s_clips[i];
 		if (!c->active)
 			continue;
-		fprintf(f, "AUDIO_CLIP|%s|%d|%.3f|%s|%s\n",
-			c->name, c->is_looping_music, c->gain,
-			c->source_file, c->subtitle);
+		if (c->is_stock_tag)
+		{
+			uint32_t g = c->stock_group_tag ? c->stock_group_tag : (c->is_looping_music ? 'lsnd' : 'snd!');
+			fprintf(f, "AUDIO_STOCK|%s|%c%c%c%c|%s|%s|%.3f\n",
+				c->name,
+				(char)((g >> 24) & 0xFF), (char)((g >> 16) & 0xFF), (char)((g >> 8) & 0xFF), (char)(g & 0xFF),
+				c->stock_source_map, c->tag_path, c->gain);
+		}
+		else
+		{
+			fprintf(f, "AUDIO_CLIP|%s|%d|%.3f|%s|%s\n",
+				c->name, c->is_looping_music, c->gain,
+				c->source_file, c->subtitle);
+		}
 	}
 }
 
@@ -797,7 +1100,29 @@ int openforge_audio_parse_ofproj_line(char const *line)
 	float gain = 1.0f;
 	char err[128];
 
-	if (!line || strncmp(line, "AUDIO_CLIP|", 11) != 0)
+	if (!line)
+		return 0;
+	if (strncmp(line, "AUDIO_STOCK|", 12) == 0)
+	{
+		uint32_t grp = 'snd!';
+		snprintf(copy, sizeof(copy), "%s", line + 12);
+		p1 = copy;
+		p2 = strchr(p1, '|'); if (!p2) return 1; *p2++ = '\0';
+		p3 = strchr(p2, '|'); if (!p3) return 1; *p3++ = '\0';
+		p4 = strchr(p3, '|'); if (!p4) return 1; *p4++ = '\0';
+		p5 = strchr(p4, '|'); if (p5) *p5++ = '\0';
+		if (strlen(p2) == 4)
+			grp = ((uint32_t)(uint8_t)p2[0] << 24) | ((uint32_t)(uint8_t)p2[1] << 16) | ((uint32_t)(uint8_t)p2[2] << 8) | (uint32_t)(uint8_t)p2[3];
+		gain = p5 ? (float)atof(p5) : 1.0f;
+		if (gain <= 0.0f) gain = 1.0f;
+		if (openforge_audio_add_stock_tag(grp, p4, p3[0] ? p3 : NULL, &idx, err, sizeof(err)) && idx >= 0)
+		{
+			if (p1[0]) snprintf(s_clips[idx].name, sizeof(s_clips[idx].name), "%s", p1);
+			s_clips[idx].gain = gain;
+		}
+		return 1;
+	}
+	if (strncmp(line, "AUDIO_CLIP|", 11) != 0)
 		return 0;
 	snprintf(copy, sizeof(copy), "%s", line + 11);
 	p1 = copy;
@@ -817,12 +1142,16 @@ int openforge_audio_parse_ofproj_line(char const *line)
 
 int openforge_audio_bake_into_ce(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
+	uint32_t *io_tag_data_offset,
 	uint32_t scnr_off,
 	char *err_buf,
 	size_t err_sz)
 {
+	uint32_t tag_data_offset;
 	int i;
+	if (!out || !out->data || !io_tag_data_offset)
+		return 0;
+	tag_data_offset = *io_tag_data_offset;
 	for (i = 0; i < OPENFORGE_MAX_AUDIO_CLIPS; i++)
 	{
 		struct openforge_audio_clip *c = &s_clips[i];
@@ -832,6 +1161,19 @@ int openforge_audio_bake_into_ce(
 
 		if (!c->active)
 			continue;
+
+		if (c->is_stock_tag)
+		{
+			uint32_t grp = c->stock_group_tag ? c->stock_group_tag : (c->is_looping_music ? 'lsnd' : 'snd!');
+			if (openforge_cb_out_find_tag(out, tag_data_offset, grp, c->tag_path) < 0)
+			{
+				openforge_cb_import_donor_tag_ex(
+					out, io_tag_data_offset, scnr_off, grp, c->tag_path,
+					c->stock_source_map[0] ? c->stock_source_map : NULL, 0u);
+				tag_data_offset = *io_tag_data_offset;
+			}
+			continue;
+		}
 
 		/* Lazy reload if buffers were purged */
 		if (!c->adpcm_data && c->source_file[0])

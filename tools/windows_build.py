@@ -367,7 +367,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             "$python -c \"import os, shutil, pathlib; "
             "dst = pathlib.Path('build/windows/OpenForge'); dst.mkdir(parents=True, exist_ok=True); "
             "src = pathlib.Path('port/openforge/assets'); "
-            "[(shutil.copytree(src / d, dst / d, dirs_exist_ok=True) if (src / d).is_dir() else (dst / d).mkdir(exist_ok=True)) for d in ('ui', 'cached_tags', 'custom_tags', 'maps', 'projects', 'backups')]; "
+            "[(shutil.copytree(src / d, dst / d, dirs_exist_ok=True) if (src / d).is_dir() else (dst / d).mkdir(exist_ok=True)) for d in ('ui', 'cached_tags', 'custom_tags', 'maps', 'projects', 'backups', 'profiles')]; "
             "m = src / 'openforge_markers.bin'; "
             "(shutil.copyfile(m, dst / 'openforge_markers.bin') if m.is_file() else None); "
             "pathlib.Path(r'$out').write_text('ok', encoding='utf-8')\""
@@ -493,13 +493,6 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             f"-I{_quote(sdl_include)}",
             f"-I{XDK_INCLUDE}",
         ])
-        for source in openforge_sources():
-            if source.name == "openforge_host_sdl.c":
-                add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
-            elif source.name == "openforge_zstd.c":
-                add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'} -Iport/third_party/zstd/lib -Iport/third_party/zstd/lib/common -w")
-            else:
-                add_object(source, openforge_cflags(game_cflags, ZLIB_DIR))
         win32_cflags = " ".join([
             abi,
             " ".join(WIN32_FLAGS),
@@ -507,6 +500,15 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             f"-I{linux_platform}",
             f"-I{_quote(sdl_include)}",
         ])
+        for source in openforge_sources():
+            if source.name == "openforge_host_sdl.c":
+                add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
+            elif source.name == "openforge_profiles_io.c":
+                add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
+            elif source.name == "openforge_zstd.c":
+                add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'} -Iport/third_party/zstd/lib -Iport/third_party/zstd/lib/common -w")
+            else:
+                add_object(source, openforge_cflags(game_cflags, ZLIB_DIR))
         replaced = set(config.get("replaced_platform_sources", []))
         mbedtls_include = f"-I{MBEDTLS_DIR / 'include'}"
         for source in sorted(linux_platform.glob("*.c")):

@@ -167,6 +167,7 @@ void openforge_env_apply_live(void);
 
 void openforge_env_menu_open(void);
 void openforge_env_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int back);
+int openforge_env_toggle_lightmap_before_after(void);
 void openforge_env_draw_panel(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
 void openforge_env_render_3d(void);
 

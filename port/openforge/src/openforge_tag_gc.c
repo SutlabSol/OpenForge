@@ -3025,19 +3025,33 @@ static uint32_t tg_compute_crc32(struct tg_map_view const *mv)
 	uint32_t crc = 0xFFFFFFFFu;
 	int bi;
 
-	for (bi = 0; bi < mv->bsp_count; bi++)
+	if (!mv->is_mcc)
 	{
-		struct tg_bsp_info const *b = &mv->bsps[bi];
-		if (mv->is_mcc && b->ext_vtx_sz > 0 && b->ext_vtx_off >= 0x800u &&
-			b->ext_vtx_off + b->ext_vtx_sz == b->start)
+		uint32_t checksum_offset = 0x800u;
+		for (bi = 0; bi < mv->bsp_count; bi++)
 		{
-			uint32_t len = (b->start + b->size) - b->ext_vtx_off;
-			if ((uint64_t)b->ext_vtx_off + len <= mv->size)
-				crc = tg_crc32_update(crc, mv->data + b->ext_vtx_off, len);
+			struct tg_bsp_info const *b = &mv->bsps[bi];
+			if ((uint64_t)checksum_offset + b->size <= mv->size)
+				crc = tg_crc32_update(crc, mv->data + checksum_offset, b->size);
+			checksum_offset += b->size;
 		}
-		else if ((uint64_t)b->start + b->size <= mv->size)
+	}
+	else
+	{
+		for (bi = 0; bi < mv->bsp_count; bi++)
 		{
-			crc = tg_crc32_update(crc, mv->data + b->start, b->size);
+			struct tg_bsp_info const *b = &mv->bsps[bi];
+			if (b->ext_vtx_sz > 0 && b->ext_vtx_off >= 0x800u &&
+				b->ext_vtx_off + b->ext_vtx_sz == b->start)
+			{
+				uint32_t len = (b->start + b->size) - b->ext_vtx_off;
+				if ((uint64_t)b->ext_vtx_off + len <= mv->size)
+					crc = tg_crc32_update(crc, mv->data + b->ext_vtx_off, len);
+			}
+			else if ((uint64_t)b->start + b->size <= mv->size)
+			{
+				crc = tg_crc32_update(crc, mv->data + b->start, b->size);
+			}
 		}
 	}
 
@@ -3051,6 +3065,17 @@ static uint32_t tg_compute_crc32(struct tg_map_view const *mv)
 		crc = tg_crc32_update(crc, mv->data + mv->tag_data_offset, mv->tag_data_size);
 
 	return crc;
+}
+
+int openforge_tag_gc_update_crc32_in_buffer(
+	uint8_t *map_buf,
+	uint32_t map_size)
+{
+	struct tg_map_view mv;
+	if (!tg_parse_map_view(map_buf, map_size, &mv, NULL, 0))
+		return 0;
+	tg_w32(map_buf + 0x64u, tg_compute_crc32(&mv));
+	return 1;
 }
 
 /* ---------- Public Safe Delete Entry Point */

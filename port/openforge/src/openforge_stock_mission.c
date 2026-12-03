@@ -48,13 +48,14 @@ struct forge_byte_buf
 };
 
 /* Helpers from openforge_cache_builder.c & openforge_mission.c */
-extern int32_t openforge_cb_import_donor_tag(
+extern int32_t openforge_cb_import_donor_tag_ex(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
+	uint32_t *io_tag_data_offset,
 	uint32_t scnr_off,
 	uint32_t group_tag,
 	char const *tag_path,
-	char const *donor_map_path_or_null);
+	char const *donor_map_path_or_null,
+	uint32_t reserve_flags);
 extern int16_t openforge_cb_ensure_palette(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,
@@ -2121,17 +2122,19 @@ int openforge_stock_mission_parse_ofproj_line(char const *line)
 
 int openforge_stock_mission_bake_into_ce(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
+	uint32_t *io_tag_data_offset,
 	uint32_t scnr_off,
 	char *err_buf,
 	size_t err_sz)
 {
+	uint32_t tag_data_offset;
 	uint32_t scnr_foff;
 	int i, s, k;
 
 	(void)err_buf; (void)err_sz;
-	if (!s_stock.captured || !out || !out->data)
+	if (!s_stock.captured || !out || !out->data || !io_tag_data_offset)
 		return 1;
+	tag_data_offset = *io_tag_data_offset;
 	scnr_foff = tag_data_offset + scnr_off;
 
 	/* 1. Trigger Volumes (in-place patch preserving slot indices) */
@@ -2157,11 +2160,15 @@ int openforge_stock_mission_bake_into_ce(
 				else
 				{
 					float cy = cosf(sv->yaw), sy = sinf(sv->yaw);
-					sm_wf32(eo + 0x30u, cy); sm_wf32(eo + 0x34u, sy); sm_wf32(eo + 0x38u, 0.0f);
+					float fx = cy, fy = sy, lx = -sy, ly = cy;
+					float hx = sv->extents[0] * 0.5f;
+					float hy = sv->extents[1] * 0.5f;
+					float hz = sv->extents[2] * 0.5f;
+					sm_wf32(eo + 0x30u, fx); sm_wf32(eo + 0x34u, fy); sm_wf32(eo + 0x38u, 0.0f);
 					sm_wf32(eo + 0x3Cu, 0.0f); sm_wf32(eo + 0x40u, 0.0f); sm_wf32(eo + 0x44u, 1.0f);
-					sm_wf32(eo + 0x48u, sv->pos[0] - sv->extents[0] * 0.5f);
-					sm_wf32(eo + 0x4Cu, sv->pos[1] - sv->extents[1] * 0.5f);
-					sm_wf32(eo + 0x50u, sv->pos[2] - sv->extents[2] * 0.5f);
+					sm_wf32(eo + 0x48u, sv->pos[0] - fx * hx - lx * hy);
+					sm_wf32(eo + 0x4Cu, sv->pos[1] - fy * hx - ly * hy);
+					sm_wf32(eo + 0x50u, sv->pos[2] - hz);
 					sm_wf32(eo + 0x54u, sv->extents[0]);
 					sm_wf32(eo + 0x58u, sv->extents[1]);
 					sm_wf32(eo + 0x5Cu, sv->extents[2]);
@@ -2182,10 +2189,12 @@ int openforge_stock_mission_bake_into_ce(
 			int16_t new_pal = -1;
 			if (ss->override_actor_path[0])
 			{
-				int32_t actv_idx = openforge_cb_import_donor_tag(
-					out, tag_data_offset, scnr_off,
+				int32_t actv_idx = openforge_cb_import_donor_tag_ex(
+					out, io_tag_data_offset, scnr_off,
 					'actv', ss->override_actor_path,
-					ss->override_actor_source_map[0] ? ss->override_actor_source_map : NULL);
+					ss->override_actor_source_map[0] ? ss->override_actor_source_map : NULL,
+					0u);
+				tag_data_offset = *io_tag_data_offset;
 				scnr_foff = tag_data_offset + scnr_off;
 				if (actv_idx >= 0)
 				{

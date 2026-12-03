@@ -36,6 +36,7 @@ extern "C" {
 #define OPENFORGE_MAX_TRIG_ACTIONS      6
 #define OPENFORGE_MAX_NAMED_OBJS       64
 #define OPENFORGE_MAX_CHANNEL_LINKS    64
+#define OPENFORGE_MAX_ZOMBIE_STATIONS  32
 
 #define OF_DIFF_EASY      0
 #define OF_DIFF_NORMAL    1
@@ -74,7 +75,8 @@ struct of_squad_diff_profile
 
 enum openforge_mission_tab
 {
-	OPENFORGE_MISSION_TAB_STOCK_MAP = 0,
+	OPENFORGE_MISSION_TAB_MODE = 0,
+	OPENFORGE_MISSION_TAB_STOCK_MAP,
 	OPENFORGE_MISSION_TAB_TRIGGERS,
 	OPENFORGE_MISSION_TAB_AI,
 	OPENFORGE_MISSION_TAB_CUTSCENES,
@@ -83,6 +85,40 @@ enum openforge_mission_tab
 	OPENFORGE_MISSION_TAB_BSP_FLOW,
 	OPENFORGE_MISSION_TAB_HALOSCRIPT,
 	OPENFORGE_MISSION_TAB_COUNT
+};
+
+enum openforge_map_mode
+{
+	OF_MODE_STANDARD_MP = 0,
+	OF_MODE_CAMPAIGN = 1,
+	OF_MODE_FIREFIGHT = 2,
+	OF_MODE_ZOMBIES = 3,
+	OF_MODE_CUSTOM_PROFILE = 4,
+	OF_MODE_COUNT = 5
+};
+
+enum openforge_zombie_station_kind
+{
+	OF_ZST_BARRICADE = 0,
+	OF_ZST_BUY_DOOR = 1,
+	OF_ZST_WALL_BUY = 2,
+	OF_ZST_MYSTERY_BOX = 3,
+	OF_ZST_POWER_SWITCH = 4,
+	OF_ZST_JUGGERNOG = 5,
+	OF_ZST_RESUPPLY = 6,
+	OF_ZST_KIND_COUNT = 7
+};
+
+struct openforge_zombie_station
+{
+	int active;
+	int kind;
+	char name[32];
+	float pos[3];
+	float yaw;
+	int cost;
+	int zone_id;       /* 1 = Zone 1 (open at start), 2 = Zone 2, 3 = Zone 3 */
+	int weapon_preset; /* 0=Shotgun, 1=Sniper, 2=Rocket, 3=Needler, 4=Plasma Rifle */
 };
 
 enum openforge_trig_cond_type
@@ -303,6 +339,19 @@ struct openforge_mission_state
 	char next_level_name[64];
 	char custom_hsc_path[256];
 
+	/* Game-Mode Template & Zombies Survival Config */
+	int map_mode;               /* enum openforge_map_mode */
+	int wave_count;             /* 1..20 (ignored if endless_mode == 1) */
+	int endless_mode;           /* 1 = endless waves */
+	int z_start_points;         /* default 500 */
+	int z_kill_points;          /* default 100 */
+	int z_wave_bonus;           /* default 500 */
+	int z_archetype;            /* 0=Flood Combat+Infect, 1=Flood Pure, 2=Covenant Horde */
+	int z_boss_interval;        /* default 5 */
+	char active_profile_id[64];
+	char active_profile_path[260];
+	struct openforge_zombie_station z_stations[OPENFORGE_MAX_ZOMBIE_STATIONS];
+
 	struct openforge_trigger_volume_entry volumes[OPENFORGE_MAX_TRIG_VOLUMES];
 	struct openforge_ai_encounter_entry encounters[OPENFORGE_MAX_ENCOUNTERS];
 	struct openforge_ai_cmd_list_entry cmd_lists[OPENFORGE_MAX_CMD_LISTS];
@@ -327,6 +376,7 @@ void openforge_mission_menu_open(void);
 void openforge_mission_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int back);
 void openforge_mission_subtab_step(int dir);
 void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
+void openforge_mission_draw_3d_labels(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
 void openforge_mission_render_3d(void);
 
 /* Phase 8 Campaign Forge Sandbox, Single-Trigger Chain Test, & Rapid Channel Test */
@@ -348,8 +398,15 @@ enum of_mission_pick_kind
 	OF_MPICK_TRIG_VOL = 1,
 	OF_MPICK_CAM_POINT = 2,
 	OF_MPICK_CUTSCENE_FLAG = 3,
-	OF_MPICK_WAYPOINT = 4
+	OF_MPICK_WAYPOINT = 4,
+	OF_MPICK_AI_START = 5,
+	OF_MPICK_AI_FIRE_POS = 6,
+	OF_MPICK_ZOMBIE_STATION = 7
 };
+
+void openforge_mission_apply_mode_template(int mode, int spawn_starter_kit);
+int openforge_mission_add_zombie_station_here(int kind, int cost, int zone_id, int weapon_preset);
+void openforge_mission_open_mode_tab(void);
 
 struct of_mission_pick
 {
@@ -396,7 +453,7 @@ int openforge_mission_parse_ofproj_line(char const *line);
 /* Vanilla CE v609 Scenario & HaloScript Baker */
 int openforge_mission_bake_into_ce(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
+	uint32_t *io_tag_data_offset,
 	uint32_t scnr_off,
 	char const *base_map_path,
 	char *err_buf,

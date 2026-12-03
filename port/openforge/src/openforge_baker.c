@@ -35,8 +35,12 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_engine.h"
 #include "openforge_ui_panels.h"
 #include "openforge_mcc_hud_fix.h"
+#include "openforge_mcc_bitm.h"
 #include "openforge_stock_index.h"
 #include "openforge_tag_gc.h"
+#include "openforge_debug.h"
+#include "openforge_lightmap.h"
+#include "openforge_profiles.h"
 
 #include <math.h>
 
@@ -84,6 +88,11 @@ extern int forge_map_settings_save_lines(char *text, unsigned long text_size);
 extern int forge_volumes_save_lines(char *text, unsigned long text_size);
 extern int forge_ai_routes_save_lines(char *text, unsigned long text_size);
 extern int forge_sections_count(void);
+extern int forge_sections_available(void);
+extern int forge_sections_loaded(void);
+extern void forge_map_settings_level_loading(char const *saved_state_text);
+extern void forge_volumes_load_line(char const *line);
+extern void forge_ai_routes_load_line(char const *line);
 
 static char s_baker_last_error[512];
 
@@ -218,27 +227,20 @@ static int of_atomic_write_with_backups(char const *dst_path, uint8_t const *dat
 	return 1;
 }
 
-static void of_write_ofproj(
-	char const *dst_map_path,
+int openforge_baker_write_ofproj_path(
+	char const *proj_path,
 	char const *src_map_path,
 	char const *output_map_name,
 	struct forge_scenario_edit_state const *edits)
 {
-	char proj_path[560];
-	char *dot;
 	FILE *f;
 	int32_t i;
 
-	snprintf(proj_path, sizeof(proj_path), "%s", dst_map_path);
-	dot = strrchr(proj_path, '.');
-	if (dot)
-		snprintf(dot, sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
-	else
-		strncat(proj_path, ".ofproj", sizeof(proj_path) - strlen(proj_path) - 1);
-
+	if (!proj_path || !proj_path[0])
+		return 0;
 	f = fopen(proj_path, "wb");
 	if (!f)
-		return;
+		return 0;
 	fprintf(f, "[OpenForge Project]\r\nversion=%s\r\nmap=%s\r\nbase=%s\r\nplaced=%d\r\nvariants=%d\r\n",
 		OPENFORGE_VERSION_STRING,
 		output_map_name ? output_map_name : "",
@@ -340,6 +342,124 @@ static void of_write_ofproj(
 	openforge_tag_gc_write_ofproj(f);
 	openforge_mission_write_ofproj(f);
 	fclose(f);
+	return 1;
+}
+
+static void of_write_ofproj(
+	char const *dst_map_path,
+	char const *src_map_path,
+	char const *output_map_name,
+	struct forge_scenario_edit_state const *edits)
+{
+	char proj_path[560];
+	char *dot;
+
+	snprintf(proj_path, sizeof(proj_path), "%s", dst_map_path);
+	dot = strrchr(proj_path, '.');
+	if (dot)
+		snprintf(dot, sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
+	else
+		strncat(proj_path, ".ofproj", sizeof(proj_path) - strlen(proj_path) - 1);
+
+	openforge_baker_write_ofproj_path(proj_path, src_map_path, output_map_name, edits);
+}
+
+int openforge_baker_load_ofproj_studio_state(char const *proj_path)
+{
+	FILE *f;
+	long sz;
+	char *txt;
+	char *cur;
+
+	if (!proj_path || !proj_path[0])
+		return 0;
+	f = fopen(proj_path, "rb");
+	if (!f)
+		return 0;
+	if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || sz >= 4L * 1024L * 1024L || fseek(f, 0, SEEK_SET) != 0)
+	{
+		fclose(f);
+		return 0;
+	}
+	txt = (char *)malloc((size_t)sz + 1u);
+	if (!txt)
+	{
+		fclose(f);
+		return 0;
+	}
+	if (fread(txt, 1, (size_t)sz, f) != (size_t)sz)
+	{
+		free(txt);
+		fclose(f);
+		return 0;
+	}
+	txt[sz] = '\0';
+	fclose(f);
+
+	forge_map_settings_level_loading(txt);
+	openforge_variants_clear();
+	openforge_tag_gc_reset();
+	openforge_env_level_reset();
+	openforge_mission_level_reset();
+	openforge_audio_level_reset();
+	openforge_stock_mission_reset();
+
+	cur = txt;
+	while (*cur)
+	{
+		char *eol = strpbrk(cur, "\r\n");
+		if (eol) *eol = '\0';
+		if (cur[0])
+		{
+			if (strncmp(cur, "VARIANT|", 8) == 0)
+			{
+				char vname[64] = "", vpath[256] = "";
+				unsigned long vgrp = 0;
+				float vscale = 1.0f, vhp = 1.0f, vsh = 1.0f, vsp = 1.0f, vdmg = 1.0f;
+				int vresp = 0;
+				unsigned int vcol = 0, vphys = 0;
+				if (sscanf(cur + 8, "%63[^|]|0x%lx|%255[^|]|%f|%f|%f|%f|%f|%d|%u|%u",
+						vname, &vgrp, vpath, &vscale, &vhp, &vsh, &vsp, &vdmg, &vresp, &vcol, &vphys) == 11)
+				{
+					int vidx = -1;
+					if (openforge_variants_create_from_source(vname, (uint32_t)vgrp, vpath, 0, vscale, &vidx) && vidx >= 0)
+					{
+						struct openforge_variant_entry *ve = openforge_variants_get_mut(vidx);
+						if (ve)
+						{
+							ve->scale = vscale;
+							ve->health_mult = vhp;
+							ve->shield_mult = vsh;
+							ve->speed_mult = vsp;
+							ve->damage_mult = vdmg;
+							ve->respawn_seconds = (int16_t)vresp;
+							ve->color_perm = (uint8_t)vcol;
+							ve->physics_mode = (uint8_t)vphys;
+						}
+					}
+				}
+			}
+			else if (strncmp(cur, "VOLUME|", 7) == 0)
+			{
+				forge_volumes_load_line(cur);
+			}
+			else if (strncmp(cur, "AI_ROUTE|", 9) == 0)
+			{
+				forge_ai_routes_load_line(cur);
+			}
+			else if (!openforge_tag_gc_parse_ofproj_line(cur) &&
+					 !openforge_env_parse_ofproj_line(cur))
+			{
+				openforge_mission_parse_ofproj_line(cur);
+			}
+		}
+		if (!eol) break;
+		cur = eol + 1;
+		while (*cur == '\r' || *cur == '\n') cur++;
+	}
+
+	free(txt);
+	return 1;
 }
 
 /* ---------- slug helper & variant cloning */
@@ -601,7 +721,6 @@ int openforge_baker_bake_file(
 
 	if (version == CACHE_FILE_VERSION_XBOX)
 	{
-		require_self_contained = 1;
 		if (!openforge_transcode_xbox_v5_to_ce_v609(
 				src_bytes, src_size, &ce_base, &ce_base_size, s_baker_last_error, sizeof(s_baker_last_error)))
 		{
@@ -661,8 +780,12 @@ int openforge_baker_bake_file(
 		return 0;
 	}
 
+	require_self_contained = (version == CACHE_FILE_VERSION_XBOX) ? 1 : 0;
+
 	if (!openforge_validate_ce_map_buffer_ex(
-			baked_buf, baked_size, output_map_name, src_dir, require_self_contained,
+			baked_buf, baked_size, output_map_name,
+			src_dir,
+			require_self_contained,
 			s_baker_last_error, sizeof(s_baker_last_error)))
 	{
 		free(baked_buf);
@@ -681,6 +804,327 @@ int openforge_baker_bake_file(
 
 	if (write_ofproj)
 		of_write_ofproj(dst_map_path, src_map_path, output_map_name, edits);
+	return 1;
+}
+
+/* ---------- CLI self-test: --openforge-mcc-asset-test ---------- */
+
+static int openforge_mcc_asset_run_self_test(char *err, size_t err_cap)
+{
+	static char const *const k_b30_path =
+		"C:\\Program Files (x86)\\Steam\\steamapps\\workshop\\content\\976730\\2945040447\\maps\\b30_evolved.map";
+	static char const *const k_bg_path = "maps\\bloodgulch.map";
+	int has_b30 = 0, has_bg = 0;
+
+	/* Part A: Synthetic bitmap decode, NPOT, DXT1 trim & Xbox HW pack checks */
+	{
+		static uint8_t const k_bc7_block[16] = {
+			0x40u, 0x00u, 0x00u, 0x00u, 0x00u, 0xFFu, 0xFFu, 0xFFu,
+			0xFFu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u
+		};
+		int16_t out_fmt = 0, out_mips = 0;
+		uint16_t out_flags = 0;
+		uint8_t *out_px = NULL;
+		uint32_t out_sz = 0;
+		int to_argb = 0;
+		uint8_t npot_src[144];
+		int16_t dxt_mips = 4;
+		uint32_t hw_sz = 0;
+		uint8_t *hw_px = NULL;
+		uint16_t hw_flags = 0;
+
+		if (!of_mcc_bitm_convert_to_ce(
+				4, 4, 1, 0, 18, 0, 0x00u,
+				k_bc7_block, sizeof(k_bc7_block),
+				OF_MCC_CH_ORDINARY, 0,
+				&out_fmt, &out_flags, &out_mips, &out_px, &out_sz, &to_argb) ||
+			!out_px || out_fmt != 11 || !(out_flags & 0x80u) || (out_flags & 0x08u) || out_sz != 64u)
+		{
+			free(out_px);
+			snprintf(err, err_cap, "Part A BC7 convert check failed (fmt=%d flags=0x%X sz=%lu)",
+				(int)out_fmt, (unsigned)out_flags, (unsigned long)out_sz);
+			return 0;
+		}
+
+		hw_flags = (uint16_t)(out_flags & ~0x80u);
+		hw_sz = of_mcc_bitm_get_hw_alloc_size(4, 4, 1, 0, out_fmt, out_mips, hw_flags, out_sz);
+		hw_px = (uint8_t *)malloc(hw_sz ? hw_sz : 128u);
+		if (!hw_px || hw_sz < 64u ||
+			!of_mcc_bitm_pack_for_xbox_hw(4, 4, 1, 0, out_fmt, out_mips, &hw_flags, out_px, out_sz, hw_px, hw_sz) ||
+			!(hw_flags & 0x08u) || (hw_flags & 0x80u))
+		{
+			free(hw_px);
+			free(out_px);
+			snprintf(err, err_cap, "Part A Xbox HW pack check failed (hw_sz=%lu hw_flags=0x%X)",
+				(unsigned long)hw_sz, (unsigned)hw_flags);
+			return 0;
+		}
+		free(hw_px);
+		free(out_px);
+		out_px = NULL;
+
+		memset(npot_src, 0x7Fu, sizeof(npot_src));
+		if (!of_mcc_bitm_convert_to_ce(
+				6, 6, 1, 0, 11, 0, 0x08u,
+				npot_src, sizeof(npot_src),
+				OF_MCC_CH_ORDINARY, 0,
+				&out_fmt, &out_flags, &out_mips, &out_px, &out_sz, &to_argb) ||
+			!out_px || (out_flags & 0x08u) || out_sz != 144u)
+		{
+			free(out_px);
+			snprintf(err, err_cap, "Part A NPOT convert check failed (flags=0x%X sz=%lu)",
+				(unsigned)out_flags, (unsigned long)out_sz);
+			return 0;
+		}
+		free(out_px);
+		out_px = NULL;
+
+		of_mcc_bitm_trim_dxt1_mips(16, 16, 1, 0, 14, 0x00u, 170u, &dxt_mips);
+		if (dxt_mips != 2)
+		{
+			snprintf(err, err_cap, "Part A DXT1 mip trim check failed (got %d, expected 2)", (int)dxt_mips);
+			return 0;
+		}
+	}
+
+	{
+		FILE *f_b30 = fopen(k_b30_path, "rb");
+		if (f_b30) { has_b30 = 1; fclose(f_b30); }
+		FILE *f_bg = fopen(k_bg_path, "rb");
+		if (f_bg) { has_bg = 1; fclose(f_bg); }
+	}
+
+	/* Part B: Real MCC companion auto-discovery on b30_evolved phantom */
+	if (has_b30)
+	{
+		int cnt, i, phantom_idx = -1, comp_cnt = 0;
+		int *comps = (int *)malloc(128u * sizeof(int));
+		int has_gun_door = 0, has_troop_door = 0, has_gravlift = 0, has_cannon = 0;
+		int seen_vehi = 0, seen_actv_bipd = 0;
+
+		if (!comps || !openforge_map_inspect_open(k_b30_path, "b30_evolved.map"))
+		{
+			free(comps);
+			snprintf(err, err_cap, "Part B failed to inspect b30_evolved.map");
+			return 0;
+		}
+		cnt = openforge_map_inspect_count();
+		for (i = 0; i < cnt; i++)
+		{
+			struct openforge_stock_entry const *e = openforge_map_inspect_get(i);
+			if (e && e->group_tag == 'vehi' &&
+				_stricmp(e->tag_path, "cmt\\vehicles\\evolved\\phantom\\vehicles\\phantom") == 0)
+			{
+				phantom_idx = i;
+				break;
+			}
+		}
+		if (phantom_idx < 0)
+		{
+			openforge_map_inspect_close();
+			free(comps);
+			snprintf(err, err_cap, "Part B phantom vehicle not found in b30_evolved.map");
+			return 0;
+		}
+		comp_cnt = openforge_map_inspect_expand_related(&phantom_idx, 1, comps, 128);
+		for (i = 0; i < comp_cnt; i++)
+		{
+			struct openforge_stock_entry const *ce = openforge_map_inspect_get(comps[i]);
+			if (!ce) continue;
+			if (ce->group_tag == 'vehi') seen_vehi = 1;
+			if (ce->group_tag == 'actv' || ce->group_tag == 'bipd' || ce->group_tag == 'weap') seen_actv_bipd = 1;
+			if (strstr(ce->tag_path, "phantom_gun_door")) has_gun_door = 1;
+			if (strstr(ce->tag_path, "phantom_troop_door_lite")) has_troop_door = 1;
+			if (strstr(ce->tag_path, "phantom_gravlift")) has_gravlift = 1;
+			if (strstr(ce->tag_path, "cannon_head") || strstr(ce->tag_path, "phantom_cannon")) has_cannon = 1;
+		}
+		openforge_map_inspect_close();
+		free(comps);
+		if (comp_cnt < 6 || !seen_vehi || !seen_actv_bipd ||
+			!has_gun_door || !has_troop_door || !has_gravlift || !has_cannon)
+		{
+			snprintf(err, err_cap,
+				"Part B phantom companion check failed (cnt=%d vehi=%d actv_bipd=%d gd=%d td=%d gl=%d can=%d)",
+				comp_cnt, seen_vehi, seen_actv_bipd, has_gun_door, has_troop_door, has_gravlift, has_cannon);
+			return 0;
+		}
+	}
+
+	/* Part C: Real MCC-into-Bloodgulch CE bake & strict OpenCE validator */
+	if (has_b30 && has_bg)
+	{
+		char const *tmp_map = "_tmp_mcc_asset.map";
+		char const *tmp_proj = "_tmp_mcc_asset.ofproj";
+		char const *tmp_txt = "_tmp_mcc_asset.txt";
+		char const *tmp_bmp = "_tmp_mcc_asset.bmp";
+		struct forge_scenario_edit_state *edits;
+		char bake_err[512] = "";
+		uint8_t *out_bytes = NULL;
+		uint32_t out_size = 0;
+		uint32_t toff, tcnt, i;
+		int bc7_found = 0, swizzled_found = 0;
+		int found_wraith_mod2 = 0, wraith_local_ok = 0;
+		int found_cmt_antr = 0, bad_antr_flags = 0;
+		int found_hud_spec = 0;
+
+		remove(tmp_map); remove(tmp_proj); remove(tmp_txt); remove(tmp_bmp);
+		openforge_stock_index_scan(0);
+		openforge_stock_index_register_temp_entry('vehi', "cmt\\vehicles\\evolved\\wraith\\vehicles\\wraith_mortar", "b30_evolved", k_b30_path, _openforge_fmt_mcc_v13);
+		openforge_stock_index_register_temp_entry('weap', "cmt\\weapons\\evolved\\carbine\\carbine", "b30_evolved", k_b30_path, _openforge_fmt_mcc_v13);
+		openforge_stock_index_register_temp_entry('vehi', "cmt\\vehicles\\evolved\\phantom\\vehicles\\phantom", "b30_evolved", k_b30_path, _openforge_fmt_mcc_v13);
+
+		edits = (struct forge_scenario_edit_state *)calloc(1, sizeof(*edits));
+		if (!edits)
+		{
+			snprintf(err, err_cap, "Part C OOM allocating edit state");
+			return 0;
+		}
+		openforge_variants_clear();
+		openforge_env_level_reset();
+		openforge_tag_gc_reset();
+		openforge_mission_level_reset();
+		openforge_stock_mission_reset();
+		openforge_audio_level_reset();
+
+		edits->placed_object_count = 3;
+		edits->placed_objects[0].active = 1;
+		edits->placed_objects[0].category = _forge_object_vehicle;
+		edits->placed_objects[0].group_tag = 'vehi';
+		snprintf(edits->placed_objects[0].tag_path, FORGE_TAG_PATH_MAX, "cmt\\vehicles\\evolved\\wraith\\vehicles\\wraith_mortar");
+		edits->placed_objects[0].x = 40.0f; edits->placed_objects[0].y = -80.0f; edits->placed_objects[0].z = 2.0f;
+		edits->placed_objects[0].scale = 1.0f;
+
+		edits->placed_objects[1].active = 1;
+		edits->placed_objects[1].category = _forge_object_weapon;
+		edits->placed_objects[1].group_tag = 'weap';
+		snprintf(edits->placed_objects[1].tag_path, FORGE_TAG_PATH_MAX, "cmt\\weapons\\evolved\\carbine\\carbine");
+		edits->placed_objects[1].x = 44.0f; edits->placed_objects[1].y = -82.0f; edits->placed_objects[1].z = 2.0f;
+		edits->placed_objects[1].scale = 1.0f;
+
+		edits->placed_objects[2].active = 1;
+		edits->placed_objects[2].category = _forge_object_vehicle;
+		edits->placed_objects[2].group_tag = 'vehi';
+		snprintf(edits->placed_objects[2].tag_path, FORGE_TAG_PATH_MAX, "cmt\\vehicles\\evolved\\phantom\\vehicles\\phantom");
+		edits->placed_objects[2].x = 48.0f; edits->placed_objects[2].y = -86.0f; edits->placed_objects[2].z = 4.0f;
+		edits->placed_objects[2].scale = 1.0f;
+
+		if (!openforge_baker_bake_file(k_bg_path, edits, "_tmp_mcc_asset", tmp_map, 0, bake_err, sizeof(bake_err)))
+		{
+			free(edits);
+			remove(tmp_map); remove(tmp_proj); remove(tmp_txt); remove(tmp_bmp);
+			snprintf(err, err_cap, "Part C bake failed: %s", bake_err[0] ? bake_err : "(unknown)");
+			return 0;
+		}
+		free(edits);
+
+		if (!openforge_validate_ce_map_file(tmp_map, bake_err, sizeof(bake_err)) ||
+			!of_read_entire_file(tmp_map, &out_bytes, &out_size))
+		{
+			free(out_bytes);
+			remove(tmp_map); remove(tmp_proj); remove(tmp_txt); remove(tmp_bmp);
+			snprintf(err, err_cap, "Part C CE validator failed: %s", bake_err[0] ? bake_err : "(unknown)");
+			return 0;
+		}
+
+		toff = b_r32(out_bytes + 0x10u);
+		tcnt = (toff + 0x28u <= out_size) ? b_r32(out_bytes + toff + 0x0Cu) : 0u;
+		for (i = 0; i < tcnt && toff + 0x28u + (i + 1u) * 32u <= out_size; i++)
+		{
+			uint32_t io = toff + 0x28u + i * 32u;
+			uint32_t grp = b_r32(out_bytes + io + 0x00u);
+			uint32_t naddr = b_r32(out_bytes + io + 0x10u);
+			uint32_t daddr = b_r32(out_bytes + io + 0x14u);
+			uint32_t ext = b_r32(out_bytes + io + 0x18u);
+			char const *tname = (naddr >= OF_CE_TAG_BASE && toff + (naddr - OF_CE_TAG_BASE) < out_size)
+				? (char const *)(out_bytes + toff + (naddr - OF_CE_TAG_BASE))
+				: "";
+			uint32_t tfoff = (daddr >= OF_CE_TAG_BASE) ? (toff + (daddr - OF_CE_TAG_BASE)) : out_size;
+
+			if (ext != 0u || tfoff >= out_size)
+				continue;
+
+			if (grp == 'bitm' && tfoff + 0x6Cu <= out_size)
+			{
+				int32_t bd_cnt = b_rs32(out_bytes + tfoff + 0x60u);
+				uint32_t bd_addr = b_r32(out_bytes + tfoff + 0x64u);
+				if (strstr(tname, "__mcc_meter") || strstr(tname, "__mcc_multi") || strstr(tname, "__mcc_ch_guard"))
+					found_hud_spec = 1;
+				if (bd_cnt > 0 && bd_addr >= OF_CE_TAG_BASE)
+				{
+					uint32_t bd_arr = toff + (bd_addr - OF_CE_TAG_BASE);
+					int32_t bi;
+					for (bi = 0; bi < bd_cnt && bd_arr + (uint32_t)(bi + 1) * 48u <= out_size; bi++)
+					{
+						uint32_t bfoff = bd_arr + (uint32_t)bi * 48u;
+						uint16_t bfmt = b_r16(out_bytes + bfoff + 0x0Cu);
+						uint16_t bflg = b_r16(out_bytes + bfoff + 0x0Eu);
+						if (bfmt == 18u) bc7_found++;
+						if (bflg & 0x08u) swizzled_found++;
+					}
+				}
+			}
+			else if (grp == 'mod2' && strstr(tname, "wraith_mortar") != NULL && tfoff + 0xDCu <= out_size)
+			{
+				uint32_t mflags = b_r32(out_bytes + tfoff + 0x00u);
+				int32_t gcnt = b_rs32(out_bytes + tfoff + 0xD0u);
+				uint32_t gaddr = b_r32(out_bytes + tfoff + 0xD4u);
+				found_wraith_mod2 = 1;
+				if ((mflags & 0x02u) != 0u && gcnt > 0 && gaddr >= OF_CE_TAG_BASE)
+				{
+					uint32_t garr = toff + (gaddr - OF_CE_TAG_BASE);
+					int32_t gi;
+					wraith_local_ok = 1;
+					for (gi = 0; gi < gcnt && garr + (uint32_t)(gi + 1) * 48u <= out_size; gi++)
+					{
+						uint32_t gfoff = garr + (uint32_t)gi * 48u;
+						int32_t pcnt = b_rs32(out_bytes + gfoff + 0x24u);
+						uint32_t paddr = b_r32(out_bytes + gfoff + 0x28u);
+						if (pcnt > 0 && paddr >= OF_CE_TAG_BASE)
+						{
+							uint32_t parr = toff + (paddr - OF_CE_TAG_BASE);
+							int32_t pi;
+							for (pi = 0; pi < pcnt && parr + (uint32_t)(pi + 1) * 132u <= out_size; pi++)
+							{
+								if (out_bytes[parr + (uint32_t)pi * 132u + 0x6Bu] > 22u)
+									wraith_local_ok = 0;
+							}
+						}
+					}
+				}
+			}
+			else if (grp == 'antr' && strstr(tname, "cmt\\") != NULL && tfoff + 0x80u <= out_size)
+			{
+				int32_t acnt = b_rs32(out_bytes + tfoff + 0x74u);
+				uint32_t aaddr = b_r32(out_bytes + tfoff + 0x78u);
+				found_cmt_antr++;
+				if (acnt > 0 && aaddr >= OF_CE_TAG_BASE)
+				{
+					uint32_t abase = toff + (aaddr - OF_CE_TAG_BASE);
+					int32_t ai;
+					for (ai = 0; ai < acnt && abase + (uint32_t)(ai + 1) * 180u <= out_size; ai++)
+					{
+						if (b_r16(out_bytes + abase + (uint32_t)ai * 180u + 0x3Au) & 0x0002u)
+							bad_antr_flags++;
+					}
+				}
+			}
+		}
+
+		free(out_bytes);
+		remove(tmp_map); remove(tmp_proj); remove(tmp_txt); remove(tmp_bmp);
+
+		if (bc7_found > 0 || swizzled_found > 0 || !found_wraith_mod2 || !wraith_local_ok ||
+			found_cmt_antr == 0 || bad_antr_flags > 0 || !found_hud_spec)
+		{
+			snprintf(err, err_cap,
+				"Part C invariant fail (bc7=%d swz=%d wraith=%d/%d antr=%d bad_antr=%d hud_spec=%d)",
+				bc7_found, swizzled_found, found_wraith_mod2, wraith_local_ok,
+				found_cmt_antr, bad_antr_flags, found_hud_spec);
+			return 0;
+		}
+	}
+
+	snprintf(err, err_cap, "Part A synthetic bitm OK; b30=%d bg=%d", has_b30, has_bg);
 	return 1;
 }
 
@@ -757,6 +1201,19 @@ int openforge_baker_cli_maybe_run(void)
 				printf("OPENFORGE MCC HUD TEST PASS\n");
 				exit(0);
 			}
+			if (strcmp(argv[i], "--openforge-mcc-asset-test") == 0)
+			{
+				char asset_err[512] = "";
+				int pass = openforge_mcc_asset_run_self_test(asset_err, sizeof(asset_err));
+				free(copy);
+				if (!pass)
+				{
+					fprintf(stderr, "OPENFORGE MCC ASSET TEST FAIL: %s\n", asset_err[0] ? asset_err : "(unknown)");
+					exit(1);
+				}
+				printf("OPENFORGE MCC ASSET TEST PASS: %s\n", asset_err);
+				exit(0);
+			}
 			if (strcmp(argv[i], "--openforge-stock-index-test") == 0)
 			{
 				char idx_err[256] = "";
@@ -769,6 +1226,21 @@ int openforge_baker_cli_maybe_run(void)
 				}
 				printf("OPENFORGE STOCK INDEX TEST PASS: %s\n", idx_err);
 				exit(0);
+			}
+			if (strcmp(argv[i], "--openforge-v140-debug-test") == 0)
+			{
+				int ok_dbg = openforge_debug_run_self_test();
+				free(copy);
+				exit(ok_dbg ? 0 : 1);
+			}
+			if (strcmp(argv[i], "--openforge-profile-validate") == 0 && i + 1 < argc)
+			{
+				char const *p_path = argv[i + 1];
+				char const *p_src = (i + 2 < argc && argv[i + 2][0] != '-') ? argv[i + 2] : NULL;
+				char const *p_dst = (p_src && i + 3 < argc && argv[i + 3][0] != '-') ? argv[i + 3] : NULL;
+				int ok_val = openforge_profiles_run_validate_cli(p_path, p_src, p_dst);
+				free(copy);
+				exit(ok_val ? 0 : 1);
 			}
 		}
 		for (i = 1; i + 2 < argc; i++)
@@ -823,9 +1295,60 @@ int openforge_baker_cli_maybe_run(void)
 				dst_path = argv[i + 4];
 				break;
 			}
+			if (strcmp(argv[i], "--openforge-v140-trig-ai-test") == 0 && i + 2 < argc)
+			{
+				mode = 7;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
+			if (strcmp(argv[i], "--openforge-v140-zombies-test") == 0 && i + 2 < argc)
+			{
+				mode = 8;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
+			if (strcmp(argv[i], "--openforge-v140-env-reset-test") == 0 && i + 2 < argc)
+			{
+				mode = 9;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
+			if (strcmp(argv[i], "--openforge-v150-rtv-trig-map") == 0 && i + 2 < argc)
+			{
+				mode = 10;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
+			if (strcmp(argv[i], "--openforge-v151-audit-test") == 0 && i + 2 < argc)
+			{
+				mode = 11;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
+			if (strcmp(argv[i], "--openforge-v160-profiles-test") == 0 && i + 2 < argc)
+			{
+				mode = 12;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
 		}
 		if (!mode || !src_path || !dst_path)
 		{
+			for (i = 1; i < argc; i++)
+			{
+				if (strncmp(argv[i], "--openforge-", 12) == 0)
+				{
+					fprintf(stderr, "OPENFORGE CLI ERROR: unrecognized or missing arguments for %s\n", argv[i]);
+					free(copy);
+					exit(2);
+				}
+			}
 			free(copy);
 			return 0;
 		}
@@ -1298,6 +1821,255 @@ int openforge_baker_cli_maybe_run(void)
 			orig_vols, orig_encs, orig_recs, sm_mut->cam_count, orig_scripts, sm_mut->link_count,
 			stock_muted_script_idx, stock_muted_script_idx >= 0 ? sm_mut->scripts[stock_muted_script_idx].name : "-");
 	}
+	else if (mode == 7)
+	{
+		struct openforge_mission_state *ms = openforge_mission_get_mut();
+		ms->volumes[0].active = 1;
+		snprintf(ms->volumes[0].name, sizeof(ms->volumes[0].name), "tv_rot_45");
+		ms->volumes[0].pos[0] = 10.0f; ms->volumes[0].pos[1] = 20.0f; ms->volumes[0].pos[2] = 5.0f;
+		ms->volumes[0].extents[0] = 6.0f; ms->volumes[0].extents[1] = 4.0f; ms->volumes[0].extents[2] = 4.0f;
+		ms->volumes[0].yaw = 0.78539816f; /* 45 deg */
+
+		ms->encounters[0].active = 1;
+		snprintf(ms->encounters[0].name, sizeof(ms->encounters[0].name), "enc_v140");
+		ms->encounters[0].team_index = 2;
+		ms->encounters[0].squads[0].active = 1;
+		snprintf(ms->encounters[0].squads[0].name, sizeof(ms->encounters[0].squads[0].name), "sq_alpha");
+		snprintf(ms->encounters[0].squads[0].actor_tag_path, 256, "characters\\grunt\\grunt minor plasma pistol");
+		ms->encounters[0].squads[0].min_count = 2;
+		ms->encounters[0].squads[0].max_count = 3;
+		ms->encounters[0].squads[0].start_count = 1;
+		ms->encounters[0].squads[0].starts[0].active = 1;
+		ms->encounters[0].squads[0].starts[0].pos[0] = 15.0f;
+		ms->encounters[0].squads[0].starts[0].pos[1] = 22.0f;
+		ms->encounters[0].squads[0].starts[0].pos[2] = 5.0f;
+
+		ms->triggers[0].active = 1; ms->triggers[0].enabled = 1; ms->triggers[0].one_shot = 1; ms->triggers[0].channel_id = 0;
+		snprintf(ms->triggers[0].name, sizeof(ms->triggers[0].name), "trig_rot_ai");
+		ms->triggers[0].cond_type = OF_COND_PLAYER_IN_VOLUME;
+		snprintf(ms->triggers[0].target_name, sizeof(ms->triggers[0].target_name), "tv_rot_45");
+		ms->triggers[0].actions[0].active = 1;
+		ms->triggers[0].actions[0].action_type = OF_ACT_AI_PLACE;
+		snprintf(ms->triggers[0].actions[0].arg1, sizeof(ms->triggers[0].actions[0].arg1), "enc_v140");
+	}
+	else if (mode == 8)
+	{
+		g_forge.cam_x = 40.0f;
+		g_forge.cam_y = -95.0f;
+		g_forge.cam_z = 2.0f;
+		g_forge.cam_yaw = 0.0f;
+		openforge_mission_apply_mode_template(OF_MODE_ZOMBIES, 1);
+	}
+	else if (mode == 9)
+	{
+		struct openforge_env_state *es = openforge_env_get_mut();
+		openforge_env_apply_winter_blizzard_preset();
+		es->rebake.active = 1;
+		es->rebake.quality_preset = 1;
+		es->rebake.sky_ao_strength = 0.7f;
+		es->rebake.keep_interior_lamps = 0.8f;
+		es->rebake.uv_dilation_px = 2;
+		es->rebake.denoise_passes = 1;
+		if (!es->sky_override || !es->weather_override || !es->mat_swaps_enabled || !es->rebake.active)
+		{
+			fprintf(stderr, "OPENFORGE V140 ENV RESET TEST PRE-BAKE SETUP FAIL\n");
+			free(edits);
+			exit(1);
+		}
+	}
+	else if (mode == 10)
+	{
+		struct openforge_mission_state *ms = openforge_mission_get_mut();
+		ms->volumes[0].active = 1;
+		snprintf(ms->volumes[0].name, sizeof(ms->volumes[0].name), "tv_rtv_all");
+		ms->volumes[0].pos[0] = 65.0f; ms->volumes[0].pos[1] = -120.0f; ms->volumes[0].pos[2] = 5.0f;
+		ms->volumes[0].extents[0] = 400.0f; ms->volumes[0].extents[1] = 400.0f; ms->volumes[0].extents[2] = 200.0f;
+		ms->volumes[0].yaw = 0.0f;
+
+		ms->encounters[0].active = 1;
+		snprintf(ms->encounters[0].name, sizeof(ms->encounters[0].name), "enc_rtv_00");
+		ms->encounters[0].team_index = 2;
+		ms->encounters[0].squads[0].active = 1;
+		snprintf(ms->encounters[0].squads[0].name, sizeof(ms->encounters[0].squads[0].name), "sq_rtv");
+		snprintf(ms->encounters[0].squads[0].actor_tag_path, 256, "characters\\grunt\\grunt minor plasma pistol");
+		ms->encounters[0].squads[0].min_count = 2;
+		ms->encounters[0].squads[0].max_count = 2;
+		ms->encounters[0].squads[0].start_count = 2;
+		ms->encounters[0].squads[0].starts[0].active = 1;
+		ms->encounters[0].squads[0].starts[0].pos[0] = 42.0f;
+		ms->encounters[0].squads[0].starts[0].pos[1] = -95.0f;
+		ms->encounters[0].squads[0].starts[0].pos[2] = 2.0f;
+		ms->encounters[0].squads[0].starts[1].active = 1;
+		ms->encounters[0].squads[0].starts[1].pos[0] = 45.0f;
+		ms->encounters[0].squads[0].starts[1].pos[1] = -98.0f;
+		ms->encounters[0].squads[0].starts[1].pos[2] = 2.0f;
+
+		ms->triggers[0].active = 1;
+		ms->triggers[0].enabled = 1;
+		ms->triggers[0].one_shot = 1;
+		ms->triggers[0].channel_id = 0;
+		snprintf(ms->triggers[0].name, sizeof(ms->triggers[0].name), "trig_rtv");
+		ms->triggers[0].cond_type = OF_COND_PLAYER_IN_VOLUME;
+		snprintf(ms->triggers[0].target_name, sizeof(ms->triggers[0].target_name), "tv_rtv_all");
+		ms->triggers[0].actions[0].active = 1;
+		ms->triggers[0].actions[0].action_type = OF_ACT_AI_PLACE;
+		snprintf(ms->triggers[0].actions[0].arg1, sizeof(ms->triggers[0].actions[0].arg1), "enc_rtv_00");
+	}
+	else if (mode == 11)
+	{
+		extern int openforge_cb_extract_stock_sound_raw(
+			char const *map_file_path, uint32_t group_tag, char const *tag_path,
+			uint8_t **out_encoded_data, uint32_t *out_encoded_bytes,
+			int *out_compression, int *out_rate, int *out_channels);
+		int32_t total, si;
+		int snd_added = 0;
+		uint32_t ext_bytes = 0;
+		g_forge.cam_x = 40.0f;
+		g_forge.cam_y = -95.0f;
+		g_forge.cam_z = 2.0f;
+		g_forge.cam_yaw = 0.0f;
+		openforge_mission_apply_mode_template(OF_MODE_FIREFIGHT, 1);
+		if (!openforge_stock_index_ready())
+			openforge_stock_index_scan(0);
+		total = openforge_stock_index_count();
+		for (si = 0; si < total; si++)
+		{
+			struct openforge_stock_entry const *se = openforge_stock_index_get(si);
+			if (se && se->group_tag == 'snd!' && se->tag_path[0])
+			{
+				uint8_t *sraw = NULL;
+				int scomp = 0, srate = 0, sch = 0;
+				if (openforge_cb_extract_stock_sound_raw(
+						se->source_file[0] ? se->source_file : src_path,
+						'snd!', se->tag_path, &sraw, &ext_bytes, &scomp, &srate, &sch) &&
+					sraw && ext_bytes > 0)
+				{
+					char aerr[128] = "";
+					int aidx = -1;
+					free(sraw);
+					if (openforge_audio_add_stock_tag('snd!', se->tag_path, se->source_file[0] ? se->source_file : NULL, &aidx, aerr, sizeof(aerr)) && aidx >= 0)
+						snd_added = 1;
+					break;
+				}
+				free(sraw);
+			}
+		}
+		if (!snd_added || ext_bytes == 0)
+		{
+			fprintf(stderr, "OPENFORGE V151 AUDIT TEST PRE-BAKE STOCK SND FAIL (snd_added=%d ext=%lu)\n",
+				snd_added, (unsigned long)ext_bytes);
+			free(edits);
+			exit(1);
+		}
+	}
+	else if (mode == 12)
+	{
+		static uint8_t const k_pub[32] = {
+			0x26u, 0xA7u, 0x66u, 0xFBu, 0xE7u, 0x7Du, 0x3Cu, 0x60u,
+			0x1Du, 0x03u, 0x14u, 0x21u, 0xC0u, 0x7Bu, 0xDBu, 0x3Bu,
+			0x27u, 0x95u, 0xC2u, 0x89u, 0xDEu, 0x65u, 0x29u, 0x40u,
+			0xDBu, 0x63u, 0xD5u, 0xA8u, 0x87u, 0x58u, 0x57u, 0x98u
+		};
+		char author[48] = "", hs_err[256] = "";
+		int32_t hn = 0, hs = 0, hg = 0;
+		uint8_t *cat_raw = NULL, *sig_raw = NULL;
+		uint32_t cat_sz = 0, sig_sz = 0;
+		char h0[65], h1[65];
+		struct openforge_mission_state *ms;
+		char *src_chk;
+
+		openforge_profiles_get_active_author(author, sizeof(author));
+		if (strcmp(author, "OpenForge") != 0)
+		{
+			fprintf(stderr, "OPENFORGE V160 TEST FAIL: expected fallback author 'OpenForge', got '%s'\n", author);
+			free(edits);
+			exit(1);
+		}
+		openforge_profiles_scan(1);
+		if (openforge_profiles_count() < 2 || !openforge_profiles_catalog_sig_valid())
+		{
+			fprintf(stderr, "OPENFORGE V160 TEST FAIL: profiles=%d sig_valid=%d\n",
+				openforge_profiles_count(), openforge_profiles_catalog_sig_valid());
+			free(edits);
+			exit(1);
+		}
+		{
+			FILE *cf = fopen("OpenForge\\profiles\\profiles_catalog.json", "rb");
+			FILE *sf = fopen("OpenForge\\profiles\\profiles_catalog.json.sig", "rb");
+			long csz = 0, ssz = 0;
+			if (cf && fseek(cf, 0, SEEK_END) == 0 && (csz = ftell(cf)) > 0 && fseek(cf, 0, SEEK_SET) == 0)
+			{
+				cat_raw = (uint8_t *)malloc((size_t)csz);
+				if (cat_raw && fread(cat_raw, 1, (size_t)csz, cf) == (size_t)csz) cat_sz = (uint32_t)csz;
+			}
+			if (sf && fseek(sf, 0, SEEK_END) == 0 && (ssz = ftell(sf)) == 64L && fseek(sf, 0, SEEK_SET) == 0)
+			{
+				sig_raw = (uint8_t *)malloc(64u);
+				if (sig_raw && fread(sig_raw, 1, 64u, sf) == 64u) sig_sz = 64u;
+			}
+			if (cf) fclose(cf);
+			if (sf) fclose(sf);
+		}
+		if (!cat_raw || !cat_sz || sig_sz != 64u || !of_prof_io_ed25519_verify(sig_raw, k_pub, cat_raw, cat_sz))
+		{
+			fprintf(stderr, "OPENFORGE V160 TEST FAIL: Ed25519 valid catalog check failed\n");
+			free(cat_raw); free(sig_raw); free(edits); exit(1);
+		}
+		of_prof_io_sha256_hex(cat_raw, cat_sz, h0);
+		cat_raw[0] ^= 0x01u;
+		of_prof_io_sha256_hex(cat_raw, cat_sz, h1);
+		if (strcmp(h0, h1) == 0 || of_prof_io_ed25519_verify(sig_raw, k_pub, cat_raw, cat_sz))
+		{
+			fprintf(stderr, "OPENFORGE V160 TEST FAIL: tampered catalog/SHA256 was not rejected\n");
+			free(cat_raw); free(sig_raw); free(edits); exit(1);
+		}
+		free(cat_raw);
+		free(sig_raw);
+
+		if (openforge_hs_validate_source_safety("(script startup bad (sv_end_game))", &hn, &hs, &hg, hs_err, sizeof(hs_err)) ||
+			openforge_hs_validate_source_safety("(script startup bad (cheat_deathless_player true))", &hn, &hs, &hg, hs_err, sizeof(hs_err)))
+		{
+			fprintf(stderr, "OPENFORGE V160 TEST FAIL: denied HS functions accepted\n");
+			free(edits); exit(1);
+		}
+
+		if (!openforge_profiles_select_for_map("gun_game_classic", 1) ||
+			!openforge_profiles_set_param_str("start_tier", "3"))
+		{
+			fprintf(stderr, "OPENFORGE V160 TEST FAIL: cannot select gun_game_classic or set start_tier=3\n");
+			free(edits); exit(1);
+		}
+		ms = openforge_mission_get_mut();
+		ms->volumes[0].active = 1;
+		snprintf(ms->volumes[0].name, sizeof(ms->volumes[0].name), "tv_kv_00");
+		ms->volumes[0].pos[0] = 40.0f; ms->volumes[0].pos[1] = -95.0f; ms->volumes[0].pos[2] = 2.0f;
+		ms->volumes[0].extents[0] = 4.0f; ms->volumes[0].extents[1] = 4.0f; ms->volumes[0].extents[2] = 4.0f;
+		ms->volumes[0].is_kill_volume = 1;
+
+		ms->encounters[0].active = 1;
+		snprintf(ms->encounters[0].name, sizeof(ms->encounters[0].name), "enc_rt_00");
+		ms->encounters[0].team_index = 2;
+		ms->encounters[0].squads[0].active = 1;
+		snprintf(ms->encounters[0].squads[0].name, sizeof(ms->encounters[0].squads[0].name), "sq_rt");
+		snprintf(ms->encounters[0].squads[0].actor_tag_path, 256, "characters\\grunt\\grunt minor plasma pistol");
+		ms->encounters[0].squads[0].min_count = 2; ms->encounters[0].squads[0].max_count = 3;
+		ms->encounters[0].squads[0].start_count = 2;
+		ms->encounters[0].squads[0].starts[0].active = 1;
+		ms->encounters[0].squads[0].starts[0].pos[0] = 42.0f; ms->encounters[0].squads[0].starts[0].pos[1] = -92.0f; ms->encounters[0].squads[0].starts[0].pos[2] = 2.0f;
+		ms->encounters[0].squads[0].starts[1].active = 1;
+		ms->encounters[0].squads[0].starts[1].pos[0] = 46.0f; ms->encounters[0].squads[0].starts[1].pos[1] = -94.0f; ms->encounters[0].squads[0].starts[1].pos[2] = 2.0f;
+		ms->encounters[0].fire_pos[0].active = 1; ms->encounters[0].fire_pos[0].pos[0] = 41.0f; ms->encounters[0].fire_pos[0].pos[1] = -90.0f; ms->encounters[0].fire_pos[0].pos[2] = 2.0f;
+		ms->encounters[0].fire_pos[1].active = 1; ms->encounters[0].fire_pos[1].pos[0] = 47.0f; ms->encounters[0].fire_pos[1].pos[1] = -91.0f; ms->encounters[0].fire_pos[1].pos[2] = 2.0f;
+
+		src_chk = (char *)calloc(1, 65536u);
+		if (!src_chk || !openforge_hs_generate_source(ms, src_chk, 65536u) ||
+			strstr(src_chk, "(list_get (players) 1)") == NULL)
+		{
+			fprintf(stderr, "OPENFORGE V160 TEST FAIL: kill volume multi-player check missing in generated HS\n");
+			free(src_chk); free(edits); exit(1);
+		}
+		free(src_chk);
+	}
 	else
 	{
 		char const *src_vehi = "vehicles\\warthog\\warthog";
@@ -1393,14 +2165,22 @@ int openforge_baker_cli_maybe_run(void)
 			if (naddr >= OF_CE_TAG_BASE)
 			{
 				uint32_t noff = toff + (naddr - OF_CE_TAG_BASE);
-				if (noff < out_size && _stricmp((char const *)(out_bytes + noff), "openforge\\variants\\heavy_warthog") == 0)
+				if (noff < out_size &&
+					(_stricmp((char const *)(out_bytes + noff), "openforge\\variants\\heavy_warthog") == 0 ||
+					 _stricmp((char const *)(out_bytes + noff), "openforge\\variants\\heavy_warthog_coll") == 0))
 					found_variant_tag = 1;
 			}
 		}
 		printf("OPENFORGE %s PASS:\n",
-			mode == 6 ? "STOCK MISSION TEST" :
+			mode == 12 ? "V160 PROFILE TEST" :
+			(mode == 11 ? "V151 AUDIT TEST" :
+			(mode == 10 ? "V150 RTV TRIG MAP" :
+			(mode == 9 ? "V140 ENV RESET TEST" :
+			(mode == 8 ? "V140 ZOMBIES TEST" :
+			(mode == 7 ? "V140 TRIG AI TEST" :
+			(mode == 6 ? "STOCK MISSION TEST" :
 			(mode == 5 ? "PHASE6 TEST" :
-			(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"))));
+			(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"))))))))));
 		printf("  src=%s\n", src_path);
 		printf("  dst=%s\n", dst_path);
 		printf("  version=%ld file_length=%lu tag_off=0x%lX tag_size=%lu (%.2f MB) tag_count=%ld\n",
@@ -1412,9 +2192,15 @@ int openforge_baker_cli_maybe_run(void)
 			(mode == 1 && !found_variant_tag))
 		{
 			fprintf(stderr, "OPENFORGE %s CONTRACT VIOLATION\n",
-				mode == 6 ? "STOCK MISSION TEST" :
+				mode == 12 ? "V160 PROFILE TEST" :
+				(mode == 11 ? "V151 AUDIT TEST" :
+				(mode == 10 ? "V150 RTV TRIG MAP" :
+				(mode == 9 ? "V140 ENV RESET TEST" :
+				(mode == 8 ? "V140 ZOMBIES TEST" :
+				(mode == 7 ? "V140 TRIG AI TEST" :
+				(mode == 6 ? "STOCK MISSION TEST" :
 				(mode == 5 ? "PHASE6 TEST" :
-				(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"))));
+				(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"))))))))));
 			free(out_bytes);
 			exit(1);
 		}
@@ -1712,6 +2498,272 @@ int openforge_baker_cli_maybe_run(void)
 				syn_sz != 380076u || da_sig != 'd@t@' || !muted_type_ok || !has_stock_ofproj)
 			{
 				fprintf(stderr, "OPENFORGE STOCK MISSION TEST BAKE CHECK FAIL\n");
+				free(out_bytes);
+				exit(1);
+			}
+		}
+		if (mode == 7 || mode == 8 || mode == 10 || mode == 11 || mode == 12)
+		{
+			uint32_t scnr_handle = b_r32(out_bytes + toff + 0x04u);
+			uint16_t scnr_idx = (uint16_t)(scnr_handle & 0xFFFFu);
+			uint32_t scnr_va = b_r32(out_bytes + toff + 0x28u + (uint32_t)scnr_idx * 32u + 0x14u);
+			uint32_t scnr_foff = toff + (scnr_va - OF_CE_TAG_BASE);
+			uint32_t syn_sz = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x00u);
+			uint32_t syn_va = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x0Cu);
+			uint32_t syn_foff = toff + (syn_va - OF_CE_TAG_BASE);
+			uint32_t da_sig = (syn_foff + sizeof(struct data_array) <= out_size)
+				? b_r32(out_bytes + syn_foff + (uint32_t)offsetof(struct data_array, signature))
+				: 0u;
+			int32_t tv_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, trigger_volumes) + 0x00u);
+			uint32_t tv_va = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, trigger_volumes) + 0x04u);
+			int32_t enc_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, ai_encounters) + 0x00u);
+			int32_t scr_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_scripts) + 0x00u);
+			int32_t onm_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x00u);
+			uint32_t onm_va = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x04u);
+			uint32_t hb;
+			int header_nonzero = 0;
+			for (hb = 0x68u; hb < 0x7FCu; hb++)
+			{
+				if (out_bytes[hb] != 0) { header_nonzero = 1; break; }
+			}
+			if (mode == 7)
+			{
+				int found_rot_ok = 0;
+				uint32_t tv_arr = (tv_va >= OF_CE_TAG_BASE) ? (toff + (tv_va - OF_CE_TAG_BASE)) : 0u;
+				float exp_x = 10.0f - 3.0f * cosf(0.78539816f) + 2.0f * sinf(0.78539816f);
+				float exp_y = 20.0f - 3.0f * sinf(0.78539816f) - 2.0f * cosf(0.78539816f);
+				float exp_z = 3.0f;
+				int32_t vi;
+				for (vi = 0; vi < tv_cnt && tv_arr && tv_arr + (uint32_t)(vi + 1) * 0x60u <= out_size; vi++)
+				{
+					uint32_t vo = tv_arr + (uint32_t)vi * 0x60u;
+					if (_stricmp((char const *)(out_bytes + vo + 0x04u), "tv_rot_45") == 0)
+					{
+						float ox = b_rf32(out_bytes + vo + 0x48u);
+						float oy = b_rf32(out_bytes + vo + 0x4Cu);
+						float oz = b_rf32(out_bytes + vo + 0x50u);
+						if (fabsf(ox - exp_x) < 0.02f && fabsf(oy - exp_y) < 0.02f && fabsf(oz - exp_z) < 0.02f)
+							found_rot_ok = 1;
+					}
+				}
+				printf("  v140_trig_ai: rot_ok=%d enc=%ld scripts=%ld syn=%lu/0x%08lX hdr_clean=%d\n",
+					found_rot_ok, (long)enc_cnt, (long)scr_cnt, (unsigned long)syn_sz, (unsigned long)da_sig, header_nonzero ? 0 : 1);
+				if (!found_rot_ok || enc_cnt < 1 || scr_cnt < 2 || syn_sz != 380076u || da_sig != 'd@t@' || header_nonzero)
+				{
+					fprintf(stderr, "OPENFORGE V140 TRIG AI TEST FAIL\n");
+					free(out_bytes);
+					exit(1);
+				}
+			}
+			else if (mode == 11)
+			{
+				uint32_t hmt_h = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hud_messages) + 0x0Cu);
+				int32_t hmt_msg_cnt = 0;
+				char proj_path[560];
+				char *dot;
+				FILE *pf;
+				int rt_ok = 0;
+				if (hmt_h != 0xFFFFFFFFu && (hmt_h & 0xFFFFu) < (uint32_t)tcnt)
+				{
+					uint32_t hva = b_r32(out_bytes + toff + 0x28u + (hmt_h & 0xFFFFu) * 32u + 0x14u);
+					uint32_t hfoff = (hva >= OF_CE_TAG_BASE) ? (toff + (hva - OF_CE_TAG_BASE)) : 0u;
+					if (hfoff && hfoff + 0x2Cu <= out_size)
+						hmt_msg_cnt = b_rs32(out_bytes + hfoff + 0x20u);
+				}
+				openforge_mission_level_reset();
+				openforge_audio_level_reset();
+				snprintf(proj_path, sizeof(proj_path), "%s", dst_path);
+				dot = strrchr(proj_path, '.');
+				if (dot) snprintf(proj_path + (dot - proj_path), sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
+				pf = fopen(proj_path, "rb");
+				if (pf)
+				{
+					char line[1024];
+					while (fgets(line, sizeof(line), pf))
+					{
+						if (!openforge_mission_parse_ofproj_line(line))
+							openforge_env_parse_ofproj_line(line);
+					}
+					fclose(pf);
+					{
+						struct openforge_mission_state const *ms_rt = openforge_mission_get();
+						rt_ok = (ms_rt &&
+							ms_rt->map_mode == OF_MODE_FIREFIGHT &&
+							ms_rt->wave_count == 5 &&
+							ms_rt->encounters[0].active &&
+							ms_rt->encounters[1].active &&
+							openforge_audio_count() >= 1);
+					}
+				}
+				printf("  v151_audit: hmt_msgs=%ld enc=%ld scripts=%ld syn=%lu/0x%08lX hdr_clean=%d rt_ok=%d\n",
+					(long)hmt_msg_cnt, (long)enc_cnt, (long)scr_cnt,
+					(unsigned long)syn_sz, (unsigned long)da_sig, header_nonzero ? 0 : 1, rt_ok);
+				if (hmt_msg_cnt < 40 || enc_cnt < 2 || scr_cnt < 4 || syn_sz != 380076u || da_sig != 'd@t@' || header_nonzero || !rt_ok)
+				{
+					fprintf(stderr, "OPENFORGE V151 AUDIT TEST FAIL\n");
+					free(out_bytes);
+					exit(1);
+				}
+			}
+			else if (mode == 10)
+			{
+				printf("  v150_rtv_trig: tv=%ld enc=%ld scripts=%ld syn=%lu/0x%08lX hdr_clean=%d\n",
+					(long)tv_cnt, (long)enc_cnt, (long)scr_cnt, (unsigned long)syn_sz, (unsigned long)da_sig, header_nonzero ? 0 : 1);
+				if (tv_cnt < 1 || enc_cnt < 1 || scr_cnt < 2 || syn_sz != 380076u || da_sig != 'd@t@' || header_nonzero)
+				{
+					fprintf(stderr, "OPENFORGE V150 RTV TRIG MAP FAIL\n");
+					free(out_bytes);
+					exit(1);
+				}
+			}
+			else if (mode == 12)
+			{
+				uint32_t hmt_h = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hud_messages) + 0x0Cu);
+				int32_t hmt_msg_cnt = 0;
+				char proj_path[560], exp_path[260] = "", exp_err[192] = "";
+				char *dot;
+				FILE *pf;
+				int has_prof = 0, has_param = 0, sq_starts = 0, enc_fps = 0, rt_ok = 0, exp_ok = 0, has_auth = 0;
+				if (hmt_h != 0xFFFFFFFFu && (hmt_h & 0xFFFFu) < (uint32_t)tcnt)
+				{
+					uint32_t hva = b_r32(out_bytes + toff + 0x28u + (hmt_h & 0xFFFFu) * 32u + 0x14u);
+					uint32_t hfoff = (hva >= OF_CE_TAG_BASE) ? (toff + (hva - OF_CE_TAG_BASE)) : 0u;
+					if (hfoff && hfoff + 0x2Cu <= out_size)
+						hmt_msg_cnt = b_rs32(out_bytes + hfoff + 0x20u);
+				}
+				snprintf(proj_path, sizeof(proj_path), "%s", dst_path);
+				dot = strrchr(proj_path, '.');
+				if (dot) snprintf(proj_path + (dot - proj_path), sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
+				pf = fopen(proj_path, "rb");
+				if (pf)
+				{
+					char line[1024];
+					openforge_mission_level_reset();
+					while (fgets(line, sizeof(line), pf))
+					{
+						if (strstr(line, "SCRIPT_PROFILE|gun_game_classic|")) has_prof = 1;
+						if (strstr(line, "PROFILE_PARAM|start_tier|3")) has_param = 1;
+						if (strncmp(line, "SQ_START|", 9) == 0) sq_starts++;
+						if (strncmp(line, "ENC_FP|", 7) == 0) enc_fps++;
+						if (!openforge_mission_parse_ofproj_line(line))
+							openforge_env_parse_ofproj_line(line);
+					}
+					fclose(pf);
+					{
+						struct openforge_mission_state const *ms_rt = openforge_mission_get();
+						struct openforge_profile const *ap_rt = openforge_profiles_active_for_map();
+						rt_ok = (ms_rt &&
+							ms_rt->map_mode == OF_MODE_CUSTOM_PROFILE &&
+							ms_rt->encounters[0].squads[0].start_count == 2 &&
+							ms_rt->encounters[0].fire_pos[0].active &&
+							ms_rt->encounters[0].fire_pos[1].active &&
+							ap_rt && ap_rt->params[0].cur_int == 3);
+					}
+				}
+				exp_ok = openforge_profiles_export_current("V160 Roundtrip Test", "_tmp_v160_export", "arcade", exp_path, sizeof(exp_path), exp_err, sizeof(exp_err));
+				if (exp_ok && exp_path[0])
+				{
+					FILE *ef = fopen(exp_path, "rb");
+					if (ef)
+					{
+						char eb[4096];
+						size_t nr = fread(eb, 1, sizeof(eb) - 1, ef);
+						eb[nr] = '\0';
+						if (strstr(eb, "author = \"OpenForge\"") != NULL) has_auth = 1;
+						fclose(ef);
+					}
+					remove(exp_path);
+				}
+				printf("  v160_profiles: hmt_msgs=%ld scr=%ld syn=%lu/0x%08lX prof=%d param=%d sq_starts=%d enc_fps=%d rt_ok=%d exp=%d auth=%d hdr_clean=%d\n",
+					(long)hmt_msg_cnt, (long)scr_cnt, (unsigned long)syn_sz, (unsigned long)da_sig,
+					has_prof, has_param, sq_starts, enc_fps, rt_ok, exp_ok, has_auth, header_nonzero ? 0 : 1);
+				if (hmt_msg_cnt < 45 || scr_cnt < 2 || syn_sz != 380076u || da_sig != 'd@t@' ||
+					!has_prof || !has_param || sq_starts < 2 || enc_fps < 2 || !rt_ok || !exp_ok || !has_auth || header_nonzero)
+				{
+					fprintf(stderr, "OPENFORGE V160 PROFILES TEST FAIL (%s)\n", exp_err);
+					free(out_bytes);
+					exit(1);
+				}
+			}
+			else
+			{
+				uint32_t hmt_h = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hud_messages) + 0x0Cu);
+				int32_t hmt_msg_cnt = 0;
+				int has_bar_tv = 0, has_ctrl = 0, has_door = 0, has_wb = 0, has_mbox = 0, has_pwr = 0, has_perk = 0, has_ofp = 0;
+				uint32_t tv_arr = (tv_va >= OF_CE_TAG_BASE) ? (toff + (tv_va - OF_CE_TAG_BASE)) : 0u;
+				uint32_t onm_arr = (onm_va >= OF_CE_TAG_BASE) ? (toff + (onm_va - OF_CE_TAG_BASE)) : 0u;
+				int32_t k;
+				if (hmt_h != 0xFFFFFFFFu && (hmt_h & 0xFFFFu) < (uint32_t)tcnt)
+				{
+					uint32_t hva = b_r32(out_bytes + toff + 0x28u + (hmt_h & 0xFFFFu) * 32u + 0x14u);
+					uint32_t hfoff = (hva >= OF_CE_TAG_BASE) ? (toff + (hva - OF_CE_TAG_BASE)) : 0u;
+					if (hfoff && hfoff + 0x2Cu <= out_size)
+						hmt_msg_cnt = b_rs32(out_bytes + hfoff + 0x20u);
+				}
+				for (k = 0; k < tv_cnt && tv_arr && tv_arr + (uint32_t)(k + 1) * 0x60u <= out_size; k++)
+					if (_stricmp((char const *)(out_bytes + tv_arr + (uint32_t)k * 0x60u + 0x04u), "z_bar0_tv") == 0) has_bar_tv = 1;
+				for (k = 0; k < onm_cnt && onm_arr && onm_arr + (uint32_t)(k + 1) * 0x24u <= out_size; k++)
+				{
+					char const *nm = (char const *)(out_bytes + onm_arr + (uint32_t)k * 0x24u);
+					if (_stricmp(nm, "z_bar0_ctrl") == 0) has_ctrl = 1;
+					if (_stricmp(nm, "z_door2_mach") == 0) has_door = 1;
+					if (_stricmp(nm, "z_wb3_weap") == 0) has_wb = 1;
+					if (_stricmp(nm, "z_mbox4_w1") == 0) has_mbox = 1;
+					if (_stricmp(nm, "z_pwr5_ctrl") == 0) has_pwr = 1;
+					if (_stricmp(nm, "z_perk6_ctrl") == 0) has_perk = 1;
+				}
+				{
+					char proj_path[560]; char *dot; FILE *pf;
+					snprintf(proj_path, sizeof(proj_path), "%s", dst_path);
+					dot = strrchr(proj_path, '.');
+					if (dot) snprintf(proj_path + (dot - proj_path), sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
+					pf = fopen(proj_path, "rb");
+					if (pf)
+					{
+						long psz = 0;
+						if (fseek(pf, 0, SEEK_END) == 0 && (psz = ftell(pf)) > 0 && fseek(pf, 0, SEEK_SET) == 0)
+						{
+							char *pstr = (char *)malloc((size_t)psz + 1u);
+							if (pstr)
+							{
+								size_t nr = fread(pstr, 1, (size_t)psz, pf);
+								pstr[nr] = '\0';
+								has_ofp = (strstr(pstr, "MAP_MODE|3|") != NULL && strstr(pstr, "Z_STATION|0|") != NULL);
+								free(pstr);
+							}
+						}
+						fclose(pf);
+					}
+				}
+				printf("  v140_zombies: hmt_msgs=%ld bar_tv=%d ctrl=%d door=%d wb=%d mbox=%d pwr=%d perk=%d enc=%ld scripts=%ld syn=%lu/0x%08lX ofproj=%d\n",
+					(long)hmt_msg_cnt, has_bar_tv, has_ctrl, has_door, has_wb, has_mbox, has_pwr, has_perk,
+					(long)enc_cnt, (long)scr_cnt, (unsigned long)syn_sz, (unsigned long)da_sig, has_ofp);
+				if (hmt_msg_cnt < 40 || !has_bar_tv || !has_ctrl || !has_door || !has_wb || !has_mbox || !has_pwr || !has_perk ||
+					enc_cnt < 2 || scr_cnt < 6 || syn_sz != 380076u || da_sig != 'd@t@' || !has_ofp || header_nonzero)
+				{
+					fprintf(stderr, "OPENFORGE V140 ZOMBIES TEST FAIL\n");
+					free(out_bytes);
+					exit(1);
+				}
+			}
+		}
+		if (mode == 9)
+		{
+			struct openforge_env_state const *es;
+			int clean_ok;
+			openforge_env_reset();
+			es = openforge_env_get();
+			clean_ok = (!es->sky_override && !es->cloud_override && !es->sun_override &&
+				!es->outdoor_override && !es->indoor_override && !es->planar_override &&
+				!es->bsp_light_override && !es->bg_sound_override && !es->snde_override &&
+				!es->weather_override && !es->wind_override && !es->mat_swaps_enabled &&
+				!es->frost_override && !es->rebake.active && openforge_lightmap_baked_page_count() == 0 &&
+				fabsf(es->sun_azimuth_deg - 45.0f) < 0.01f);
+			printf("  v140_env_reset: clean_ok=%d lm_pages=%d az=%.1f\n",
+				clean_ok, openforge_lightmap_baked_page_count(), es->sun_azimuth_deg);
+			if (!clean_ok)
+			{
+				fprintf(stderr, "OPENFORGE V140 ENV RESET TEST FAIL\n");
 				free(out_bytes);
 				exit(1);
 			}

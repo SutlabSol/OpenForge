@@ -39,6 +39,10 @@
 #include "openforge_audio_import.h"
 #include "openforge_packs.h"
 #include "openforge_tag_browser.h"
+#include "openforge_debug.h"
+#include "openforge_env_studio.h"
+#include "openforge_lightmap.h"
+#include "openforge_profiles.h"
 
 #undef fopen
 #undef fclose
@@ -77,6 +81,11 @@ extern short ui_widget_port_gametypes(long *indices, short maximum, short *last_
 extern boolean ui_widget_port_gametype_choose(long profile_index);
 extern boolean ui_widget_port_open(void *widget, char const *name, boolean *widget_deleted);
 extern void main_disallow_persistent_storage(void);
+extern int hs_port_disabled_script_count(void);
+extern int hs_port_get_scenario_global_real(char const *name, float *out_val);
+extern struct data_array *actor_data;
+extern void openforge_ui_draw_panel_box(short x0, short y0, short w, short h);
+extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
 extern void ui_widget_port_go_back(void *widget);
 extern boolean ui_widget_port_game_variant_set(struct game_variant *variant, struct game_variant_options const *options);
 extern struct game_variant *build_game_variant_slayer(struct game_variant *variant);
@@ -124,8 +133,10 @@ extern void orig_game_engine_post_rasterize_objects(void);
 extern void rasterizer_models_begin(boolean sky);
 extern void rasterizer_models_end(void);
 extern void orig_interface_draw_screen(void);
+extern void orig_render_ui_widgets(short local_player_index, rectangle2d const *window_bounds);
 extern void rasterizer_hud_begin(void);
 extern void rasterizer_hud_end(void);
+extern void halo_screen_ui_offset(unsigned char centered);
 extern void orig_menu_tags_loaded(char const *map_name);
 extern void orig_menu_tags_unloaded(void);
 extern boolean orig_pc_menu_event_function_invoke(
@@ -1482,10 +1493,41 @@ static void forge_set_endless_slayer_variant(void)
 	game_engine_override_game_variant(&forge_var);
 }
 
+void forge_set_vanilla_test_slayer_variant(void)
+{
+	struct game_variant test_var;
+	struct game_variant_options test_opts;
+
+	memset(&test_var, 0, sizeof(test_var));
+	build_game_variant_slayer(&test_var);
+	ustrncpy(
+		test_var.human_readable_game_description,
+		L"Test Match",
+		NUMBEROF(test_var.human_readable_game_description) - 1);
+	test_var.universal_variant.teams = FALSE;
+	test_var.universal_variant.score_to_win = 50;
+	test_var.universal_variant.respawn_time = 90;
+	test_var.universal_variant.suicide_penalty = 0;
+
+	game_variant_options_default(&test_var, &test_opts);
+	test_opts.time_limit = 0;
+	test_opts.vehicle_set[0] = VARIANT_VEHICLE_SET_PC;
+	test_opts.vehicle_set[1] = VARIANT_VEHICLE_SET_PC;
+	player_ui_set_game_variant(&test_var);
+	player_ui_set_game_variant_options(&test_opts);
+	game_engine_override_game_variant(&test_var);
+}
+
+void forge_restore_forge_slayer_variant(void)
+{
+	forge_set_endless_slayer_variant();
+}
+
 int openforge_handle_menu_event(char const *name)
 {
 	if (!name)
 		return 0;
+	openforge_debug_log("MENU", "event=%s", name);
 	if (!strcmp(name, "openforge edit mode select") ||
 		!strcmp(name, "openforge coop select"))
 	{
@@ -1512,6 +1554,11 @@ int openforge_handle_menu_event(char const *name)
 	if (!strcmp(name, "openforge packs open"))
 	{
 		openforge_packs_enter();
+		return 1;
+	}
+	if (!strcmp(name, "openforge profiles open"))
+	{
+		openforge_profiles_enter(0);
 		return 1;
 	}
 	if (!strcmp(name, "openforge tag browser"))
@@ -1560,6 +1607,12 @@ boolean pc_menu_event_function_invoke(
 	char const *w_name = (widget && widget->name) ? widget->name : "";
 	char const *p_name = (widget && widget->parent && widget->parent->name) ? widget->parent->name : "";
 
+	if (fn_name && !strcmp(fn_name, "openforge menu noop") &&
+		strstr(w_name, "openforge_item_script_profiles") != NULL)
+	{
+		openforge_profiles_enter(0);
+		return TRUE;
+	}
 	if (fn_name && openforge_handle_menu_event(fn_name))
 		return TRUE;
 
@@ -2309,6 +2362,338 @@ it is a multiplayer map's scenario from then on, so that the game plays it
 as Forge plays one alone: no checkpoints, no campaign's score, Forge's own
 AI. Called as its tags are loaded (randomizer.c's forge_level_tags), before
 any object is placed or script run. TRUE when it was one */
+static int s_crash_banner_polled = 0;
+static int s_crash_banner_has = 0;
+static unsigned long s_crash_banner_until_ms = 0;
+static char s_crash_banner_text[192] = "";
+
+static void openforge_hooks_poll_crash_banner(unsigned long now)
+{
+	char report_path[320];
+	char const *base;
+	char const *s1;
+	char const *s2;
+	if (s_crash_banner_polled)
+		return;
+	s_crash_banner_polled = 1;
+	report_path[0] = '\0';
+	if (openforge_debug_last_session_crashed(report_path, sizeof(report_path)))
+	{
+		s1 = strrchr(report_path, '/');
+		s2 = strrchr(report_path, '\\');
+		base = s1;
+		if (s2 && (!base || s2 > base))
+			base = s2;
+		base = base ? (base + 1) : report_path;
+		snprintf(
+			s_crash_banner_text,
+			sizeof(s_crash_banner_text),
+			"PREVIOUS SESSION CRASHED - Report: %s",
+			base[0] ? base : "crash_report.txt");
+		s_crash_banner_has = 1;
+		s_crash_banner_until_ms = now + 12000u;
+	}
+}
+
+static int openforge_hooks_crash_banner_active(unsigned long now)
+{
+	if (!s_crash_banner_has)
+		return 0;
+	if ((long)(s_crash_banner_until_ms - now) <= 0)
+	{
+		s_crash_banner_has = 0;
+		return 0;
+	}
+	return 1;
+}
+
+static void openforge_hooks_draw_crash_banner(short x0, short y0, short x1, long font_index, unsigned long now)
+{
+	short win_w;
+	short bw;
+	short bh = 26;
+	short bx0;
+	short by0;
+	if (!openforge_hooks_crash_banner_active(now) || !s_crash_banner_text[0])
+		return;
+	win_w = (short)(x1 - x0);
+	bw = (short)(win_w - 40);
+	if (bw > 560) bw = 560;
+	if (bw < 220) bw = 220;
+	bx0 = (short)(x0 + (win_w - bw) / 2);
+	by0 = (short)(y0 + 10);
+	openforge_ui_draw_panel_box(bx0, by0, bw, bh);
+	openforge_ui_draw_str_box(
+		0,
+		font_index,
+		(short)(bx0 + 8),
+		(short)(by0 + 4),
+		(short)(bx0 + bw - 8),
+		(short)(by0 + bh - 4),
+		2,
+		s_crash_banner_text,
+		0xFFFFCC66u);
+}
+
+static void openforge_rtv_write_result(char const *line, int passed)
+{
+	FILE *rf;
+	openforge_debug_log("rtv", "%s", line);
+	printf("%s\n", line);
+	fflush(stdout);
+	rf = fopen("OpenForge/logs/rtv_result.txt", "wb");
+	if (rf)
+	{
+		fprintf(rf, "%s\n", line);
+		fflush(rf);
+		fclose(rf);
+	}
+	exit(passed ? 0 : 1);
+}
+
+static int openforge_rtv_tick_main_menu(void)
+{
+	char const *rtv = getenv("OPENFORGE_RUNTIME_VERIFY");
+	static int s_rtv_menu_frames = 0;
+	if (!rtv || !rtv[0])
+		return 0;
+	s_rtv_menu_frames++;
+	if (s_rtv_menu_frames == 8)
+	{
+		extern void ui_widgets_close_all(void);
+		extern void main_set_map_name(char const *map_name);
+		extern void main_disallow_persistent_storage(void);
+		extern void main_set_difficulty(short difficulty);
+		extern void game_connection_set(short connection);
+		extern void main_menu_switch_to_single_player(void);
+		char const *target_map = "bloodgulch";
+		int use_forge = 0;
+
+		if (strncmp(rtv, "zombies:", 8) == 0 && rtv[8])
+		{
+			target_map = rtv + 8;
+			use_forge = 0;
+		}
+		else if (strncmp(rtv, "trig_ai:", 8) == 0 && rtv[8])
+		{
+			target_map = rtv + 8;
+			use_forge = 0;
+		}
+		else if (strncmp(rtv, "firefight:", 10) == 0 && rtv[10])
+		{
+			target_map = rtv + 10;
+			use_forge = 0;
+		}
+		else if (strncmp(rtv, "boot:", 5) == 0 && rtv[5])
+		{
+			target_map = rtv + 5;
+			use_forge = 0;
+		}
+		else if (strncmp(rtv, "profile:", 8) == 0 && rtv[8])
+		{
+			target_map = rtv + 8;
+			use_forge = 0;
+		}
+		else if (strcmp(rtv, "env_reset") == 0)
+		{
+			target_map = "bloodgulch";
+			use_forge = 1;
+		}
+
+		g_forge_session_enabled = use_forge;
+		ui_widgets_close_all();
+		forge_set_endless_slayer_variant();
+		player_ui_set_single_player_local_player_controller(0, 0);
+		main_set_map_name(target_map);
+		main_disallow_persistent_storage();
+		main_set_difficulty(1);
+		game_connection_set(0);
+		main_menu_switch_to_single_player();
+	}
+	return 1;
+}
+
+static void openforge_rtv_tick_ingame(void)
+{
+	char const *rtv = getenv("OPENFORGE_RUNTIME_VERIFY");
+	static int s_env_stage = 0;
+	static int s_env_stage1_frame = 0;
+	static int s_env_pre_ok = 0;
+	static int s_env_pages = 0;
+	long gt;
+	char msg[512];
+
+	if (!rtv || !rtv[0] || !global_scenario_try_and_get())
+		return;
+	gt = game_time_get();
+
+	if (strncmp(rtv, "zombies:", 8) == 0)
+	{
+		if (gt >= 60)
+		{
+			int disabled = hs_port_disabled_script_count();
+			float z_wave = -1.0f;
+			float z_points = -1.0f;
+			int has_wave = hs_port_get_scenario_global_real("z_wave", &z_wave);
+			int has_pts = hs_port_get_scenario_global_real("z_points", &z_points);
+			int actors_live = actor_data ? (int)actor_data->actual_count : 0;
+			int actors_hwm = actor_data ? (int)actor_data->count : 0;
+			int passed = (disabled == 0 && has_wave && has_pts &&
+				z_wave >= 1.0f && z_points >= 500.0f && actors_live > 0);
+			snprintf(
+				msg,
+				sizeof(msg),
+				"RTV zombies %s: gt=%ld disabled=%d has_wave=%d z_wave=%.1f has_pts=%d z_points=%.1f actors_live=%d actors_hwm=%d",
+				passed ? "PASS" : "FAIL",
+				gt,
+				disabled,
+				has_wave,
+				z_wave,
+				has_pts,
+				z_points,
+				actors_live,
+				actors_hwm);
+			openforge_rtv_write_result(msg, passed);
+		}
+	}
+	else if (strncmp(rtv, "trig_ai:", 8) == 0)
+	{
+		if (gt >= 45)
+		{
+			int disabled = hs_port_disabled_script_count();
+			float trig_val = 0.0f;
+			int has_trig = hs_port_get_scenario_global_real("of_trig_00", &trig_val);
+			int actors_live = actor_data ? (int)actor_data->actual_count : 0;
+			int actors_hwm = actor_data ? (int)actor_data->count : 0;
+			int passed = (disabled == 0 && has_trig && trig_val >= 1.0f && actors_live > 0);
+			snprintf(
+				msg,
+				sizeof(msg),
+				"RTV trig_ai %s: gt=%ld disabled=%d has_trig=%d of_trig_00=%.1f actors_live=%d actors_hwm=%d",
+				passed ? "PASS" : "FAIL",
+				gt,
+				disabled,
+				has_trig,
+				trig_val,
+				actors_live,
+				actors_hwm);
+			openforge_rtv_write_result(msg, passed);
+		}
+	}
+	else if (strncmp(rtv, "firefight:", 10) == 0)
+	{
+		if (gt >= 60)
+		{
+			int disabled = hs_port_disabled_script_count();
+			float ff_wave = -1.0f;
+			int has_wave = hs_port_get_scenario_global_real("ff_wave", &ff_wave);
+			int actors_live = actor_data ? (int)actor_data->actual_count : 0;
+			int actors_hwm = actor_data ? (int)actor_data->count : 0;
+			int passed = (disabled == 0 && has_wave && ff_wave >= 1.0f && actors_live > 0);
+			snprintf(
+				msg,
+				sizeof(msg),
+				"RTV firefight %s: gt=%ld disabled=%d has_wave=%d ff_wave=%.1f actors_live=%d actors_hwm=%d",
+				passed ? "PASS" : "FAIL",
+				gt,
+				disabled,
+				has_wave,
+				ff_wave,
+				actors_live,
+				actors_hwm);
+			openforge_rtv_write_result(msg, passed);
+		}
+	}
+	else if (strncmp(rtv, "boot:", 5) == 0)
+	{
+		if (gt >= 45)
+		{
+			int disabled = hs_port_disabled_script_count();
+			int passed = (global_scenario_try_and_get() != NULL && disabled == 0);
+			snprintf(
+				msg,
+				sizeof(msg),
+				"RTV boot %s: gt=%ld disabled=%d loaded=1",
+				passed ? "PASS" : "FAIL",
+				gt,
+				disabled);
+			openforge_rtv_write_result(msg, passed);
+		}
+	}
+	else if (strncmp(rtv, "profile:", 8) == 0)
+	{
+		if (gt >= 45)
+		{
+			int disabled = hs_port_disabled_script_count();
+			float prof_ready = -1.0f;
+			int has_ready = hs_port_get_scenario_global_real("of_prof_ready", &prof_ready);
+			int passed = (global_scenario_try_and_get() != NULL && disabled == 0 && has_ready && prof_ready >= 1.0f);
+			snprintf(
+				msg,
+				sizeof(msg),
+				"RTV profile %s: gt=%ld disabled=%d has_ready=%d of_prof_ready=%.1f",
+				passed ? "PASS" : "FAIL",
+				gt,
+				disabled,
+				has_ready,
+				prof_ready);
+			openforge_rtv_write_result(msg, passed);
+		}
+	}
+	else if (strcmp(rtv, "env_reset") == 0)
+	{
+		if (s_env_stage == 0 && gt >= 10 && g_forge.initialized)
+		{
+			struct openforge_env_state *es = openforge_env_get_mut();
+			int rebake_ok;
+			openforge_env_apply_winter_blizzard_preset();
+			es->sun_override = 1;
+			es->sun_azimuth_deg = 120.0f;
+			es->sun_elevation_deg = 15.0f;
+			es->rebake.active = 1;
+			es->rebake.quality_preset = 0;
+			openforge_env_apply_live();
+			rebake_ok = openforge_lightmap_rebake_live(
+				&es->rebake,
+				es->lights,
+				OPENFORGE_MAX_BAKE_LIGHTS,
+				&es->grade);
+			s_env_pages = openforge_lightmap_baked_page_count();
+			s_env_pre_ok = (es->weather_override && es->sky_override && rebake_ok && s_env_pages > 0);
+			s_env_stage = 1;
+			s_env_stage1_frame = (int)gt;
+		}
+		else if (s_env_stage == 1 && gt >= (long)s_env_stage1_frame + 10)
+		{
+			int t_on = openforge_env_toggle_lightmap_before_after();
+			int t_off = openforge_env_toggle_lightmap_before_after();
+			struct openforge_env_state const *es;
+			int reset_ok;
+			int post_pages;
+			int passed;
+			openforge_env_reset();
+			es = openforge_env_get();
+			post_pages = openforge_lightmap_baked_page_count();
+			reset_ok = (!es->weather_override && !es->sky_override && !es->sun_override &&
+				!es->mat_swaps_enabled && !es->frost_override && !es->rebake.active &&
+				post_pages == 0 && !openforge_lightmap_is_showing_before());
+			passed = (s_env_pre_ok && t_on == 1 && t_off == 0 && reset_ok);
+			snprintf(
+				msg,
+				sizeof(msg),
+				"RTV env_reset %s: pre_ok=%d pre_pages=%d toggle_on=%d toggle_off=%d reset_ok=%d post_pages=%d",
+				passed ? "PASS" : "FAIL",
+				s_env_pre_ok,
+				s_env_pages,
+				t_on,
+				t_off,
+				reset_ok,
+				post_pages);
+			openforge_rtv_write_result(msg, passed);
+		}
+	}
+}
+
 int forge_campaign_level_strip(void)
 {
 	/* (the level's own: the game's global scenario is set only once its tags
@@ -2416,14 +2801,25 @@ void network_chat_update(void)
 			display_error_text_deferred(msg, 0);
 		}
 
+		openforge_hooks_poll_crash_banner(now);
+
 		if (openforge_packs_active())
 		{
 			openforge_packs_update(0.016f);
 			return;
 		}
+		if (openforge_profiles_active())
+		{
+			openforge_profiles_update(0.016f);
+			return;
+		}
 		if (openforge_tag_browser_active())
 		{
 			openforge_tag_browser_update(0.016f);
+			return;
+		}
+		if (openforge_rtv_tick_main_menu())
+		{
 			return;
 		}
 		{
@@ -2441,7 +2837,22 @@ void network_chat_update(void)
 				{
 					openforge_packs_enter();
 				}
-				else if ((strcmp(vshot, "a30_inspector") == 0 || strcmp(vshot, "a30_timeline") == 0) && s_menu_shot_frames == 8)
+				else if (strcmp(vshot, "v160_hub_catalog") == 0 && s_menu_shot_frames == 8)
+				{
+					openforge_profiles_enter(0);
+					openforge_profiles_set_tab(1);
+				}
+				else if (strcmp(vshot, "v160_hub_export") == 0 && s_menu_shot_frames == 8)
+				{
+					openforge_profiles_enter(0);
+					openforge_profiles_set_tab(2);
+				}
+				else if ((strcmp(vshot, "a30_inspector") == 0 || strcmp(vshot, "a30_timeline") == 0 ||
+					strcmp(vshot, "v140_lmap") == 0 || strcmp(vshot, "v140_mode") == 0 ||
+					strcmp(vshot, "v140_trg") == 0 || strcmp(vshot, "v140_snd_dbg") == 0 ||
+					strcmp(vshot, "v150_lmap") == 0 || strcmp(vshot, "v150_mode") == 0 ||
+					strcmp(vshot, "v150_trg") == 0 || strcmp(vshot, "v150_snd") == 0 ||
+					strcmp(vshot, "v160_mod_profile") == 0) && s_menu_shot_frames == 8)
 				{
 					extern void ui_widgets_close_all(void);
 					extern void main_set_map_name(char const *map_name);
@@ -2449,11 +2860,13 @@ void network_chat_update(void)
 					extern void main_set_difficulty(short difficulty);
 					extern void game_connection_set(short connection);
 					extern void main_menu_switch_to_single_player(void);
+					int is_bg = (strncmp(vshot, "v140_", 5) == 0 || strncmp(vshot, "v150_", 5) == 0 ||
+						strcmp(vshot, "v160_mod_profile") == 0);
 					g_forge_session_enabled = 1;
 					ui_widgets_close_all();
 					forge_set_endless_slayer_variant();
 					player_ui_set_single_player_local_player_controller(0, 0);
-					main_set_map_name("a30");
+					main_set_map_name(is_bg ? "bloodgulch" : "a30");
 					main_disallow_persistent_storage();
 					main_set_difficulty(1);
 					game_connection_set(0);
@@ -2480,7 +2893,8 @@ void network_chat_update(void)
 	/* Auto-enable g_forge_session_enabled if we joined a Forge game via standard Join Game
 	(a client's alone: the host's session is its menus', and a variant left
 	from a Forge game must never turn a match it hosts into one) */
-	if (!g_forge_session_enabled && game_connection() == _game_connection_network_client &&
+	if (!openforge_test_mode_active() && !g_forge_session_enabled &&
+		game_connection() == _game_connection_network_client &&
 		forge_variant_is_forge())
 	{
 		g_forge_session_enabled = 1;
@@ -2505,7 +2919,10 @@ void network_chat_update(void)
 	}
 	g_last_forge_frame_ms = now;
 
+	openforge_debug_set_context(cur_map, (int)g_forge.mode, (int)g_forge.active_modal, openforge_test_mode_from_editor_active());
 	forge_3d_update(dt);
+	openforge_lightmap_rebake_step();
+	openforge_rtv_tick_ingame();
 	{
 		char const *vshot = getenv("OPENFORGE_VISUAL_SHOT");
 		if (vshot && (strcmp(vshot, "a30_inspector") == 0 || strcmp(vshot, "a30_timeline") == 0) &&
@@ -2547,6 +2964,101 @@ void network_chat_update(void)
 				}
 			}
 		}
+		else if (vshot && (strncmp(vshot, "v140_", 5) == 0 || strncmp(vshot, "v150_", 5) == 0 ||
+			strcmp(vshot, "v160_mod_profile") == 0) &&
+			strcmp(vshot, "v140_menu") != 0 && strcmp(vshot, "v150_menu") != 0 &&
+			g_forge.initialized && cur_map && strstr(cur_map, "bloodgulch"))
+		{
+			static int s_v140_shot_done = 0;
+			if (++s_v140_shot_done == 5)
+			{
+				g_forge.mode = _forge_mode_3d_monitor;
+				if (strcmp(vshot, "v160_mod_profile") == 0)
+				{
+					openforge_profiles_select_for_map("gun_game_classic", 1);
+					openforge_mission_open_mode_tab();
+				}
+				else if (strcmp(vshot, "v140_lmap") == 0 || strcmp(vshot, "v150_lmap") == 0)
+				{
+					extern void openforge_env_menu_open(void);
+					extern void openforge_env_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int back);
+					if (strcmp(vshot, "v150_lmap") == 0)
+					{
+						struct openforge_env_state *es = openforge_env_get_mut();
+						es->sun_override = 1;
+						es->sun_azimuth_deg = 125.0f;
+						es->sun_elevation_deg = 22.0f;
+						openforge_env_apply_live();
+					}
+					openforge_env_menu_open();
+					openforge_env_input(0, 0, 0, 0, 0, 1, 0, 0);
+					openforge_env_input(0, 0, 0, 0, 0, 1, 0, 0);
+					openforge_env_input(0, 0, 0, 0, 0, 1, 0, 0); /* SKY->FOG->SUN->LMAP */
+					if (strcmp(vshot, "v150_lmap") == 0)
+					{
+						int r;
+						for (r = 0; r < 9; r++)
+							openforge_env_input(0, 1, 0, 0, 0, 0, 0, 0);
+					}
+				}
+				else if (strcmp(vshot, "v140_mode") == 0 || strcmp(vshot, "v150_mode") == 0)
+				{
+					openforge_mission_apply_mode_template(OF_MODE_ZOMBIES, 1);
+					openforge_mission_open_mode_tab();
+				}
+				else if (strcmp(vshot, "v140_trg") == 0 || strcmp(vshot, "v150_trg") == 0)
+				{
+					struct openforge_mission_state *ms = openforge_mission_get_mut();
+					struct of_mission_pick pk = { OF_MPICK_TRIG_VOL, 0, 0 };
+					int t;
+					ms->volumes[0].active = 1;
+					snprintf(ms->volumes[0].name, sizeof(ms->volumes[0].name), "tv_qb_00");
+					ms->volumes[0].pos[0] = g_forge.cam_x + cosf(g_forge.cam_yaw) * 6.0f;
+					ms->volumes[0].pos[1] = g_forge.cam_y + sinf(g_forge.cam_yaw) * 6.0f;
+					ms->volumes[0].pos[2] = g_forge.cam_z - 1.5f;
+					ms->volumes[0].extents[0] = 6.0f; ms->volumes[0].extents[1] = 6.0f; ms->volumes[0].extents[2] = 4.0f;
+					ms->encounters[0].active = 1;
+					snprintf(ms->encounters[0].name, sizeof(ms->encounters[0].name), "enc_qb_00");
+					ms->encounters[0].squads[0].active = 1;
+					ms->encounters[0].squads[0].start_count = 1;
+					ms->encounters[0].squads[0].starts[0].active = 1;
+					ms->encounters[0].squads[0].starts[0].pos[0] = g_forge.cam_x + cosf(g_forge.cam_yaw) * 12.0f;
+					ms->encounters[0].squads[0].starts[0].pos[1] = g_forge.cam_y + sinf(g_forge.cam_yaw) * 12.0f;
+					ms->encounters[0].squads[0].starts[0].pos[2] = g_forge.cam_z - 1.5f;
+					ms->encounters[0].fire_pos[0].active = 1;
+					ms->encounters[0].fire_pos[0].pos[0] = g_forge.cam_x + cosf(g_forge.cam_yaw) * 9.5f;
+					ms->encounters[0].fire_pos[0].pos[1] = g_forge.cam_y + sinf(g_forge.cam_yaw) * 9.5f;
+					ms->encounters[0].fire_pos[0].pos[2] = g_forge.cam_z - 1.5f;
+					ms->triggers[0].active = 1; ms->triggers[0].enabled = 1; ms->triggers[0].channel_id = 0;
+					snprintf(ms->triggers[0].name, sizeof(ms->triggers[0].name), "trig_qb_00");
+					ms->triggers[0].cond_type = OF_COND_PLAYER_IN_VOLUME;
+					snprintf(ms->triggers[0].target_name, sizeof(ms->triggers[0].target_name), "tv_qb_00");
+					ms->triggers[0].actions[0].active = 1; ms->triggers[0].actions[0].action_type = OF_ACT_AI_PLACE;
+					snprintf(ms->triggers[0].actions[0].arg1, sizeof(ms->triggers[0].actions[0].arg1), "enc_qb_00");
+					if (strcmp(vshot, "v150_trg") == 0)
+					{
+						openforge_mission_open_mode_tab();
+						for (t = 0; t < OPENFORGE_MISSION_TAB_TRIGGERS; t++)
+							openforge_mission_input(0, 0, 0, 0, 0, 1, 0, 0);
+					}
+					else
+					{
+						openforge_mission_inspect_pick(&pk);
+					}
+				}
+				else if (strcmp(vshot, "v140_snd_dbg") == 0 || strcmp(vshot, "v150_snd") == 0)
+				{
+					int t;
+					openforge_mission_open_mode_tab();
+					for (t = 0; t < OPENFORGE_MISSION_TAB_AUDIO; t++)
+						openforge_mission_input(0, 0, 0, 0, 0, 1, 0, 0);
+					openforge_mission_input(0, 1, 0, 0, 0, 0, 0, 0); /* row 1: SOUND SOURCE */
+					openforge_mission_input(0, 0, 0, 1, 0, 0, 0, 0); /* toggle STOCK IN-GAME */
+					if (strcmp(vshot, "v140_snd_dbg") == 0 && !openforge_mission_debug_active())
+						openforge_mission_debug_toggle();
+				}
+			}
+		}
 	}
 }
 
@@ -2564,13 +3076,17 @@ void network_chat_draw(short local_player_index)
 		return;
 	if (!g_forge_session_enabled)
 	{
-		if (openforge_test_mode_from_editor_active() && local_player_index == 0)
+		if (local_player_index == 0 && (openforge_test_mode_from_editor_active() || openforge_hooks_crash_banner_active(system_milliseconds())))
 		{
-			extern void openforge_draw_test_mode_badge(short x0, short y0, short x1, short y1, long font_index);
 			font_index = hud_get_font_index();
 			window = render.camera.window_bounds;
 			offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
-			openforge_draw_test_mode_badge(window.x0, window.y0, window.x1, window.y1, font_index);
+			if (openforge_test_mode_from_editor_active())
+			{
+				extern void openforge_draw_test_mode_badge(short x0, short y0, short x1, short y1, long font_index);
+				openforge_draw_test_mode_badge(window.x0, window.y0, window.x1, window.y1, font_index);
+			}
+			openforge_hooks_draw_crash_banner(window.x0, window.y0, window.x1, font_index, system_milliseconds());
 		}
 		return;
 	}
@@ -2596,6 +3112,8 @@ void network_chat_draw(short local_player_index)
 		window.y1,
 		font_index,
 		line_height);
+	if (local_player_index == 0)
+		openforge_hooks_draw_crash_banner(window.x0, window.y0, window.x1, font_index, system_milliseconds());
 }
 
 static unsigned long s_forge_esc_cancel_ms = 0;
@@ -2695,25 +3213,44 @@ struct observer_result const *render_interpolation_camera(
 void interface_draw_screen(void)
 {
 	orig_interface_draw_screen();
-	if (openforge_packs_active() && forge_is_main_menu_active())
+}
+
+void render_ui_widgets(short local_player_index, rectangle2d const *window_bounds)
+{
+	orig_render_ui_widgets(local_player_index, window_bounds);
+	if ((local_player_index == NONE || local_player_index == 0) && forge_is_main_menu_active())
 	{
-		extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
-		rectangle2d window = render.camera.window_bounds;
-		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
-		rasterizer_hud_begin();
-		openforge_ui_draw_rect(window.x0, window.y0, window.x1, window.y1, 0x58030812u);
-		openforge_packs_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
-		rasterizer_hud_end();
-	}
-	else if (openforge_tag_browser_active() && forge_is_main_menu_active())
-	{
-		extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
-		rectangle2d window = render.camera.window_bounds;
-		offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
-		rasterizer_hud_begin();
-		openforge_ui_draw_rect(window.x0, window.y0, window.x1, window.y1, 0x58030812u);
-		openforge_tag_browser_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
-		rasterizer_hud_end();
+		int packs_act = openforge_packs_active();
+		int prof_act = openforge_profiles_active();
+		int tag_act = openforge_tag_browser_active();
+		int crash_act = openforge_hooks_crash_banner_active(system_milliseconds());
+
+		if (packs_act || prof_act || tag_act || crash_act)
+		{
+			extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
+			rectangle2d window = render.camera.window_bounds;
+			short vp_w = (short)(render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0);
+			short vp_h = (short)(render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0);
+			offset_rectangle2d(&window, -render.camera.viewport_bounds.x0, -render.camera.viewport_bounds.y0);
+
+			/* Un-center UI offset so full-screen backdrop and Studio modals align across entire viewport */
+			halo_screen_ui_offset(FALSE);
+			rasterizer_hud_begin();
+			if (packs_act || prof_act || tag_act)
+				openforge_ui_draw_rect(0, 0, vp_w, vp_h, 0xB0020610u);
+
+			if (packs_act)
+				openforge_packs_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
+			else if (prof_act)
+				openforge_profiles_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
+			else if (tag_act)
+				openforge_tag_browser_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
+
+			if (crash_act)
+				openforge_hooks_draw_crash_banner(window.x0, window.y0, window.x1, hud_get_font_index(), system_milliseconds());
+			rasterizer_hud_end();
+			halo_screen_ui_offset(TRUE);
+		}
 	}
 }
 
@@ -3066,6 +3603,8 @@ void menu_tags_unloaded(void)
 after its tags, which a client that joined one has not made yet */
 int forge_level_is_session(void)
 {
+	if (openforge_test_mode_active())
+		return 0;
 	return g_forge_session_enabled || forge_variant_is_forge();
 }
 
@@ -3094,7 +3633,7 @@ void menu_tags_loaded(char const *map_name)
 	}
 	else
 	{
-		if (!g_forge_session_enabled && forge_variant_is_forge())
+		if (!openforge_test_mode_active() && !g_forge_session_enabled && forge_variant_is_forge())
 		{
 			g_forge_session_enabled = 1;
 		}

@@ -21,6 +21,7 @@
 #include "openforge_mission.h"
 #include "openforge_stock_mission.h"
 #include "openforge_hs_gen.h"
+#include "openforge_profiles.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -50,13 +51,29 @@ struct forge_byte_buf
 };
 
 /* Helpers exposed by openforge_cache_builder.c */
-extern int32_t openforge_cb_import_donor_tag(
+#include "openforge_debug.h"
+#include "physics/collisions.h"
+#include "render/render.h"
+
+extern int32_t openforge_cb_import_donor_tag_ex(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
+	uint32_t *io_tag_data_offset,
 	uint32_t scnr_off,
 	uint32_t group_tag,
 	char const *tag_path,
-	char const *donor_map_path_or_null);
+	char const *donor_map_path_or_null,
+	uint32_t reserve_flags);
+extern int32_t openforge_cb_alloc_custom_tag(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_off,
+	uint32_t g0,
+	uint32_t g1,
+	uint32_t g2,
+	char const *tag_name,
+	uint32_t def_foff,
+	uint32_t *out_handle,
+	uint32_t *out_name_addr);
 extern int16_t openforge_cb_ensure_palette(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,
@@ -96,6 +113,11 @@ extern void openforge_ui_draw_button(long font, short x, short y, short w, short
 extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 extern void draw_quad(rectangle2d *bounds, pixel32 color);
 extern void forge_set_status(char const *fmt, ...);
+extern boolean render_camera_world_to_screen(
+	const struct render_camera *camera,
+	const struct render_frustum *frustum,
+	const real_point3d *world_point,
+	real_point2d *screen_point);
 
 static struct openforge_mission_state s_mission;
 static int s_mission_inited = 0;
@@ -140,6 +162,13 @@ static struct
 	int actv_pick_for_stock;
 	int actv_pick_cursor;
 	int hs_scroll_line;
+	int sel_zst;
+	int mode_wpreset;
+	int mode_kind_alt; /* 0=MYSTERY_BOX, 1=POWER_SWITCH, 2=JUGGERNOG */
+	int mode_door_zone; /* 2 or 3 */
+	int snd_source; /* 0=CUSTOM, 1=STOCK */
+	int snd_cat;    /* 0=ALL, 1=DLG, 2=MUS, 3=ANN, 4=SFX */
+	int sel_stock_snd;
 	char hs_preview_buf[32768];
 	char hs_diag[256];
 	int32_t hs_est_nodes;
@@ -225,6 +254,14 @@ static void ensure_mission_init(void)
 	memset(&s_mission, 0, sizeof(s_mission));
 	s_mission.scenario_type_override = -1;
 	s_mission.test_start_channel = -1;
+	s_mission.map_mode = OF_MODE_STANDARD_MP;
+	s_mission.wave_count = 10;
+	s_mission.endless_mode = 1;
+	s_mission.z_start_points = 500;
+	s_mission.z_kill_points = 100;
+	s_mission.z_wave_bonus = 500;
+	s_mission.z_boss_interval = 5;
+	s_mui.mode_door_zone = 2;
 	for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
 	{
 		for (j = 0; j < OPENFORGE_MAX_SQUADS_PER_ENC; j++)
@@ -312,9 +349,11 @@ void openforge_mission_level_reset(void)
 {
 	s_mission_inited = 0;
 	ensure_mission_init();
+	openforge_profiles_clear_for_map();
 	memset(&s_preview, 0, sizeof(s_preview));
 	s_preview.last_audition_point = -1;
 	memset(&s_mui, 0, sizeof(s_mui));
+	s_mui.mode_door_zone = 2;
 	s_timeline_active = 0;
 	s_hovered_cam_idx = -1;
 	s_test_undo_active = 0;
@@ -378,6 +417,134 @@ static void refresh_hs_preview(void)
 	}
 }
 
+#define OF_STOCK_SND_MAX 1024
+
+static void of_format_leaf_path(char const *path, char *out, size_t out_sz, int max_chars)
+{
+	size_t len;
+	char const *sep = NULL;
+	char const *p;
+	int sep_count = 0;
+	if (!out || out_sz == 0) return;
+	out[0] = '\0';
+	if (!path || !path[0]) return;
+	len = strlen(path);
+	if ((int)len <= max_chars || max_chars < 8)
+	{
+		snprintf(out, out_sz, "%s", path);
+		return;
+	}
+	/* Keep trailing parent\\leaf where possible */
+	for (p = path + len; p > path; p--)
+	{
+		if (p[-1] == '\\' || p[-1] == '/')
+		{
+			sep_count++;
+			sep = p;
+			if (sep_count == 2 && (int)(len - (size_t)(p - path)) + 3 <= max_chars)
+			{
+				snprintf(out, out_sz, "...%s", p);
+				return;
+			}
+		}
+	}
+	snprintf(out, out_sz, "...%s", path + (len - (size_t)(max_chars - 3)));
+}
+struct of_stock_snd_choice
+{
+	uint32_t group_tag;
+	char tag_path[256];
+	char source_map[64];
+};
+static struct of_stock_snd_choice s_stock_snd[OF_STOCK_SND_MAX];
+static int s_stock_snd_count = 0;
+static int s_stock_snd_cat = -1;
+
+static int of_str_ci_contains(char const *hay, char const *needle)
+{
+	size_t nlen;
+	if (!hay || !needle || !needle[0]) return 0;
+	nlen = strlen(needle);
+	for (; *hay; hay++)
+	{
+		if (_strnicmp(hay, needle, nlen) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static void scan_stock_sound_choices(int cat)
+{
+	int32_t total, i;
+	s_stock_snd_count = 0;
+	s_stock_snd_cat = cat;
+	if (!openforge_stock_index_ready())
+		openforge_stock_index_scan(0);
+	total = openforge_stock_index_count();
+	for (i = 0; i < total && s_stock_snd_count < OF_STOCK_SND_MAX; i++)
+	{
+		struct openforge_stock_entry const *e = openforge_stock_index_get(i);
+		int is_mus, is_dlg, is_ann, dup = 0, k;
+		if (!e || (e->group_tag != 'snd!' && e->group_tag != 'lsnd') || !e->tag_path[0])
+			continue;
+		is_mus = (e->group_tag == 'lsnd') || of_str_ci_contains(e->tag_path, "music") ||
+			of_str_ci_contains(e->tag_path, "\\sin\\") || of_str_ci_contains(e->tag_path, "track");
+		is_dlg = of_str_ci_contains(e->tag_path, "dialog") || of_str_ci_contains(e->tag_path, "speech") ||
+			of_str_ci_contains(e->tag_path, "voice") || of_str_ci_contains(e->tag_path, "cortana") ||
+			of_str_ci_contains(e->tag_path, "johnson") || of_str_ci_contains(e->tag_path, "foehammer") ||
+			of_str_ci_contains(e->tag_path, "marine") || of_str_ci_contains(e->tag_path, "cov");
+		is_ann = of_str_ci_contains(e->tag_path, "announcer") || of_str_ci_contains(e->tag_path, "multiplayer") ||
+			of_str_ci_contains(e->tag_path, "slayer") || of_str_ci_contains(e->tag_path, "flag");
+		if (cat == 1 && !is_dlg) continue;
+		if (cat == 2 && !is_mus) continue;
+		if (cat == 3 && !is_ann) continue;
+		if (cat == 4 && (is_dlg || is_mus || is_ann)) continue;
+		for (k = 0; k < s_stock_snd_count; k++)
+		{
+			if (s_stock_snd[k].group_tag == e->group_tag &&
+				_stricmp(s_stock_snd[k].tag_path, e->tag_path) == 0)
+			{
+				dup = 1;
+				break;
+			}
+		}
+		if (!dup)
+		{
+			s_stock_snd[s_stock_snd_count].group_tag = e->group_tag;
+			snprintf(s_stock_snd[s_stock_snd_count].tag_path, 256, "%s", e->tag_path);
+			snprintf(s_stock_snd[s_stock_snd_count].source_map, 64, "%s", e->source_map);
+			s_stock_snd_count++;
+		}
+	}
+	if (s_mui.sel_stock_snd >= s_stock_snd_count)
+		s_mui.sel_stock_snd = 0;
+}
+
+static void ms_snap_spawn_pos(float dist, float yaw_offset_rad, float out_pos[3])
+{
+	extern struct scenario *global_scenario_try_and_get(void);
+	extern boolean game_in_progress(void);
+	float yaw = g_forge.cam_yaw + yaw_offset_rad;
+	float tx = g_forge.cam_x + cosf(yaw) * dist;
+	float ty = g_forge.cam_y + sinf(yaw) * dist;
+	float tz = g_forge.cam_z;
+	real_point3d ray_pt = { tx, ty, g_forge.cam_z + 2.0f };
+	real_vector3d ray_vec = { 0.0f, 0.0f, -40.0f };
+	struct collision_result cr;
+	unsigned long cflags = (unsigned long)(
+		(1u << _collision_test_front_facing_surfaces_bit) |
+		(1u << _collision_test_structure_bit) |
+		(1u << _collision_test_objects_bit) |
+		(1u << _collision_test_objects_scenery_bit));
+	memset(&cr, 0, sizeof(cr));
+	if (global_scenario_try_and_get() && game_in_progress() &&
+		collision_test_vector(cflags, &ray_pt, &ray_vec, -1, &cr))
+		tz = cr.point.z + 0.15f;
+	out_pos[0] = tx;
+	out_pos[1] = ty;
+	out_pos[2] = tz;
+}
+
 /* ---------- Quick Authoring Helpers (Place At Monitor Camera) */
 
 static void add_trigger_volume_here(int is_kill)
@@ -391,9 +558,7 @@ static void add_trigger_volume_here(int is_kill)
 			memset(v, 0, sizeof(*v));
 			v->active = 1;
 			snprintf(v->name, sizeof(v->name), "%s_%02d", is_kill ? "kill_vol" : "tv", i);
-			v->pos[0] = g_forge.cam_x;
-			v->pos[1] = g_forge.cam_y;
-			v->pos[2] = g_forge.cam_z;
+			ms_snap_spawn_pos(6.0f, 0.0f, v->pos);
 			v->extents[0] = 6.0f;
 			v->extents[1] = 6.0f;
 			v->extents[2] = 4.0f;
@@ -471,16 +636,12 @@ static void add_encounter_here(void)
 			}
 			e->squads[0].start_count = 1;
 			e->squads[0].starts[0].active = 1;
-			e->squads[0].starts[0].pos[0] = g_forge.cam_x;
-			e->squads[0].starts[0].pos[1] = g_forge.cam_y;
-			e->squads[0].starts[0].pos[2] = g_forge.cam_z;
+			ms_snap_spawn_pos(7.0f, 0.0f, e->squads[0].starts[0].pos);
 			e->squads[0].starts[0].facing = g_forge.cam_yaw;
 			e->squads[0].starts[0].command_list_idx = -1;
 
 			e->fire_pos[0].active = 1;
-			e->fire_pos[0].pos[0] = g_forge.cam_x + 4.0f;
-			e->fire_pos[0].pos[1] = g_forge.cam_y;
-			e->fire_pos[0].pos[2] = g_forge.cam_z;
+			ms_snap_spawn_pos(10.0f, 0.0f, e->fire_pos[0].pos);
 			e->fire_pos[0].group_letter = 0;
 
 			s_mui.sel_enc = i;
@@ -488,6 +649,341 @@ static void add_encounter_here(void)
 			return;
 		}
 	}
+}
+
+static void add_quick_build_vol_ai_pair(void)
+{
+	int vi = -1, ei = -1, ti = -1, i;
+	char const *default_actv = "characters\\marine_armored\\marine_armored_rifle";
+	char const *default_map = "";
+	if (s_actv_choice_count == 0) scan_actv_choices();
+	if (s_actv_choice_count > 0)
+	{
+		default_actv = s_actv_choices[0].tag_path;
+		default_map = s_actv_choices[0].source_map;
+	}
+	for (i = 0; i < OPENFORGE_MAX_TRIG_VOLUMES; i++) if (!s_mission.volumes[i].active) { vi = i; break; }
+	for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++) if (!s_mission.encounters[i].active) { ei = i; break; }
+	for (i = 0; i < OPENFORGE_MAX_TRIGGERS; i++) if (!s_mission.triggers[i].active) { ti = i; break; }
+	if (vi < 0 || ei < 0 || ti < 0)
+	{
+		forge_set_status("Quick Build failed: free volume/encounter/trigger slot required");
+		return;
+	}
+	{
+		struct openforge_trigger_volume_entry *v = &s_mission.volumes[vi];
+		struct openforge_ai_encounter_entry *e = &s_mission.encounters[ei];
+		struct openforge_trigger_entry *tr = &s_mission.triggers[ti];
+		int sj;
+		memset(v, 0, sizeof(*v));
+		v->active = 1;
+		snprintf(v->name, sizeof(v->name), "tv_qb_%02d", vi);
+		ms_snap_spawn_pos(5.0f, 0.0f, v->pos);
+		v->extents[0] = 6.0f; v->extents[1] = 6.0f; v->extents[2] = 4.0f;
+		v->yaw = g_forge.cam_yaw;
+
+		memset(e, 0, sizeof(*e));
+		e->active = 1;
+		snprintf(e->name, sizeof(e->name), "enc_qb_%02d", ei);
+		e->team_index = 2;
+		e->bsp_index = forge_sections_available() ? forge_sections_loaded() : 0;
+		for (sj = 0; sj < OPENFORGE_MAX_SQUADS_PER_ENC; sj++)
+		{
+			e->squads[sj].reinforce_channel = -1;
+			e->squads[sj].ambient_target_enc = -1;
+		}
+		e->squads[0].active = 1;
+		snprintf(e->squads[0].name, sizeof(e->squads[0].name), "sq_alpha");
+		snprintf(e->squads[0].actor_tag_path, 256, "%s", default_actv);
+		snprintf(e->squads[0].actor_source_map, 256, "%s", default_map);
+		e->squads[0].min_count = 3; e->squads[0].max_count = 4;
+		e->squads[0].initial_state = 2; e->squads[0].default_state = 8;
+		e->squads[0].start_count = 1;
+		e->squads[0].starts[0].active = 1;
+		ms_snap_spawn_pos(12.0f, 0.0f, e->squads[0].starts[0].pos);
+		e->squads[0].starts[0].facing = g_forge.cam_yaw + 3.14159265f;
+		e->squads[0].starts[0].command_list_idx = -1;
+		e->fire_pos[0].active = 1;
+		ms_snap_spawn_pos(9.5f, 0.0f, e->fire_pos[0].pos);
+
+		memset(tr, 0, sizeof(*tr));
+		tr->active = 1;
+		tr->channel_id = ti;
+		tr->one_shot = 1;
+		tr->enabled = 1;
+		tr->cond_type = OF_COND_PLAYER_IN_VOLUME;
+		snprintf(tr->name, sizeof(tr->name), "trig_qb_%02d", ti);
+		snprintf(tr->target_name, sizeof(tr->target_name), "%s", v->name);
+		tr->actions[0].active = 1;
+		tr->actions[0].action_type = OF_ACT_AI_PLACE;
+		snprintf(tr->actions[0].arg1, sizeof(tr->actions[0].arg1), "%s", e->name);
+
+		s_mui.sel_trig = ti;
+		s_mui.sel_enc = ei;
+		forge_set_status("Quick Build: %s -> %s", v->name, e->name);
+	}
+}
+
+int openforge_mission_add_zombie_station_here(int kind, int cost, int zone_id, int weapon_preset)
+{
+	int i;
+	static char const *const s_knames[OF_ZST_KIND_COUNT] = {
+		"bar", "door", "wb", "mbox", "pwr", "jug", "ammo"
+	};
+	ensure_mission_init();
+	if (kind < 0 || kind >= OF_ZST_KIND_COUNT) kind = OF_ZST_BARRICADE;
+	for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+	{
+		if (!s_mission.z_stations[i].active)
+		{
+			struct openforge_zombie_station *st = &s_mission.z_stations[i];
+			memset(st, 0, sizeof(*st));
+			st->active = 1;
+			st->kind = kind;
+			snprintf(st->name, sizeof(st->name), "z_%s_%02d", s_knames[kind], i);
+			ms_snap_spawn_pos(5.5f, 0.0f, st->pos);
+			st->yaw = g_forge.cam_yaw;
+			st->cost = (cost > 0) ? cost : (kind == OF_ZST_BUY_DOOR ? 750 : (kind == OF_ZST_MYSTERY_BOX ? 950 : (kind == OF_ZST_JUGGERNOG ? 2500 : (kind == OF_ZST_WALL_BUY ? 500 : 0))));
+			st->zone_id = (zone_id >= 1 && zone_id <= 3) ? zone_id : 1;
+			st->weapon_preset = weapon_preset % 5;
+			s_mui.sel_zst = i;
+			forge_set_status("Placed Zombie Station '%s'", st->name);
+			return i;
+		}
+	}
+	forge_set_status("Zombie Station limit reached");
+	return -1;
+}
+
+static void of_place_zombie_station_offset(int kind, int cost, int zone_id, int weapon_preset, float dist, float yaw_off)
+{
+	int idx = openforge_mission_add_zombie_station_here(kind, cost, zone_id, weapon_preset);
+	if (idx >= 0)
+		ms_snap_spawn_pos(dist, yaw_off, s_mission.z_stations[idx].pos);
+}
+
+static void of_pick_zombies_actor(int archetype, int is_boss, char *out_path, size_t path_cap, char *out_map, size_t map_cap)
+{
+	static char const *const s_p0[3] = { "floodcombat_human", "flood_infection", "grunt" };
+	static char const *const s_p0_boss[3] = { "floodcombat_elite", "floodcarrier", "hunter" };
+	static char const *const s_p1[3] = { "flood", "flood", "elite" };
+	int i, a = archetype % 3;
+	char const *k0 = is_boss ? s_p0_boss[a] : s_p0[a];
+	char const *k1 = is_boss ? "elite" : s_p1[a];
+	if (a < 0) a = 0;
+	if (s_actv_choice_count == 0) scan_actv_choices();
+	for (i = 0; i < s_actv_choice_count; i++)
+	{
+		if (of_str_ci_contains(s_actv_choices[i].tag_path, k0))
+		{
+			snprintf(out_path, path_cap, "%s", s_actv_choices[i].tag_path);
+			snprintf(out_map, map_cap, "%s", s_actv_choices[i].source_map);
+			return;
+		}
+	}
+	for (i = 0; i < s_actv_choice_count; i++)
+	{
+		if (of_str_ci_contains(s_actv_choices[i].tag_path, k1))
+		{
+			snprintf(out_path, path_cap, "%s", s_actv_choices[i].tag_path);
+			snprintf(out_map, map_cap, "%s", s_actv_choices[i].source_map);
+			return;
+		}
+	}
+	if (s_actv_choice_count > 0)
+	{
+		snprintf(out_path, path_cap, "%s", s_actv_choices[0].tag_path);
+		snprintf(out_map, map_cap, "%s", s_actv_choices[0].source_map);
+	}
+	else
+	{
+		snprintf(out_path, path_cap, "characters\\floodcombat_human\\floodcombat_human assault rifle");
+		out_map[0] = '\0';
+	}
+}
+
+void openforge_mission_apply_mode_template(int mode, int spawn_starter_kit)
+{
+	ensure_mission_init();
+	if (mode < 0 || mode >= OF_MODE_COUNT) mode = OF_MODE_STANDARD_MP;
+	s_mission.map_mode = mode;
+	if (!spawn_starter_kit)
+	{
+		forge_set_status("Map Mode set to %d", mode);
+		return;
+	}
+
+	if (mode == OF_MODE_ZOMBIES)
+	{
+		char actv[256], amap[256], boss_actv[256], boss_map[256];
+		int e0 = -1, e1 = -1, e2 = -1, i, sj;
+		int team = (s_mission.z_archetype == 2) ? 2 : 3;
+		of_pick_zombies_actor(s_mission.z_archetype, 0, actv, sizeof(actv), amap, sizeof(amap));
+		of_pick_zombies_actor(s_mission.z_archetype, 1, boss_actv, sizeof(boss_actv), boss_map, sizeof(boss_map));
+		if (s_mission.z_start_points <= 0) s_mission.z_start_points = 500;
+		if (s_mission.z_kill_points <= 0) s_mission.z_kill_points = 100;
+		if (s_mission.z_wave_bonus <= 0) s_mission.z_wave_bonus = 500;
+		if (s_mission.z_boss_interval <= 0) s_mission.z_boss_interval = 5;
+		s_mission.endless_mode = 1;
+
+		for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+		{
+			if (!s_mission.encounters[i].active)
+			{
+				if (e0 < 0) e0 = i;
+				else if (e1 < 0) e1 = i;
+				else if (e2 < 0) { e2 = i; break; }
+			}
+		}
+		if (e0 >= 0)
+		{
+			struct openforge_ai_encounter_entry *e = &s_mission.encounters[e0];
+			memset(e, 0, sizeof(*e));
+			e->active = 1;
+			snprintf(e->name, sizeof(e->name), "z_horde_zone1");
+			e->team_index = team;
+			e->bsp_index = forge_sections_available() ? forge_sections_loaded() : 0;
+			for (sj = 0; sj < OPENFORGE_MAX_SQUADS_PER_ENC; sj++) { e->squads[sj].reinforce_channel = -1; e->squads[sj].ambient_target_enc = -1; }
+			e->squads[0].active = 1;
+			snprintf(e->squads[0].name, sizeof(e->squads[0].name), "sq_z1");
+			snprintf(e->squads[0].actor_tag_path, 256, "%s", actv);
+			snprintf(e->squads[0].actor_source_map, 256, "%s", amap);
+			e->squads[0].min_count = 4; e->squads[0].max_count = 6;
+			e->squads[0].initial_state = 2; e->squads[0].default_state = 2;
+			e->squads[0].start_count = 1; e->squads[0].starts[0].active = 1;
+			ms_snap_spawn_pos(14.0f, -0.35f, e->squads[0].starts[0].pos);
+			e->squads[0].starts[0].command_list_idx = -1;
+			e->fire_pos[0].active = 1;
+			ms_snap_spawn_pos(7.0f, -0.35f, e->fire_pos[0].pos);
+		}
+		if (e1 >= 0)
+		{
+			struct openforge_ai_encounter_entry *e = &s_mission.encounters[e1];
+			memset(e, 0, sizeof(*e));
+			e->active = 1;
+			snprintf(e->name, sizeof(e->name), "z_horde_zone2");
+			e->team_index = team;
+			e->bsp_index = forge_sections_available() ? forge_sections_loaded() : 0;
+			for (sj = 0; sj < OPENFORGE_MAX_SQUADS_PER_ENC; sj++) { e->squads[sj].reinforce_channel = -1; e->squads[sj].ambient_target_enc = -1; }
+			e->squads[0].active = 1;
+			snprintf(e->squads[0].name, sizeof(e->squads[0].name), "sq_z2");
+			snprintf(e->squads[0].actor_tag_path, 256, "%s", actv);
+			snprintf(e->squads[0].actor_source_map, 256, "%s", amap);
+			e->squads[0].min_count = 4; e->squads[0].max_count = 6;
+			e->squads[0].initial_state = 2; e->squads[0].default_state = 2;
+			e->squads[0].start_count = 1; e->squads[0].starts[0].active = 1;
+			ms_snap_spawn_pos(16.0f, 0.35f, e->squads[0].starts[0].pos);
+			e->squads[0].starts[0].command_list_idx = -1;
+			e->fire_pos[0].active = 1;
+			ms_snap_spawn_pos(9.0f, 0.35f, e->fire_pos[0].pos);
+		}
+		if (e2 >= 0)
+		{
+			struct openforge_ai_encounter_entry *e = &s_mission.encounters[e2];
+			memset(e, 0, sizeof(*e));
+			e->active = 1;
+			snprintf(e->name, sizeof(e->name), "z_horde_boss");
+			e->team_index = team;
+			e->bsp_index = forge_sections_available() ? forge_sections_loaded() : 0;
+			for (sj = 0; sj < OPENFORGE_MAX_SQUADS_PER_ENC; sj++) { e->squads[sj].reinforce_channel = -1; e->squads[sj].ambient_target_enc = -1; }
+			e->squads[0].active = 1;
+			snprintf(e->squads[0].name, sizeof(e->squads[0].name), "sq_zboss");
+			snprintf(e->squads[0].actor_tag_path, 256, "%s", boss_actv);
+			snprintf(e->squads[0].actor_source_map, 256, "%s", boss_map);
+			e->squads[0].min_count = 2; e->squads[0].max_count = 3;
+			e->squads[0].initial_state = 2; e->squads[0].default_state = 2;
+			e->squads[0].start_count = 1; e->squads[0].starts[0].active = 1;
+			ms_snap_spawn_pos(18.0f, 0.0f, e->squads[0].starts[0].pos);
+			e->squads[0].starts[0].command_list_idx = -1;
+			e->fire_pos[0].active = 1;
+			ms_snap_spawn_pos(8.0f, 0.0f, e->fire_pos[0].pos);
+		}
+		of_place_zombie_station_offset(OF_ZST_BARRICADE, 0, 1, 0, 7.5f, -0.45f);
+		of_place_zombie_station_offset(OF_ZST_BARRICADE, 0, 1, 0, 7.5f, 0.45f);
+		of_place_zombie_station_offset(OF_ZST_BUY_DOOR, 750, 2, 0, 9.0f, 0.0f);
+		of_place_zombie_station_offset(OF_ZST_WALL_BUY, 500, 1, 0, 5.0f, -0.75f);
+		of_place_zombie_station_offset(OF_ZST_MYSTERY_BOX, 950, 1, 1, 5.0f, 0.75f);
+		of_place_zombie_station_offset(OF_ZST_POWER_SWITCH, 0, 2, 0, 11.5f, -0.60f);
+		of_place_zombie_station_offset(OF_ZST_JUGGERNOG, 2500, 2, 0, 11.5f, 0.60f);
+		forge_set_status("Spawned Nazi Zombies Starter Arena Kit (7 stations + 2 Horde zones)");
+	}
+	else if (mode == OF_MODE_FIREFIGHT)
+	{
+		char cov_a[256], map_a[256], cov_b[256], map_b[256];
+		int e0 = -1, e1 = -1, i, sj;
+		if (s_mission.wave_count <= 0 || s_mission.wave_count > 20 || s_mission.wave_count == 10) s_mission.wave_count = 5;
+		s_mission.endless_mode = 0;
+		of_pick_zombies_actor(2, 0, cov_a, sizeof(cov_a), map_a, sizeof(map_a));
+		of_pick_zombies_actor(2, 1, cov_b, sizeof(cov_b), map_b, sizeof(map_b));
+		for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+		{
+			if (!s_mission.encounters[i].active)
+			{
+				if (e0 < 0) e0 = i;
+				else if (e1 < 0) { e1 = i; break; }
+			}
+		}
+		if (e0 >= 0)
+		{
+			struct openforge_ai_encounter_entry *e = &s_mission.encounters[e0];
+			memset(e, 0, sizeof(*e));
+			e->active = 1;
+			snprintf(e->name, sizeof(e->name), "ff_squad_alpha");
+			e->team_index = 2;
+			e->bsp_index = forge_sections_available() ? forge_sections_loaded() : 0;
+			for (sj = 0; sj < OPENFORGE_MAX_SQUADS_PER_ENC; sj++) { e->squads[sj].reinforce_channel = -1; e->squads[sj].ambient_target_enc = -1; }
+			e->squads[0].active = 1;
+			snprintf(e->squads[0].name, sizeof(e->squads[0].name), "sq_alpha");
+			snprintf(e->squads[0].actor_tag_path, 256, "%s", cov_a);
+			snprintf(e->squads[0].actor_source_map, 256, "%s", map_a);
+			e->squads[0].min_count = 3; e->squads[0].max_count = 4;
+			e->squads[0].initial_state = 2; e->squads[0].default_state = 2;
+			e->squads[0].start_count = 1; e->squads[0].starts[0].active = 1;
+			ms_snap_spawn_pos(12.0f, -0.40f, e->squads[0].starts[0].pos);
+			e->squads[0].starts[0].command_list_idx = -1;
+			e->fire_pos[0].active = 1;
+			ms_snap_spawn_pos(7.0f, -0.40f, e->fire_pos[0].pos);
+			s_mui.sel_enc = e0;
+		}
+		if (e1 >= 0)
+		{
+			struct openforge_ai_encounter_entry *e = &s_mission.encounters[e1];
+			memset(e, 0, sizeof(*e));
+			e->active = 1;
+			snprintf(e->name, sizeof(e->name), "ff_squad_bravo");
+			e->team_index = 2;
+			e->bsp_index = forge_sections_available() ? forge_sections_loaded() : 0;
+			for (sj = 0; sj < OPENFORGE_MAX_SQUADS_PER_ENC; sj++) { e->squads[sj].reinforce_channel = -1; e->squads[sj].ambient_target_enc = -1; }
+			e->squads[0].active = 1;
+			snprintf(e->squads[0].name, sizeof(e->squads[0].name), "sq_bravo");
+			snprintf(e->squads[0].actor_tag_path, 256, "%s", cov_b);
+			snprintf(e->squads[0].actor_source_map, 256, "%s", map_b);
+			e->squads[0].min_count = 2; e->squads[0].max_count = 3;
+			e->squads[0].initial_state = 2; e->squads[0].default_state = 2;
+			e->squads[0].start_count = 1; e->squads[0].starts[0].active = 1;
+			ms_snap_spawn_pos(15.0f, 0.40f, e->squads[0].starts[0].pos);
+			e->squads[0].starts[0].command_list_idx = -1;
+			e->fire_pos[0].active = 1;
+			ms_snap_spawn_pos(9.0f, 0.40f, e->fire_pos[0].pos);
+		}
+		forge_set_status("Applied Firefight Wave Template (2 hostile Covenant squads)");
+	}
+	else if (mode == OF_MODE_CAMPAIGN)
+	{
+		add_quick_build_vol_ai_pair();
+	}
+	else
+	{
+		forge_set_status("Mode set to Standard Multiplayer");
+	}
+}
+
+void openforge_mission_open_mode_tab(void)
+{
+	openforge_mission_menu_open();
+	s_mui.tab = OPENFORGE_MISSION_TAB_MODE;
+	s_mui.row = 0;
+	s_mui.scroll = 0;
 }
 
 static void add_camera_point_here(void)
@@ -967,7 +1463,8 @@ static int of_picks_equal(struct of_mission_pick const *a, struct of_mission_pic
 	if (!a || !b) return 0;
 	if (a->kind == OF_MPICK_NONE || a->kind != b->kind) return 0;
 	if (a->index != b->index) return 0;
-	if ((a->kind == OF_MPICK_WAYPOINT || a->kind == OF_MPICK_STOCK_AI_SPAWN ||
+	if ((a->kind == OF_MPICK_WAYPOINT || a->kind == OF_MPICK_AI_START ||
+		a->kind == OF_MPICK_AI_FIRE_POS || a->kind == OF_MPICK_STOCK_AI_SPAWN ||
 		a->kind == OF_MPICK_STOCK_FIRE_POS) && a->sub != b->sub)
 		return 0;
 	return 1;
@@ -1152,6 +1649,59 @@ int openforge_mission_pick_3d(
 		}
 	}
 
+	/* 5. Custom AI Starting Locations, Firing Positions & Zombie Mode Stations */
+	for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+	{
+		struct openforge_ai_encounter_entry const *e = &s_mission.encounters[i];
+		int s, k;
+		if (!e->active) continue;
+		for (s = 0; s < OPENFORGE_MAX_SQUADS_PER_ENC; s++)
+		{
+			struct openforge_ai_squad_entry const *sq = &e->squads[s];
+			if (!sq->active) continue;
+			for (k = 0; k < sq->start_count && k < OPENFORGE_MAX_START_LOCS; k++)
+			{
+				struct of_mission_pick cand = { OF_MPICK_AI_START, i, (s << 16) | k };
+				float t = 0.0f;
+				if (!sq->starts[k].active || of_picks_equal(&cand, &s_grab_pick_3d)) continue;
+				if (of_ray_point_hit(ray_org, ray_dir, best_t, sq->starts[k].pos, 0.70f, &t))
+				{
+					best_t = t; best = cand;
+					best_hit[0] = sq->starts[k].pos[0];
+					best_hit[1] = sq->starts[k].pos[1];
+					best_hit[2] = sq->starts[k].pos[2];
+				}
+			}
+		}
+		for (k = 0; k < OPENFORGE_MAX_FIRE_POS; k++)
+		{
+			struct of_mission_pick cand = { OF_MPICK_AI_FIRE_POS, i, k };
+			float t = 0.0f;
+			if (!e->fire_pos[k].active || of_picks_equal(&cand, &s_grab_pick_3d)) continue;
+			if (of_ray_point_hit(ray_org, ray_dir, best_t, e->fire_pos[k].pos, 0.65f, &t))
+			{
+				best_t = t; best = cand;
+				best_hit[0] = e->fire_pos[k].pos[0];
+				best_hit[1] = e->fire_pos[k].pos[1];
+				best_hit[2] = e->fire_pos[k].pos[2];
+			}
+		}
+	}
+	for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+	{
+		struct openforge_zombie_station const *st = &s_mission.z_stations[i];
+		struct of_mission_pick cand = { OF_MPICK_ZOMBIE_STATION, i, 0 };
+		float t = 0.0f;
+		if (!st->active || of_picks_equal(&cand, &s_grab_pick_3d)) continue;
+		if (of_ray_point_hit(ray_org, ray_dir, best_t, st->pos, 0.75f, &t))
+		{
+			best_t = t; best = cand;
+			best_hit[0] = st->pos[0];
+			best_hit[1] = st->pos[1];
+			best_hit[2] = st->pos[2];
+		}
+	}
+
 	{
 		struct of_mission_pick sp;
 		float shit[3] = { 0.0f, 0.0f, 0.0f };
@@ -1222,6 +1772,27 @@ void openforge_mission_describe_pick(struct of_mission_pick const *pick, char *b
 			s_mission.routes[pick->index].is_flying ? "DROPSHIP" : "GROUND",
 			pick->index + 1, pick->sub + 1);
 	}
+	else if (pick->kind == OF_MPICK_AI_START && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
+		s_mission.encounters[pick->index].active)
+	{
+		int sqi = (pick->sub >> 16) & 0xFFFF;
+		int sli = pick->sub & 0xFFFF;
+		snprintf(buf, buf_sz, "AI START %s/%s #%d",
+			s_mission.encounters[pick->index].name,
+			(sqi < OPENFORGE_MAX_SQUADS_PER_ENC) ? s_mission.encounters[pick->index].squads[sqi].name : "sq",
+			sli + 1);
+	}
+	else if (pick->kind == OF_MPICK_AI_FIRE_POS && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
+		s_mission.encounters[pick->index].active)
+	{
+		snprintf(buf, buf_sz, "AI FIRE POS %s #%d", s_mission.encounters[pick->index].name, pick->sub + 1);
+	}
+	else if (pick->kind == OF_MPICK_ZOMBIE_STATION && pick->index >= 0 && pick->index < OPENFORGE_MAX_ZOMBIE_STATIONS &&
+		s_mission.z_stations[pick->index].active)
+	{
+		struct openforge_zombie_station const *st = &s_mission.z_stations[pick->index];
+		snprintf(buf, buf_sz, "ZOMBIE %s (%d PTS)", st->name, st->cost);
+	}
 }
 
 int openforge_mission_get_pick_transform(
@@ -1275,6 +1846,44 @@ int openforge_mission_get_pick_transform(
 		if (out_extents) { out_extents[0] = out_extents[1] = out_extents[2] = 0.5f; }
 		return 1;
 	}
+	if (pick->kind == OF_MPICK_AI_START && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
+		s_mission.encounters[pick->index].active)
+	{
+		int sqi = (pick->sub >> 16) & 0xFFFF;
+		int sli = pick->sub & 0xFFFF;
+		if (sqi < OPENFORGE_MAX_SQUADS_PER_ENC && sli < OPENFORGE_MAX_START_LOCS &&
+			s_mission.encounters[pick->index].squads[sqi].active &&
+			s_mission.encounters[pick->index].squads[sqi].starts[sli].active)
+		{
+			struct openforge_ai_start_loc const *sl = &s_mission.encounters[pick->index].squads[sqi].starts[sli];
+			if (out_pos) { out_pos[0] = sl->pos[0]; out_pos[1] = sl->pos[1]; out_pos[2] = sl->pos[2]; }
+			if (out_yaw) *out_yaw = sl->facing;
+			if (out_pitch) *out_pitch = 0.0f;
+			if (out_extents) { out_extents[0] = out_extents[1] = out_extents[2] = 0.6f; }
+			return 1;
+		}
+	}
+	if (pick->kind == OF_MPICK_AI_FIRE_POS && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
+		s_mission.encounters[pick->index].active && pick->sub >= 0 && pick->sub < OPENFORGE_MAX_FIRE_POS &&
+		s_mission.encounters[pick->index].fire_pos[pick->sub].active)
+	{
+		struct openforge_ai_fire_pos const *fp = &s_mission.encounters[pick->index].fire_pos[pick->sub];
+		if (out_pos) { out_pos[0] = fp->pos[0]; out_pos[1] = fp->pos[1]; out_pos[2] = fp->pos[2]; }
+		if (out_yaw) *out_yaw = 0.0f;
+		if (out_pitch) *out_pitch = 0.0f;
+		if (out_extents) { out_extents[0] = out_extents[1] = out_extents[2] = 0.5f; }
+		return 1;
+	}
+	if (pick->kind == OF_MPICK_ZOMBIE_STATION && pick->index >= 0 && pick->index < OPENFORGE_MAX_ZOMBIE_STATIONS &&
+		s_mission.z_stations[pick->index].active)
+	{
+		struct openforge_zombie_station const *st = &s_mission.z_stations[pick->index];
+		if (out_pos) { out_pos[0] = st->pos[0]; out_pos[1] = st->pos[1]; out_pos[2] = st->pos[2]; }
+		if (out_yaw) *out_yaw = st->yaw;
+		if (out_pitch) *out_pitch = 0.0f;
+		if (out_extents) { out_extents[0] = out_extents[1] = out_extents[2] = 0.75f; }
+		return 1;
+	}
 	return 0;
 }
 
@@ -1325,6 +1934,37 @@ void openforge_mission_move_pick(struct of_mission_pick const *pick, float const
 	{
 		struct openforge_route_waypoint *wp = &s_mission.routes[pick->index].waypoints[pick->sub];
 		wp->pos[0] = pos[0]; wp->pos[1] = pos[1]; wp->pos[2] = pos[2];
+	}
+	else if (pick->kind == OF_MPICK_AI_START && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
+		s_mission.encounters[pick->index].active)
+	{
+		int sqi = (pick->sub >> 16) & 0xFFFF;
+		int sli = pick->sub & 0xFFFF;
+		if (sqi < OPENFORGE_MAX_SQUADS_PER_ENC && sli < OPENFORGE_MAX_START_LOCS &&
+			s_mission.encounters[pick->index].squads[sqi].active &&
+			s_mission.encounters[pick->index].squads[sqi].starts[sli].active)
+		{
+			struct openforge_ai_start_loc *sl = &s_mission.encounters[pick->index].squads[sqi].starts[sli];
+			sl->pos[0] = pos[0]; sl->pos[1] = pos[1]; sl->pos[2] = pos[2];
+			sl->facing = yaw;
+			s_mui.sel_enc = pick->index;
+		}
+	}
+	else if (pick->kind == OF_MPICK_AI_FIRE_POS && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
+		s_mission.encounters[pick->index].active && pick->sub >= 0 && pick->sub < OPENFORGE_MAX_FIRE_POS &&
+		s_mission.encounters[pick->index].fire_pos[pick->sub].active)
+	{
+		struct openforge_ai_fire_pos *fp = &s_mission.encounters[pick->index].fire_pos[pick->sub];
+		fp->pos[0] = pos[0]; fp->pos[1] = pos[1]; fp->pos[2] = pos[2];
+		s_mui.sel_enc = pick->index;
+	}
+	else if (pick->kind == OF_MPICK_ZOMBIE_STATION && pick->index >= 0 && pick->index < OPENFORGE_MAX_ZOMBIE_STATIONS &&
+		s_mission.z_stations[pick->index].active)
+	{
+		struct openforge_zombie_station *st = &s_mission.z_stations[pick->index];
+		st->pos[0] = pos[0]; st->pos[1] = pos[1]; st->pos[2] = pos[2];
+		st->yaw = yaw;
+		s_mui.sel_zst = pick->index;
 	}
 }
 
@@ -1410,6 +2050,38 @@ int openforge_mission_delete_pick(struct of_mission_pick const *pick)
 		for (j = pick->sub; j + 1 < r->waypoint_count; j++)
 			r->waypoints[j] = r->waypoints[j + 1];
 		r->waypoint_count--;
+		if (of_picks_equal(&s_hover_pick_3d, pick)) memset(&s_hover_pick_3d, 0, sizeof(s_hover_pick_3d));
+		if (of_picks_equal(&s_grab_pick_3d, pick)) memset(&s_grab_pick_3d, 0, sizeof(s_grab_pick_3d));
+		return 1;
+	}
+	if (pick->kind == OF_MPICK_AI_START && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
+		s_mission.encounters[pick->index].active)
+	{
+		int sqi = (pick->sub >> 16) & 0xFFFF;
+		int sli = pick->sub & 0xFFFF;
+		if (sqi < OPENFORGE_MAX_SQUADS_PER_ENC && sli < OPENFORGE_MAX_START_LOCS &&
+			s_mission.encounters[pick->index].squads[sqi].active &&
+			s_mission.encounters[pick->index].squads[sqi].starts[sli].active)
+		{
+			s_mission.encounters[pick->index].squads[sqi].starts[sli].active = 0;
+			if (of_picks_equal(&s_hover_pick_3d, pick)) memset(&s_hover_pick_3d, 0, sizeof(s_hover_pick_3d));
+			if (of_picks_equal(&s_grab_pick_3d, pick)) memset(&s_grab_pick_3d, 0, sizeof(s_grab_pick_3d));
+			return 1;
+		}
+	}
+	if (pick->kind == OF_MPICK_AI_FIRE_POS && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
+		s_mission.encounters[pick->index].active && pick->sub >= 0 && pick->sub < OPENFORGE_MAX_FIRE_POS &&
+		s_mission.encounters[pick->index].fire_pos[pick->sub].active)
+	{
+		s_mission.encounters[pick->index].fire_pos[pick->sub].active = 0;
+		if (of_picks_equal(&s_hover_pick_3d, pick)) memset(&s_hover_pick_3d, 0, sizeof(s_hover_pick_3d));
+		if (of_picks_equal(&s_grab_pick_3d, pick)) memset(&s_grab_pick_3d, 0, sizeof(s_grab_pick_3d));
+		return 1;
+	}
+	if (pick->kind == OF_MPICK_ZOMBIE_STATION && pick->index >= 0 && pick->index < OPENFORGE_MAX_ZOMBIE_STATIONS &&
+		s_mission.z_stations[pick->index].active)
+	{
+		s_mission.z_stations[pick->index].active = 0;
 		if (of_picks_equal(&s_hover_pick_3d, pick)) memset(&s_hover_pick_3d, 0, sizeof(s_hover_pick_3d));
 		if (of_picks_equal(&s_grab_pick_3d, pick)) memset(&s_grab_pick_3d, 0, sizeof(s_grab_pick_3d));
 		return 1;
@@ -1509,6 +2181,16 @@ void openforge_mission_timeline_draw(short win_x0, short win_y0, short win_x1, s
 
 	if (!s_timeline_active) return;
 	ensure_mission_init();
+	{
+		int nv = 0, nt = 0, ne = 0, nz = 0, na = 0, ii;
+		for (ii = 0; ii < OPENFORGE_MAX_TRIG_VOLUMES; ii++) if (s_mission.volumes[ii].active) nv++;
+		for (ii = 0; ii < OPENFORGE_MAX_TRIGGERS; ii++) if (s_mission.triggers[ii].active) nt++;
+		for (ii = 0; ii < OPENFORGE_MAX_ENCOUNTERS; ii++) if (s_mission.encounters[ii].active) ne++;
+		for (ii = 0; ii < OPENFORGE_MAX_ZOMBIE_STATIONS; ii++) if (s_mission.z_stations[ii].active) nz++;
+		for (ii = 0; ii < OPENFORGE_MAX_AUDIO_CLIPS; ii++) if (openforge_audio_get(ii)) na++;
+		openforge_debug_set_scenario_stats(nv, nt, ne, nz, na, 0, s_mission.map_mode,
+			(uint32_t)openforge_hs_estimated_node_count());
+	}
 	of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1, OF_PANEL_BOTTOM_TIMELINE, 0, 0, 0, &lay);
 
 	for (i = 0; i < OPENFORGE_MAX_CAM_POINTS; i++)
@@ -1739,8 +2421,25 @@ void openforge_mission_render_3d(void)
 			if (!sq->active) continue;
 			for (k = 0; k < sq->start_count && k < OPENFORGE_MAX_START_LOCS; k++)
 			{
-				if (sq->starts[k].active)
-					openforge_draw_world_diamond(sq->starts[k].pos, 0.4f, 3);
+				struct of_mission_pick ap = { OF_MPICK_AI_START, i, (s << 16) | k };
+				int a_hi = of_picks_equal(&ap, &s_hover_pick_3d) || of_picks_equal(&ap, &s_grab_pick_3d);
+				int col = a_hi ? 2 : 3; /* emerald spawn marker, cyan on hover/grab */
+				float r = a_hi ? 0.85f : 0.60f;
+				float ftip[3], p0[3], p1[3], p2[3], p3[3];
+				if (!sq->starts[k].active) continue;
+				openforge_draw_world_diamond(sq->starts[k].pos, a_hi ? 0.56f : 0.42f, col);
+				p0[0] = sq->starts[k].pos[0] + r; p0[1] = sq->starts[k].pos[1];     p0[2] = sq->starts[k].pos[2];
+				p1[0] = sq->starts[k].pos[0];     p1[1] = sq->starts[k].pos[1] + r; p1[2] = sq->starts[k].pos[2];
+				p2[0] = sq->starts[k].pos[0] - r; p2[1] = sq->starts[k].pos[1];     p2[2] = sq->starts[k].pos[2];
+				p3[0] = sq->starts[k].pos[0];     p3[1] = sq->starts[k].pos[1] - r; p3[2] = sq->starts[k].pos[2];
+				openforge_draw_world_line(p0, p1, col, a_hi ? 2.4f : 1.5f);
+				openforge_draw_world_line(p1, p2, col, a_hi ? 2.4f : 1.5f);
+				openforge_draw_world_line(p2, p3, col, a_hi ? 2.4f : 1.5f);
+				openforge_draw_world_line(p3, p0, col, a_hi ? 2.4f : 1.5f);
+				ftip[0] = sq->starts[k].pos[0] + cosf(sq->starts[k].facing) * 1.1f;
+				ftip[1] = sq->starts[k].pos[1] + sinf(sq->starts[k].facing) * 1.1f;
+				ftip[2] = sq->starts[k].pos[2];
+				openforge_draw_world_line(sq->starts[k].pos, ftip, col, 2.0f);
 			}
 			if (s_link_filter_mode != 2 && sq->starts[0].active && sq->ambient_target_enc >= 0 &&
 				sq->ambient_target_enc < OPENFORGE_MAX_ENCOUNTERS)
@@ -1752,8 +2451,36 @@ void openforge_mission_render_3d(void)
 		}
 		for (k = 0; k < OPENFORGE_MAX_FIRE_POS; k++)
 		{
-			if (e->fire_pos[k].active)
-				openforge_draw_world_diamond(e->fire_pos[k].pos, 0.25f, 3);
+			struct of_mission_pick fp = { OF_MPICK_AI_FIRE_POS, i, k };
+			int f_hi = of_picks_equal(&fp, &s_hover_pick_3d) || of_picks_equal(&fp, &s_grab_pick_3d);
+			int fcol = f_hi ? 2 : 1; /* amber firing pos, cyan on hover/grab */
+			if (!e->fire_pos[k].active) continue;
+			openforge_draw_world_diamond(e->fire_pos[k].pos, f_hi ? 0.44f : 0.28f, fcol);
+		}
+	}
+
+	/* Zombie Survival Stations (color-coded beacons + vertical poles) */
+	for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+	{
+		struct openforge_zombie_station const *st = &s_mission.z_stations[i];
+		struct of_mission_pick zp = { OF_MPICK_ZOMBIE_STATION, i, 0 };
+		int z_hi = of_picks_equal(&zp, &s_hover_pick_3d) || of_picks_equal(&zp, &s_grab_pick_3d);
+		int zcol = z_hi ? 2 : ((st->kind == OF_ZST_BARRICADE) ? 1 : (st->kind == OF_ZST_BUY_DOOR ? 0 : (st->kind == OF_ZST_MYSTERY_BOX ? 4 : 3)));
+		float top[3];
+		if (!st->active) continue;
+		top[0] = st->pos[0]; top[1] = st->pos[1]; top[2] = st->pos[2] + 1.4f;
+		openforge_draw_world_diamond(st->pos, z_hi ? 0.60f : 0.44f, zcol);
+		openforge_draw_world_line(st->pos, top, zcol, z_hi ? 3.0f : 2.0f);
+		if (st->kind == OF_ZST_BARRICADE)
+		{
+			float p0[3] = { st->pos[0] - 1.5f, st->pos[1] - 1.5f, st->pos[2] };
+			float p1[3] = { st->pos[0] + 1.5f, st->pos[1] - 1.5f, st->pos[2] };
+			float p2[3] = { st->pos[0] + 1.5f, st->pos[1] + 1.5f, st->pos[2] };
+			float p3[3] = { st->pos[0] - 1.5f, st->pos[1] + 1.5f, st->pos[2] };
+			openforge_draw_world_line(p0, p1, zcol, 1.5f);
+			openforge_draw_world_line(p1, p2, zcol, 1.5f);
+			openforge_draw_world_line(p2, p3, zcol, 1.5f);
+			openforge_draw_world_line(p3, p0, zcol, 1.5f);
 		}
 	}
 
@@ -1819,10 +2546,10 @@ void openforge_mission_render_3d(void)
 	openforge_stock_mission_render_3d(s_mui.sel_stock_enc, s_link_filter_mode, &s_hover_pick_3d, &s_grab_pick_3d);
 }
 
-/* ---------- Mission Studio 7-Tab Modal ([F8]) */
+/* ---------- Mission Studio 9-Tab Modal ([F8]) */
 
 static char const *const s_tab_names[OPENFORGE_MISSION_TAB_COUNT] = {
-	"STOCK MAP", "TRIGGERS", "AI SQUADS", "CUTSCENES", "DROPSHIPS", "AUDIO", "BSP/FLOW", "HALOSCRIPT"
+	"MODE", "STOCK", "TRIG", "AI", "CUT", "DROP", "AUDIO", "FLOW", "HSC"
 };
 
 static char const *const s_cond_names[OF_COND_COUNT] = {
@@ -1890,8 +2617,21 @@ void openforge_mission_inspect_pick(struct of_mission_pick const *pick)
 	}
 	else if (pick->kind == OF_MPICK_TRIG_VOL)
 	{
+		int ti;
 		s_mui.tab = OPENFORGE_MISSION_TAB_TRIGGERS;
 		s_mui.row = 0;
+		if (pick->index >= 0 && pick->index < OPENFORGE_MAX_TRIG_VOLUMES && s_mission.volumes[pick->index].active)
+		{
+			for (ti = 0; ti < OPENFORGE_MAX_TRIGGERS; ti++)
+			{
+				if (s_mission.triggers[ti].active &&
+					_stricmp(s_mission.triggers[ti].target_name, s_mission.volumes[pick->index].name) == 0)
+				{
+					s_mui.sel_trig = ti;
+					break;
+				}
+			}
+		}
 	}
 	else if (pick->kind == OF_MPICK_CAM_POINT)
 	{
@@ -1899,11 +2639,28 @@ void openforge_mission_inspect_pick(struct of_mission_pick const *pick)
 		s_mui.sel_cam = pick->index;
 		s_mui.row = 0;
 	}
+	else if (pick->kind == OF_MPICK_CUTSCENE_FLAG)
+	{
+		s_mui.tab = OPENFORGE_MISSION_TAB_CUTSCENES;
+		s_mui.row = 0;
+	}
 	else if (pick->kind == OF_MPICK_WAYPOINT)
 	{
 		s_mui.tab = OPENFORGE_MISSION_TAB_DROPSHIPS;
 		s_mui.sel_route = pick->index;
 		s_mui.row = 0;
+	}
+	else if (pick->kind == OF_MPICK_AI_START || pick->kind == OF_MPICK_AI_FIRE_POS)
+	{
+		s_mui.tab = OPENFORGE_MISSION_TAB_AI;
+		s_mui.sel_enc = pick->index;
+		s_mui.row = 0;
+	}
+	else if (pick->kind == OF_MPICK_ZOMBIE_STATION)
+	{
+		s_mui.tab = OPENFORGE_MISSION_TAB_MODE;
+		s_mui.sel_zst = (pick->index >= 0 && pick->index < OPENFORGE_MAX_ZOMBIE_STATIONS) ? pick->index : 0;
+		s_mui.row = 7;
 	}
 	mission_clamp_stock_sel(sm);
 	s_mui.scroll = 0;
@@ -1913,6 +2670,18 @@ static int mission_tab_row_count(int tab)
 {
 	switch (tab)
 	{
+	case OPENFORGE_MISSION_TAB_MODE:
+		if (s_mission.map_mode == OF_MODE_CUSTOM_PROFILE)
+		{
+			struct openforge_profile const *ap = openforge_profiles_active_for_map();
+			if (!ap && openforge_profiles_count() > 0)
+			{
+				openforge_profiles_select_for_map(openforge_profiles_get(0)->id, 1);
+				ap = openforge_profiles_active_for_map();
+			}
+			return 4 + (ap ? ap->param_count : 0);
+		}
+		return 12;
 	case OPENFORGE_MISSION_TAB_STOCK_MAP:
 		if (s_mui.actv_pick_open)
 			return s_actv_choice_count > 0 ? s_actv_choice_count : 1;
@@ -1924,14 +2693,14 @@ static int mission_tab_row_count(int tab)
 		case 3: return 8;
 		default: return 1;
 		}
-	case OPENFORGE_MISSION_TAB_TRIGGERS:   return 10;
+	case OPENFORGE_MISSION_TAB_TRIGGERS:   return 12;
 	case OPENFORGE_MISSION_TAB_AI:
 		if (s_mui.actv_pick_open)
 			return s_actv_choice_count > 0 ? s_actv_choice_count : 1;
 		return (s_mui.ai_subtab == 0) ? 8 : 6;
 	case OPENFORGE_MISSION_TAB_CUTSCENES:  return 7;
 	case OPENFORGE_MISSION_TAB_DROPSHIPS:  return 8;
-	case OPENFORGE_MISSION_TAB_AUDIO:      return 5;
+	case OPENFORGE_MISSION_TAB_AUDIO:      return 7;
 	case OPENFORGE_MISSION_TAB_BSP_FLOW:   return 5;
 	case OPENFORGE_MISSION_TAB_HALOSCRIPT: return 4;
 	default: return 1;
@@ -1950,6 +2719,73 @@ static char const *const s_crew_vehi_presets[6] = {
 static char const *const s_crew_seat_presets[3] = {
 	"driver", "gunner", "passenger"
 };
+
+static void ms_cycle_trig_target(struct openforge_trigger_entry *tr, int dir, int for_action)
+{
+	char names[256][64];
+	int cnt = 0, i, cur = -1;
+	struct of_stock_mission_state const *sm = openforge_stock_mission_get();
+	int want_enc = for_action
+		? (tr->actions[0].action_type == OF_ACT_AI_PLACE || tr->actions[0].action_type == OF_ACT_AI_KILL ||
+		   tr->actions[0].action_type == OF_ACT_AI_ERASE || tr->actions[0].action_type == OF_ACT_AI_MIGRATE ||
+		   tr->actions[0].action_type == OF_ACT_AI_FOLLOW_PLAYERS || tr->actions[0].action_type == OF_ACT_AI_COMMAND_LIST)
+		: (tr->cond_type == OF_COND_AI_DEAD || tr->cond_type == OF_COND_AI_COUNT_LE);
+	int want_vol = (!for_action && tr->cond_type == OF_COND_PLAYER_IN_VOLUME);
+	int want_route = (for_action && tr->actions[0].action_type == OF_ACT_LAUNCH_DROPSHIP);
+	int want_audio = (for_action && (tr->actions[0].action_type == OF_ACT_PLAY_VOICE_LINE || tr->actions[0].action_type == OF_ACT_PLAY_MUSIC));
+	int want_cut = (for_action && tr->actions[0].action_type == OF_ACT_PLAY_CUTSCENE);
+
+	if (want_vol)
+	{
+		for (i = 0; i < OPENFORGE_MAX_TRIG_VOLUMES && cnt < 256; i++)
+			if (s_mission.volumes[i].active) snprintf(names[cnt++], 64, "%s", s_mission.volumes[i].name);
+		if (sm->captured)
+			for (i = 0; i < sm->vol_count && cnt < 256; i++)
+				if (!sm->volumes[i].muted) snprintf(names[cnt++], 64, "%s", sm->volumes[i].name);
+	}
+	else if (want_enc)
+	{
+		for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS && cnt < 256; i++)
+			if (s_mission.encounters[i].active) snprintf(names[cnt++], 64, "%s", s_mission.encounters[i].name);
+		if (sm->captured)
+			for (i = 0; i < sm->enc_count && cnt < 256; i++)
+				if (!sm->encounters[i].muted) snprintf(names[cnt++], 64, "%s", sm->encounters[i].name);
+	}
+	else if (want_route)
+	{
+		for (i = 0; i < OPENFORGE_MAX_DROPSHIP_ROUTES && cnt < 256; i++)
+			if (s_mission.routes[i].active) snprintf(names[cnt++], 64, "%d", i);
+	}
+	else if (want_cut)
+	{
+		for (i = 0; i < OPENFORGE_MAX_CAM_POINTS && cnt < 256; i++)
+			if (s_mission.cam_points[i].active) snprintf(names[cnt++], 64, "%d", s_mission.cam_points[i].cutscene_id);
+	}
+	else if (want_audio)
+	{
+		for (i = 0; i < OPENFORGE_MAX_AUDIO_CLIPS && cnt < 256; i++)
+		{
+			struct openforge_audio_clip const *ac = openforge_audio_get(i);
+			if (ac) snprintf(names[cnt++], 64, "%s", ac->name);
+		}
+	}
+	else
+	{
+		for (i = 0; i < OPENFORGE_MAX_TRIG_VOLUMES && cnt < 256; i++)
+			if (s_mission.volumes[i].active) snprintf(names[cnt++], 64, "%s", s_mission.volumes[i].name);
+		for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS && cnt < 256; i++)
+			if (s_mission.encounters[i].active) snprintf(names[cnt++], 64, "%s", s_mission.encounters[i].name);
+	}
+	if (cnt == 0) return;
+	{
+		char const *cur_str = for_action ? tr->actions[0].arg1 : tr->target_name;
+		for (i = 0; i < cnt; i++)
+			if (_stricmp(names[i], cur_str) == 0) { cur = i; break; }
+		cur = (cur < 0) ? 0 : ((cur + dir + cnt) % cnt);
+		if (for_action) snprintf(tr->actions[0].arg1, sizeof(tr->actions[0].arg1), "%s", names[cur]);
+		else snprintf(tr->target_name, sizeof(tr->target_name), "%s", names[cur]);
+	}
+}
 
 void openforge_mission_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int back)
 {
@@ -2018,6 +2854,132 @@ void openforge_mission_input(int up, int down, int left, int right, int tab_prev
 			}
 			s_mui.actv_pick_open = 0;
 			s_mui.actv_pick_for_stock = 0;
+		}
+		return;
+	}
+
+	if (s_mui.tab == OPENFORGE_MISSION_TAB_MODE)
+	{
+		static int const s_alt_kinds[3] = { OF_ZST_MYSTERY_BOX, OF_ZST_POWER_SWITCH, OF_ZST_JUGGERNOG };
+		if (s_mui.mode_door_zone != 2 && s_mui.mode_door_zone != 3) s_mui.mode_door_zone = 2;
+		if (s_mui.row == 0 && (left || right))
+		{
+			s_mission.map_mode = (s_mission.map_mode + (right ? 1 : OF_MODE_COUNT - 1)) % OF_MODE_COUNT;
+			if (s_mission.map_mode == OF_MODE_CUSTOM_PROFILE && !openforge_profiles_active_for_map() &&
+				openforge_profiles_count() > 0)
+			{
+				openforge_profiles_select_for_map(openforge_profiles_get(0)->id, 1);
+			}
+			return;
+		}
+		if (s_mission.map_mode == OF_MODE_CUSTOM_PROFILE)
+		{
+			struct openforge_profile const *ap = openforge_profiles_active_for_map();
+			if (s_mui.row == 1)
+			{
+				if ((left || right) && openforge_profiles_count() > 0)
+				{
+					int cnt = openforge_profiles_count();
+					int cur = 0, k;
+					if (ap)
+					{
+						for (k = 0; k < cnt; k++)
+						{
+							if (_stricmp(openforge_profiles_get(k)->id, ap->id) == 0) { cur = k; break; }
+						}
+					}
+					cur = (cur + (right ? 1 : cnt - 1)) % cnt;
+					openforge_profiles_select_for_map(openforge_profiles_get(cur)->id, 1);
+				}
+				else if (enter)
+				{
+					openforge_profiles_enter(1);
+					openforge_profiles_set_tab(0);
+				}
+			}
+			else if (s_mui.row == 2 && enter)
+			{
+				openforge_profiles_apply_starter_kit();
+			}
+			else if (s_mui.row == 3 && enter)
+			{
+				openforge_profiles_enter(1);
+				openforge_profiles_set_tab(2);
+			}
+			else if (s_mui.row >= 4 && ap && (s_mui.row - 4) < ap->param_count && (left || right || enter))
+			{
+				openforge_profiles_step_param(s_mui.row - 4, left ? -1 : 1);
+			}
+			return;
+		}
+		else if (s_mui.row == 1)
+		{
+			if (enter) s_mission.endless_mode = !s_mission.endless_mode;
+			else if (left || right)
+			{
+				s_mission.endless_mode = 0;
+				s_mission.wave_count += right ? 1 : -1;
+				if (s_mission.wave_count < 1) s_mission.wave_count = 1;
+				if (s_mission.wave_count > 20) s_mission.wave_count = 20;
+			}
+		}
+		else if (s_mui.row == 2)
+		{
+			if (left || right)
+			{
+				s_mission.z_start_points += right ? 100 : -100;
+				if (s_mission.z_start_points < 100) s_mission.z_start_points = 100;
+				if (s_mission.z_start_points > 5000) s_mission.z_start_points = 5000;
+			}
+			else if (enter)
+			{
+				s_mission.z_kill_points += 50;
+				if (s_mission.z_kill_points > 500) s_mission.z_kill_points = 50;
+			}
+		}
+		else if (s_mui.row == 3 && (left || right))
+		{
+			s_mission.z_wave_bonus += right ? 100 : -100;
+			if (s_mission.z_wave_bonus < 100) s_mission.z_wave_bonus = 100;
+			if (s_mission.z_wave_bonus > 5000) s_mission.z_wave_bonus = 5000;
+		}
+		else if (s_mui.row == 4 && (left || right))
+		{
+			s_mission.z_archetype = (s_mission.z_archetype + (right ? 1 : 2)) % 3;
+		}
+		else if (s_mui.row == 5 && (left || right))
+		{
+			s_mission.z_boss_interval += right ? 1 : -1;
+			if (s_mission.z_boss_interval < 2) s_mission.z_boss_interval = 10;
+			if (s_mission.z_boss_interval > 10) s_mission.z_boss_interval = 2;
+		}
+		else if (s_mui.row == 6 && enter)
+		{
+			openforge_mission_apply_mode_template(s_mission.map_mode, 1);
+		}
+		else if (s_mui.row == 7)
+		{
+			if (left || right)
+				s_mui.sel_zst = (s_mui.sel_zst + (right ? 1 : OPENFORGE_MAX_ZOMBIE_STATIONS - 1)) % OPENFORGE_MAX_ZOMBIE_STATIONS;
+			else if (enter && s_mui.sel_zst >= 0 && s_mui.sel_zst < OPENFORGE_MAX_ZOMBIE_STATIONS && s_mission.z_stations[s_mui.sel_zst].active)
+				s_mission.z_stations[s_mui.sel_zst].active = 0;
+		}
+		else if (s_mui.row == 8 && enter)
+			openforge_mission_add_zombie_station_here(OF_ZST_BARRICADE, 0, 1, 0);
+		else if (s_mui.row == 9)
+		{
+			if (left || right) s_mui.mode_door_zone = (s_mui.mode_door_zone == 2) ? 3 : 2;
+			else if (enter) openforge_mission_add_zombie_station_here(OF_ZST_BUY_DOOR, 750, s_mui.mode_door_zone, 0);
+		}
+		else if (s_mui.row == 10)
+		{
+			if (left || right) s_mui.mode_wpreset = (s_mui.mode_wpreset + (right ? 1 : 4)) % 5;
+			else if (enter) openforge_mission_add_zombie_station_here(OF_ZST_WALL_BUY, 500 + s_mui.mode_wpreset * 150, 1, s_mui.mode_wpreset);
+		}
+		else if (s_mui.row == 11)
+		{
+			if (left || right) s_mui.mode_kind_alt = (s_mui.mode_kind_alt + (right ? 1 : 2)) % 3;
+			else if (enter) openforge_mission_add_zombie_station_here(s_alt_kinds[s_mui.mode_kind_alt % 3], 0, 1, 0);
 		}
 		return;
 	}
@@ -2284,10 +3246,36 @@ void openforge_mission_input(int up, int down, int left, int right, int tab_prev
 			tr->channel_id = (tr->channel_id + (right ? 1 : 63)) % 64;
 		}
 		else if (s_mui.row == 2 && enter)
-			add_trigger_volume_here(0);
+			add_quick_build_vol_ai_pair();
 		else if (s_mui.row == 3 && enter)
+			add_trigger_volume_here(0);
+		else if (s_mui.row == 4 && enter)
 			add_trigger_volume_here(1);
-		else if (s_mui.row == 4 && (left || right || enter))
+		else if (s_mui.row == 5 && (left || right || enter))
+		{
+			if (!tr->active)
+			{
+				memset(tr, 0, sizeof(*tr));
+				tr->active = 1;
+				tr->channel_id = s_mui.sel_trig;
+				tr->one_shot = 1;
+				tr->enabled = 1;
+				tr->cond_type = OF_COND_PLAYER_IN_VOLUME;
+				snprintf(tr->name, sizeof(tr->name), "trig_%02d", s_mui.sel_trig);
+			}
+			else
+				tr->cond_type = (tr->cond_type + (left ? OF_COND_COUNT - 1 : 1)) % OF_COND_COUNT;
+			if (!tr->target_name[0]) ms_cycle_trig_target(tr, 1, 0);
+		}
+		else if (s_mui.row == 6 && (left || right || enter))
+		{
+			tr->active = 1;
+			tr->enabled = 1;
+			tr->actions[0].active = 1;
+			tr->actions[0].action_type = (tr->actions[0].action_type + (left ? OF_ACT_COUNT - 1 : 1)) % OF_ACT_COUNT;
+			ms_cycle_trig_target(tr, 0, 1);
+		}
+		else if (s_mui.row == 7 && (left || right || enter))
 		{
 			if (!tr->active)
 			{
@@ -2298,58 +3286,16 @@ void openforge_mission_input(int up, int down, int left, int right, int tab_prev
 				tr->enabled = 1;
 				snprintf(tr->name, sizeof(tr->name), "trig_%02d", s_mui.sel_trig);
 			}
-			else
-				tr->cond_type = (tr->cond_type + (left ? OF_COND_COUNT - 1 : 1)) % OF_COND_COUNT;
+			ms_cycle_trig_target(tr, left ? -1 : 1, 0);
 		}
-		else if (s_mui.row == 5 && (left || right || enter))
+		else if (s_mui.row == 8 && (left || right || enter))
 		{
 			tr->active = 1;
 			tr->enabled = 1;
 			tr->actions[0].active = 1;
-			tr->actions[0].action_type = (tr->actions[0].action_type + (left ? OF_ACT_COUNT - 1 : 1)) % OF_ACT_COUNT;
+			ms_cycle_trig_target(tr, left ? -1 : 1, 1);
 		}
-		else if (s_mui.row == 6 && (left || right || enter))
-		{
-			struct of_stock_mission_state const *sm = openforge_stock_mission_get();
-			mission_clamp_stock_sel(sm);
-			if (sm->captured)
-			{
-				if (!tr->active)
-				{
-					memset(tr, 0, sizeof(*tr));
-					tr->active = 1;
-					tr->channel_id = s_mui.sel_trig;
-					tr->one_shot = 1;
-					tr->enabled = 1;
-					snprintf(tr->name, sizeof(tr->name), "trig_%02d", s_mui.sel_trig);
-				}
-				if (enter)
-				{
-					if (sm->vol_count > 0)
-						snprintf(tr->target_name, sizeof(tr->target_name), "%s", sm->volumes[s_mui.sel_stock_vol].name);
-					if (sm->enc_count > 0)
-					{
-						tr->actions[0].active = 1;
-						snprintf(tr->actions[0].arg1, sizeof(tr->actions[0].arg1), "%s", sm->encounters[s_mui.sel_stock_enc].name);
-					}
-				}
-				else if (right && sm->vol_count > 0)
-				{
-					s_mui.sel_stock_vol = (s_mui.sel_stock_vol + 1) % sm->vol_count;
-					snprintf(tr->target_name, sizeof(tr->target_name), "%s", sm->volumes[s_mui.sel_stock_vol].name);
-				}
-				else if (left && sm->enc_count > 0)
-				{
-					s_mui.sel_stock_enc = (s_mui.sel_stock_enc + 1) % sm->enc_count;
-					s_mui.sel_stock_sq = 0;
-					tr->actions[0].active = 1;
-					snprintf(tr->actions[0].arg1, sizeof(tr->actions[0].arg1), "%s", sm->encounters[s_mui.sel_stock_enc].name);
-					if (tr->cond_type == OF_COND_AI_DEAD || tr->cond_type == OF_COND_AI_COUNT_LE)
-						snprintf(tr->target_name, sizeof(tr->target_name), "%s", sm->encounters[s_mui.sel_stock_enc].name);
-				}
-			}
-		}
-		else if (s_mui.row == 7)
+		else if (s_mui.row == 9)
 		{
 			if (left || right)
 			{
@@ -2359,9 +3305,9 @@ void openforge_mission_input(int up, int down, int left, int right, int tab_prev
 			else if (enter)
 				tr->enabled = !tr->enabled;
 		}
-		else if (s_mui.row == 8 && enter)
+		else if (s_mui.row == 10 && enter)
 			openforge_mission_test_active_trigger();
-		else if (s_mui.row == 9 && enter)
+		else if (s_mui.row == 11 && enter)
 			memset(tr, 0, sizeof(*tr));
 	}
 	else if (s_mui.tab == OPENFORGE_MISSION_TAB_AI)
@@ -2602,36 +3548,79 @@ void openforge_mission_input(int up, int down, int left, int right, int tab_prev
 	{
 		char files[32][512];
 		int fc = openforge_audio_scan_import_folder(files, 32);
+		if (s_stock_snd_cat != s_mui.snd_cat)
+			scan_stock_sound_choices(s_mui.snd_cat);
 		if (s_mui.row == 0 && (left || right))
 			s_mui.sel_audio = (s_mui.sel_audio + (right ? 1 : OPENFORGE_MAX_AUDIO_CLIPS - 1)) % OPENFORGE_MAX_AUDIO_CLIPS;
-		else if (s_mui.row == 1 && enter)
+		else if (s_mui.row == 1 && (left || right || enter))
 		{
-			if (fc > 0)
+			s_mui.snd_source = !s_mui.snd_source;
+			if (s_mui.snd_source && s_stock_snd_cat != s_mui.snd_cat)
+				scan_stock_sound_choices(s_mui.snd_cat);
+		}
+		else if (s_mui.row == 2)
+		{
+			if (s_mui.snd_source == 0)
 			{
+				if (enter)
+				{
+					if (fc > 0)
+					{
+						char err[128];
+						int idx = -1;
+						if (openforge_audio_import_file(files[s_mui.sel_audio % fc], NULL, 0, "", &idx, err, sizeof(err)))
+						{
+							s_mui.sel_audio = idx;
+							forge_set_status("Imported WAV/OGG clip #%d (Xbox ADPCM)", idx);
+						}
+						else
+							forge_set_status("Audio Import Error: %s", err);
+					}
+					else
+						forge_set_status("Place .wav / .ogg files in OpenForge/audio_imports/");
+				}
+			}
+			else if (left || right || enter)
+			{
+				s_mui.snd_cat = (s_mui.snd_cat + (left ? 4 : 1)) % 5;
+				scan_stock_sound_choices(s_mui.snd_cat);
+			}
+		}
+		else if (s_mui.row == 3 && s_mui.snd_source == 1 && s_stock_snd_count > 0)
+		{
+			if (left || right)
+				s_mui.sel_stock_snd = (s_mui.sel_stock_snd + (right ? 1 : s_stock_snd_count - 1)) % s_stock_snd_count;
+			else if (enter)
+			{
+				struct of_stock_snd_choice const *ss = &s_stock_snd[s_mui.sel_stock_snd];
 				char err[128];
 				int idx = -1;
-				if (openforge_audio_import_file(files[s_mui.sel_audio % fc], NULL, 0, "", &idx, err, sizeof(err)))
+				if (openforge_audio_add_stock_tag(ss->group_tag, ss->tag_path, ss->source_map[0] ? ss->source_map : NULL, &idx, err, sizeof(err)))
 				{
 					s_mui.sel_audio = idx;
-					forge_set_status("Imported WAV/OGG clip #%d (Xbox ADPCM)", idx);
+					forge_set_status("Added Stock Sound #%d (%s)", idx, ss->tag_path);
 				}
 				else
-					forge_set_status("Audio Import Error: %s", err);
+					forge_set_status("Stock Sound Error: %s", err);
 			}
-			else
-				forge_set_status("Place .wav / .ogg files in OpenForge/audio_imports/");
 		}
-		else if (s_mui.row == 2 && enter)
+		else if (s_mui.row == 4 && enter)
 		{
-			if (!openforge_audio_audition(s_mui.sel_audio))
+			if (s_mui.snd_source == 1 && s_stock_snd_count > 0)
+			{
+				struct of_stock_snd_choice const *ss = &s_stock_snd[s_mui.sel_stock_snd];
+				if (!openforge_audio_audition_stock_tag(ss->group_tag, ss->tag_path, ss->source_map[0] ? ss->source_map : NULL))
+					forge_set_status("Unable to audition stock sound: %s", ss->tag_path);
+			}
+			else if (!openforge_audio_audition(s_mui.sel_audio))
 				forge_set_status("No audio clip loaded in slot #%d", s_mui.sel_audio);
 		}
-		else if (s_mui.row == 3 && enter)
+		else if (s_mui.row == 5 && (left || right || enter))
 		{
 			struct openforge_audio_clip *ac = openforge_audio_get_mut(s_mui.sel_audio);
 			if (ac) ac->is_looping_music = !ac->is_looping_music;
 		}
-		else if (s_mui.row == 4 && enter)
+		else if (s_mui.row == 6 && enter)
 		{
 			openforge_audio_remove(s_mui.sel_audio);
 		}
@@ -2667,11 +3656,113 @@ void openforge_mission_input(int up, int down, int left, int right, int tab_prev
 	}
 }
 
+void openforge_mission_draw_3d_labels(short win_x0, short win_y0, short win_x1, short win_y1, long font_index)
+{
+	static char const *const s_wb_short[5] = { "SHOTGUN", "SNIPER", "ROCKET", "NEEDLER", "PLASMA" };
+	int i, drawn = 0;
+	float max_d2 = 35.0f * 35.0f;
+	ensure_mission_init();
+
+	for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS && drawn < 18; i++)
+	{
+		struct openforge_zombie_station const *st = &s_mission.z_stations[i];
+		float dx, dy, dz;
+		real_point3d wp;
+		real_point2d sp;
+		char lbl[48];
+		uint32_t col = 0xFF6EC6FFu;
+		if (!st->active) continue;
+		dx = st->pos[0] - render.camera.position.x;
+		dy = st->pos[1] - render.camera.position.y;
+		dz = st->pos[2] - render.camera.position.z;
+		if (dx * dx + dy * dy + dz * dz > max_d2) continue;
+		wp.x = st->pos[0]; wp.y = st->pos[1]; wp.z = st->pos[2] + 1.05f;
+		if (!render_camera_world_to_screen(&render.camera, &render.frustum, &wp, &sp)) continue;
+		switch (st->kind)
+		{
+		case OF_ZST_BARRICADE: snprintf(lbl, sizeof(lbl), "BARRICADE"); col = 0xFFFFB040u; break;
+		case OF_ZST_BUY_DOOR: snprintf(lbl, sizeof(lbl), "BUY DOOR %dP [Z%d]", st->cost, st->zone_id); col = 0xFF40E0FFu; break;
+		case OF_ZST_WALL_BUY: snprintf(lbl, sizeof(lbl), "%s %dP", s_wb_short[st->weapon_preset % 5], st->cost); col = 0xFF54FF88u; break;
+		case OF_ZST_MYSTERY_BOX: snprintf(lbl, sizeof(lbl), "MYSTERY BOX %dP", st->cost); col = 0xFFE070FFu; break;
+		case OF_ZST_POWER_SWITCH: snprintf(lbl, sizeof(lbl), "POWER SWITCH"); col = 0xFFFFFF40u; break;
+		case OF_ZST_JUGGERNOG: snprintf(lbl, sizeof(lbl), "JUGGERNOG %dP", st->cost); col = 0xFFFF5050u; break;
+		default: snprintf(lbl, sizeof(lbl), "STATION %dP", st->cost); col = 0xFF90D0FFu; break;
+		}
+		{
+			short sx = (short)(win_x0 + (short)(sp.x + 0.5f));
+			short sy = (short)(win_y0 + (short)(sp.y + 0.5f));
+			if (sx >= win_x0 + 24 && sx <= win_x1 - 24 && sy >= win_y0 + 14 && sy <= win_y1 - 14)
+			{
+				openforge_ui_draw_rect((short)(sx - 68), (short)(sy - 20), (short)(sx + 68), (short)(sy - 2), 0xA808101Eu);
+				openforge_ui_draw_str_box(0, font_index, (short)(sx - 110), (short)(sy - 20), (short)(sx + 110), (short)(sy + 4), 2, lbl, col);
+				drawn++;
+			}
+		}
+	}
+
+	for (i = 0; i < OPENFORGE_MAX_TRIG_VOLUMES && drawn < 18; i++)
+	{
+		struct openforge_trigger_volume_entry const *v = &s_mission.volumes[i];
+		float dx, dy, dz;
+		real_point3d wp;
+		real_point2d sp;
+		char lbl[48];
+		if (!v->active) continue;
+		dx = v->pos[0] - render.camera.position.x;
+		dy = v->pos[1] - render.camera.position.y;
+		dz = v->pos[2] - render.camera.position.z;
+		if (dx * dx + dy * dy + dz * dz > max_d2) continue;
+		wp.x = v->pos[0]; wp.y = v->pos[1]; wp.z = v->pos[2] + v->extents[2] * 0.5f + 0.4f;
+		if (!render_camera_world_to_screen(&render.camera, &render.frustum, &wp, &sp)) continue;
+		snprintf(lbl, sizeof(lbl), "%s: %s", v->is_kill_volume ? "KILL" : "VOL", v->name);
+		{
+			short sx = (short)(win_x0 + (short)(sp.x + 0.5f));
+			short sy = (short)(win_y0 + (short)(sp.y + 0.5f));
+			if (sx >= win_x0 + 24 && sx <= win_x1 - 24 && sy >= win_y0 + 14 && sy <= win_y1 - 14)
+			{
+				openforge_ui_draw_rect((short)(sx - 64), (short)(sy - 20), (short)(sx + 64), (short)(sy - 2), 0xA808101Eu);
+				openforge_ui_draw_str_box(0, font_index, (short)(sx - 100), (short)(sy - 20), (short)(sx + 100), (short)(sy + 4), 2,
+					lbl, v->is_kill_volume ? 0xFFFF5050u : 0xFF40E0FFu);
+				drawn++;
+			}
+		}
+	}
+
+	for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS && drawn < 18; i++)
+	{
+		struct openforge_ai_encounter_entry const *e = &s_mission.encounters[i];
+		float dx, dy, dz;
+		real_point3d wp;
+		real_point2d sp;
+		char lbl[48];
+		if (!e->active || !e->squads[0].active || !e->squads[0].starts[0].active) continue;
+		dx = e->squads[0].starts[0].pos[0] - render.camera.position.x;
+		dy = e->squads[0].starts[0].pos[1] - render.camera.position.y;
+		dz = e->squads[0].starts[0].pos[2] - render.camera.position.z;
+		if (dx * dx + dy * dy + dz * dz > max_d2) continue;
+		wp.x = e->squads[0].starts[0].pos[0];
+		wp.y = e->squads[0].starts[0].pos[1];
+		wp.z = e->squads[0].starts[0].pos[2] + 1.15f;
+		if (!render_camera_world_to_screen(&render.camera, &render.frustum, &wp, &sp)) continue;
+		snprintf(lbl, sizeof(lbl), "AI: %s (%d)", e->name, e->squads[0].max_count);
+		{
+			short sx = (short)(win_x0 + (short)(sp.x + 0.5f));
+			short sy = (short)(win_y0 + (short)(sp.y + 0.5f));
+			if (sx >= win_x0 + 24 && sx <= win_x1 - 24 && sy >= win_y0 + 14 && sy <= win_y1 - 14)
+			{
+				openforge_ui_draw_rect((short)(sx - 68), (short)(sy - 20), (short)(sx + 68), (short)(sy - 2), 0xA808101Eu);
+				openforge_ui_draw_str_box(0, font_index, (short)(sx - 110), (short)(sy - 20), (short)(sx + 110), (short)(sy + 4), 2, lbl, 0xFFFFC824u);
+				drawn++;
+			}
+		}
+	}
+}
+
 void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, short win_y1, long font_index)
 {
 	struct of_panel_layout lay;
 	static char const *const s_ui_tabs[OPENFORGE_MISSION_TAB_COUNT + 1] = {
-		"MAP", "TRG", "AI", "CAM", "DRP", "SND", "BSP", "HSC", NULL
+		"MODE", "MAP", "TRG", "AI", "CAM", "DRP", "SND", "BSP", "HSC", NULL
 	};
 	static char const *const s_map_sub_names[4] = { "LAYERS", "TRIG/CAM", "AI", "SCRIPTS" };
 	static char const *const s_sub_names[3] = { "GENERAL", "DIFFICULTY", "CREW/REINF" };
@@ -2684,6 +3775,16 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 
 	ensure_mission_init();
 	mission_clamp_stock_sel(openforge_stock_mission_get());
+	{
+		int nv = 0, nt = 0, ne = 0, nz = 0, na = 0, ii;
+		for (ii = 0; ii < OPENFORGE_MAX_TRIG_VOLUMES; ii++) if (s_mission.volumes[ii].active) nv++;
+		for (ii = 0; ii < OPENFORGE_MAX_TRIGGERS; ii++) if (s_mission.triggers[ii].active) nt++;
+		for (ii = 0; ii < OPENFORGE_MAX_ENCOUNTERS; ii++) if (s_mission.encounters[ii].active) ne++;
+		for (ii = 0; ii < OPENFORGE_MAX_ZOMBIE_STATIONS; ii++) if (s_mission.z_stations[ii].active) nz++;
+		for (ii = 0; ii < OPENFORGE_MAX_AUDIO_CLIPS; ii++) if (openforge_audio_get(ii)) na++;
+		openforge_debug_set_scenario_stats(nv, nt, ne, nz, na, 0, s_mission.map_mode,
+			(uint32_t)openforge_hs_estimated_node_count());
+	}
 	of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1,
 		OF_PANEL_LEFT_INSPECTOR, OPENFORGE_MISSION_TAB_COUNT, 0, use_subbar, &lay);
 	if (s_mui.tab == OPENFORGE_MISSION_TAB_STOCK_MAP)
@@ -2788,7 +3889,76 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 		int sel = (row_idx == s_mui.row);
 		uint32_t col = sel ? 0xFFFFFFFFu : 0xFF6EC6FFu;
 
-		if (s_mui.tab == OPENFORGE_MISSION_TAB_STOCK_MAP)
+		if (s_mui.tab == OPENFORGE_MISSION_TAB_MODE)
+		{
+			static char const *const s_mode_nm[OF_MODE_COUNT] = { "STANDARD MP", "CAMPAIGN", "FIREFIGHT", "ZOMBIES SURVIVAL", "CUSTOM PROFILE" };
+			static char const *const s_arch_nm[3] = { "FLOOD COMBAT", "FLOOD SWARM", "COVENANT HORDE" };
+			static char const *const s_zst_nm[OF_ZST_KIND_COUNT] = { "BARRICADE", "BUY DOOR", "WALL BUY", "MYSTERY BOX", "POWER SWITCH", "JUGGERNOG", "RESUPPLY" };
+			static char const *const s_wb_nm[5] = { "SHOTGUN", "SNIPER", "ROCKET", "NEEDLER", "PLASMA RIFLE" };
+			static char const *const s_alt_nm[3] = { "MYSTERY BOX", "POWER SWITCH", "JUGGERNOG" };
+			struct openforge_zombie_station const *zst = &s_mission.z_stations[s_mui.sel_zst];
+			if (s_mui.mode_door_zone != 2 && s_mui.mode_door_zone != 3) s_mui.mode_door_zone = 2;
+			if (s_mission.map_mode == OF_MODE_CUSTOM_PROFILE)
+			{
+				struct openforge_profile const *ap = openforge_profiles_active_for_map();
+				if (row_idx == 0)
+				{
+					snprintf(lbl, sizeof(lbl), "MAP GAME MODE");
+					snprintf(val, sizeof(val), "%s", s_mode_nm[OF_MODE_CUSTOM_PROFILE]);
+				}
+				else if (row_idx == 1)
+				{
+					snprintf(lbl, sizeof(lbl), "ACTIVE PROFILE");
+					snprintf(val, sizeof(val), ap ? "%s [ENT]" : "NONE [ENT HUB]", ap ? ap->name : "");
+				}
+				else if (row_idx == 2)
+				{
+					snprintf(lbl, sizeof(lbl), "STARTER KIT");
+					snprintf(val, sizeof(val), "[ENT] PLACE %d", ap ? ap->starter_count : 0);
+				}
+				else if (row_idx == 3)
+				{
+					snprintf(lbl, sizeof(lbl), "PROFILE HUB / EXPORT");
+					snprintf(val, sizeof(val), "[ENT] EXPORT/PR");
+				}
+				else if (ap && (row_idx - 4) < ap->param_count)
+				{
+					struct of_profile_param const *pm = &ap->params[row_idx - 4];
+					snprintf(lbl, sizeof(lbl), "%s", pm->label);
+					if (pm->type == OF_PPARAM_INT)
+						snprintf(val, sizeof(val), "%d [L/R]", pm->cur_int);
+					else if (pm->type == OF_PPARAM_FLOAT)
+						snprintf(val, sizeof(val), "%.2f [L/R]", (double)pm->cur_float);
+					else if (pm->type == OF_PPARAM_BOOL)
+						snprintf(val, sizeof(val), "%s", pm->cur_bool ? "ON" : "OFF");
+					else
+					{
+						int ei = (pm->cur_enum >= 0 && pm->cur_enum < pm->enum_count) ? pm->cur_enum : 0;
+						snprintf(val, sizeof(val), "%s [L/R]", pm->enum_opts[ei]);
+					}
+				}
+			}
+			else switch (row_idx)
+			{
+			case 0: snprintf(lbl, sizeof(lbl), "MAP GAME MODE"); snprintf(val, sizeof(val), "%s", s_mode_nm[s_mission.map_mode % OF_MODE_COUNT]); break;
+			case 1: snprintf(lbl, sizeof(lbl), "WAVE SCHEDULE"); snprintf(val, sizeof(val), s_mission.endless_mode ? "ENDLESS WAVES" : "%d WAVES MAX", s_mission.wave_count); break;
+			case 2: snprintf(lbl, sizeof(lbl), "START / KILL PTS"); snprintf(val, sizeof(val), "%d / +%d PTS", s_mission.z_start_points, s_mission.z_kill_points); break;
+			case 3: snprintf(lbl, sizeof(lbl), "WAVE BONUS PTS"); snprintf(val, sizeof(val), "+%d PTS", s_mission.z_wave_bonus); break;
+			case 4: snprintf(lbl, sizeof(lbl), "ZOMBIE ARCHETYPE"); snprintf(val, sizeof(val), "%s", s_arch_nm[s_mission.z_archetype % 3]); break;
+			case 5: snprintf(lbl, sizeof(lbl), "BOSS WAVE EVERY"); snprintf(val, sizeof(val), "%d WAVES", s_mission.z_boss_interval); break;
+			case 6: snprintf(lbl, sizeof(lbl), "APPLY MODE KIT"); snprintf(val, sizeof(val), s_mission.map_mode == OF_MODE_ZOMBIES ? "[ENT] ARENA KIT" : "[ENT] SPAWN KIT"); break;
+			case 7:
+				snprintf(lbl, sizeof(lbl), "ZOMBIE STATION");
+				if (zst->active) snprintf(val, sizeof(val), "#%02d %s (%dP Z%d)", s_mui.sel_zst, s_zst_nm[zst->kind % OF_ZST_KIND_COUNT], zst->cost, zst->zone_id);
+				else snprintf(val, sizeof(val), "#%02d EMPTY", s_mui.sel_zst);
+				break;
+			case 8: snprintf(lbl, sizeof(lbl), "+ BARRICADE (FREE)"); snprintf(val, sizeof(val), "[ENT] PLACE"); break;
+			case 9: snprintf(lbl, sizeof(lbl), "+ BUY DOOR (750P)"); snprintf(val, sizeof(val), "ZONE %d [L/R]", s_mui.mode_door_zone); break;
+			case 10: snprintf(lbl, sizeof(lbl), "+ WALL BUY (%dP)", 500 + (s_mui.mode_wpreset % 5) * 150); snprintf(val, sizeof(val), "%s [L/R]", s_wb_nm[s_mui.mode_wpreset % 5]); break;
+			case 11: snprintf(lbl, sizeof(lbl), "+ STATION [L/R]"); snprintf(val, sizeof(val), "%s [ENT]", s_alt_nm[s_mui.mode_kind_alt % 3]); break;
+			}
+		}
+		else if (s_mui.tab == OPENFORGE_MISSION_TAB_STOCK_MAP)
 		{
 			struct of_stock_mission_state const *sm = openforge_stock_mission_get();
 			if (!sm->captured)
@@ -2890,14 +4060,16 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			{
 			case 0: snprintf(lbl, sizeof(lbl), "TRIGGER SLOT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_trig, tr->active ? tr->name : "EMPTY"); break;
 			case 1: snprintf(lbl, sizeof(lbl), "CHANNEL ID"); snprintf(val, sizeof(val), "CH %02d", tr->channel_id); break;
-			case 2: snprintf(lbl, sizeof(lbl), "PLACE TRIGGER VOL"); snprintf(val, sizeof(val), "LMB GRAB / DEL"); break;
-			case 3: snprintf(lbl, sizeof(lbl), "PLACE KILL VOL"); snprintf(val, sizeof(val), "SHIFT/CTRL+SCR SIZE"); break;
-			case 4: snprintf(lbl, sizeof(lbl), "CONDITION"); snprintf(val, sizeof(val), "%s", tr->active ? s_cond_names[tr->cond_type % OF_COND_COUNT] : "-"); break;
-			case 5: snprintf(lbl, sizeof(lbl), "ACTION 1"); snprintf(val, sizeof(val), "%s", (tr->active && tr->actions[0].active) ? s_act_names[tr->actions[0].action_type % OF_ACT_COUNT] : "NONE"); break;
-			case 6: snprintf(lbl, sizeof(lbl), "STOCK TGT VOL/ENC"); snprintf(val, sizeof(val), "%s%s%s", tr->target_name[0] ? tr->target_name : "-", tr->actions[0].arg1[0] ? " -> " : "", tr->actions[0].arg1); break;
-			case 7: snprintf(lbl, sizeof(lbl), "DELAY / ENABLED"); snprintf(val, sizeof(val), "%.1fS / %s", tr->delay_sec, tr->enabled ? "ON" : "OFF"); break;
-			case 8: snprintf(lbl, sizeof(lbl), "TEST CHAIN [T]"); snprintf(val, sizeof(val), s_test_undo_active ? "[U] UNDO" : "RUN SANDBOX"); break;
-			case 9: snprintf(lbl, sizeof(lbl), "CLEAR TRIGGER SLOT"); break;
+			case 2: snprintf(lbl, sizeof(lbl), "QUICK BUILD: VOL+AI"); snprintf(val, sizeof(val), "[ENT] SPAWN + LINK"); break;
+			case 3: snprintf(lbl, sizeof(lbl), "PLACE TRIGGER VOL"); snprintf(val, sizeof(val), "FLOOR SNAP / GRAB"); break;
+			case 4: snprintf(lbl, sizeof(lbl), "PLACE KILL VOL"); snprintf(val, sizeof(val), "SHIFT/CTRL+SCR SIZE"); break;
+			case 5: snprintf(lbl, sizeof(lbl), "CONDITION"); snprintf(val, sizeof(val), "%s", tr->active ? s_cond_names[tr->cond_type % OF_COND_COUNT] : "-"); break;
+			case 6: snprintf(lbl, sizeof(lbl), "ACTION 1"); snprintf(val, sizeof(val), "%s", (tr->active && tr->actions[0].active) ? s_act_names[tr->actions[0].action_type % OF_ACT_COUNT] : "NONE"); break;
+			case 7: snprintf(lbl, sizeof(lbl), "COND TARGET"); snprintf(val, sizeof(val), "%s", (tr->active && tr->target_name[0]) ? tr->target_name : "(NONE - L/R)"); break;
+			case 8: snprintf(lbl, sizeof(lbl), "ACTION TARGET"); snprintf(val, sizeof(val), "%s", (tr->active && tr->actions[0].arg1[0]) ? tr->actions[0].arg1 : "(NONE - L/R)"); break;
+			case 9: snprintf(lbl, sizeof(lbl), "DELAY / ENABLED"); snprintf(val, sizeof(val), "%.1fS / %s", tr->delay_sec, tr->enabled ? "ON" : "OFF"); break;
+			case 10: snprintf(lbl, sizeof(lbl), "TEST CHAIN [T]"); snprintf(val, sizeof(val), s_test_undo_active ? "[U] UNDO" : "RUN SANDBOX"); break;
+			case 11: snprintf(lbl, sizeof(lbl), "CLEAR TRIGGER SLOT"); break;
 			}
 		}
 		else if (s_mui.tab == OPENFORGE_MISSION_TAB_AI)
@@ -2976,14 +4148,31 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 		}
 		else if (s_mui.tab == OPENFORGE_MISSION_TAB_AUDIO)
 		{
+			static char const *const s_snd_cats[5] = { "ALL", "DIALOGUE", "MUSIC", "ANNOUNCER", "SFX" };
 			struct openforge_audio_clip const *ac = openforge_audio_get(s_mui.sel_audio);
+			if (s_stock_snd_cat != s_mui.snd_cat) scan_stock_sound_choices(s_mui.snd_cat);
 			switch (row_idx)
 			{
 			case 0: snprintf(lbl, sizeof(lbl), "AUDIO CLIP SLOT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_audio, ac ? ac->name : "EMPTY"); break;
-			case 1: snprintf(lbl, sizeof(lbl), "IMPORT audio_imports/"); break;
-			case 2: snprintf(lbl, sizeof(lbl), "AUDITION CLIP (SDL3)"); snprintf(val, sizeof(val), ac ? "%.1fS %uB" : "-", ac ? (float)ac->duration_ms / 1000.0f : 0.0f, ac ? ac->adpcm_bytes : 0u); break;
-			case 3: snprintf(lbl, sizeof(lbl), "LOOPING MUSIC"); snprintf(val, sizeof(val), "%s", (ac && ac->is_looping_music) ? "YES (lsnd)" : "NO (snd!)"); break;
-			case 4: snprintf(lbl, sizeof(lbl), "REMOVE CLIP"); break;
+			case 1: snprintf(lbl, sizeof(lbl), "SOUND SOURCE"); snprintf(val, sizeof(val), "%s", s_mui.snd_source ? "STOCK IN-GAME" : "CUSTOM WAV/OGG"); break;
+			case 2:
+				if (s_mui.snd_source == 0) { snprintf(lbl, sizeof(lbl), "IMPORT audio_imports/"); snprintf(val, sizeof(val), "[ENT] BROWSE"); }
+				else { snprintf(lbl, sizeof(lbl), "STOCK CATEGORY"); snprintf(val, sizeof(val), "%s (%d)", s_snd_cats[s_mui.snd_cat % 5], s_stock_snd_count); }
+				break;
+			case 3:
+				if (s_mui.snd_source == 0) { snprintf(lbl, sizeof(lbl), "FORMAT"); snprintf(val, sizeof(val), "XBOX IMA ADPCM"); }
+				else if (s_stock_snd_count > 0) { snprintf(lbl, sizeof(lbl), "STOCK TAG [ENT:ADD]"); of_format_leaf_path(s_stock_snd[s_mui.sel_stock_snd].tag_path, val, sizeof(val), 24); }
+				else { snprintf(lbl, sizeof(lbl), "STOCK TAG [ENT:ADD]"); snprintf(val, sizeof(val), "(NONE)"); }
+				break;
+			case 4:
+				snprintf(lbl, sizeof(lbl), "AUDITION (SDL3)");
+				if (s_mui.snd_source == 1 && s_stock_snd_count > 0)
+					snprintf(val, sizeof(val), "[ENT] PREVIEW STOCK");
+				else
+					snprintf(val, sizeof(val), ac ? "%.1fS %s" : "[ENT] PREVIEW", ac ? (float)ac->duration_ms / 1000.0f : 0.0f, ac ? (ac->is_stock_tag ? "STOCK" : "CUSTOM") : "");
+				break;
+			case 5: snprintf(lbl, sizeof(lbl), "LOOPING MUSIC"); snprintf(val, sizeof(val), "%s", (ac && ac->is_looping_music) ? "YES (lsnd)" : "NO (snd!)"); break;
+			case 6: snprintf(lbl, sizeof(lbl), "REMOVE CLIP"); break;
 			}
 		}
 		else if (s_mui.tab == OPENFORGE_MISSION_TAB_BSP_FLOW)
@@ -3027,12 +4216,50 @@ static int of_split_pipe(char *buf, char *tok[], int max_tok)
 
 void openforge_mission_write_ofproj(FILE *f)
 {
-	int i, j, d;
+	int i, j, k, d;
 	if (!f) return;
 	ensure_mission_init();
 	fprintf(f, "MISSION_CFG|%d|%d|%d|%s|%s\n",
 		s_mission.script_mode, s_mission.scenario_type_override,
 		s_mission.append_custom_hsc, s_mission.next_level_name, s_mission.custom_hsc_path);
+	fprintf(f, "MAP_MODE|%d|%d|%d|%d|%d|%d|%d|%d\n",
+		s_mission.map_mode, s_mission.wave_count, s_mission.endless_mode,
+		s_mission.z_start_points, s_mission.z_kill_points, s_mission.z_wave_bonus,
+		s_mission.z_archetype, s_mission.z_boss_interval);
+	if (s_mission.map_mode == OF_MODE_CUSTOM_PROFILE)
+	{
+		struct openforge_profile const *ap = openforge_profiles_active_for_map();
+		char const *pid = ap ? ap->id : s_mission.active_profile_id;
+		char const *ppath = ap ? ap->file_path : s_mission.active_profile_path;
+		if (pid[0] || ppath[0])
+			fprintf(f, "SCRIPT_PROFILE|%s|%s\n", pid, ppath);
+		if (ap)
+		{
+			for (i = 0; i < ap->param_count; i++)
+			{
+				struct of_profile_param const *pm = &ap->params[i];
+				if (pm->type == OF_PPARAM_INT)
+					fprintf(f, "PROFILE_PARAM|%s|%d\n", pm->key, pm->cur_int);
+				else if (pm->type == OF_PPARAM_FLOAT)
+					fprintf(f, "PROFILE_PARAM|%s|%.3f\n", pm->key, (double)pm->cur_float);
+				else if (pm->type == OF_PPARAM_BOOL)
+					fprintf(f, "PROFILE_PARAM|%s|%s\n", pm->key, pm->cur_bool ? "true" : "false");
+				else
+				{
+					int ei = (pm->cur_enum >= 0 && pm->cur_enum < pm->enum_count) ? pm->cur_enum : 0;
+					fprintf(f, "PROFILE_PARAM|%s|%s\n", pm->key, pm->enum_opts[ei]);
+				}
+			}
+		}
+	}
+	for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+	{
+		struct openforge_zombie_station const *st = &s_mission.z_stations[i];
+		if (!st->active) continue;
+		fprintf(f, "Z_STATION|%d|%d|%s|%.3f|%.3f|%.3f|%.4f|%d|%d|%d\n",
+			i, st->kind, st->name, st->pos[0], st->pos[1], st->pos[2], st->yaw,
+			st->cost, st->zone_id, st->weapon_preset);
+	}
 	for (i = 0; i < OPENFORGE_MAX_TRIG_VOLUMES; i++)
 	{
 		struct openforge_trigger_volume_entry const *v = &s_mission.volumes[i];
@@ -3070,11 +4297,12 @@ void openforge_mission_write_ofproj(FILE *f)
 				sq->min_count, sq->max_count, sq->initial_state, sq->default_state,
 				sq->reinforce_threshold, sq->reinforce_channel, sq->ambient_target_enc,
 				sq->ambient_sight_disabled, sq->vehicle_crewed, sq->crew_vehicle_name);
-			if (sq->starts[0].active)
+			for (k = 0; k < OPENFORGE_MAX_START_LOCS; k++)
 			{
+				if (!sq->starts[k].active) continue;
 				fprintf(f, "SQ_START|%d|%d|%.3f|%.3f|%.3f|%.4f|%d\n",
-					i, j, sq->starts[0].pos[0], sq->starts[0].pos[1], sq->starts[0].pos[2],
-					sq->starts[0].facing, sq->starts[0].command_list_idx);
+					i, j, sq->starts[k].pos[0], sq->starts[k].pos[1], sq->starts[k].pos[2],
+					sq->starts[k].facing, sq->starts[k].command_list_idx);
 			}
 			for (d = 0; d < OF_DIFF_COUNT; d++)
 			{
@@ -3084,6 +4312,13 @@ void openforge_mission_write_ofproj(FILE *f)
 					sq->diff[d].actor_tag_path, sq->diff[d].actor_source_map,
 					sq->diff[d].vehicle_tag_path, sq->diff[d].vehicle_seat);
 			}
+		}
+		for (k = 0; k < OPENFORGE_MAX_FIRE_POS; k++)
+		{
+			if (!e->fire_pos[k].active) continue;
+			fprintf(f, "ENC_FP|%d|%.3f|%.3f|%.3f|%d\n",
+				i, e->fire_pos[k].pos[0], e->fire_pos[k].pos[1], e->fire_pos[k].pos[2],
+				e->fire_pos[k].group_letter);
 		}
 	}
 	for (i = 0; i < OPENFORGE_MAX_CAM_POINTS; i++)
@@ -3278,13 +4513,42 @@ int openforge_mission_parse_ofproj_line(char const *line)
 			if (ei >= 0 && ei < OPENFORGE_MAX_ENCOUNTERS && si >= 0 && si < OPENFORGE_MAX_SQUADS_PER_ENC)
 			{
 				struct openforge_ai_squad_entry *sq = &s_mission.encounters[ei].squads[si];
-				sq->start_count = 1;
-				sq->starts[0].active = 1;
-				sq->starts[0].pos[0] = (float)atof(tok[2]);
-				sq->starts[0].pos[1] = (float)atof(tok[3]);
-				sq->starts[0].pos[2] = (float)atof(tok[4]);
-				sq->starts[0].facing = (float)atof(tok[5]);
-				sq->starts[0].command_list_idx = atoi(tok[6]);
+				if (sq->start_count < OPENFORGE_MAX_START_LOCS)
+				{
+					int sk = sq->start_count++;
+					sq->starts[sk].active = 1;
+					sq->starts[sk].pos[0] = (float)atof(tok[2]);
+					sq->starts[sk].pos[1] = (float)atof(tok[3]);
+					sq->starts[sk].pos[2] = (float)atof(tok[4]);
+					sq->starts[sk].facing = (float)atof(tok[5]);
+					sq->starts[sk].command_list_idx = atoi(tok[6]);
+				}
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "ENC_FP|", 7) == 0)
+	{
+		n = of_split_pipe(copy + 7, tok, 6);
+		if (n >= 5)
+		{
+			int ei = atoi(tok[0]);
+			if (ei >= 0 && ei < OPENFORGE_MAX_ENCOUNTERS)
+			{
+				struct openforge_ai_encounter_entry *e = &s_mission.encounters[ei];
+				int fk;
+				for (fk = 0; fk < OPENFORGE_MAX_FIRE_POS; fk++)
+				{
+					if (!e->fire_pos[fk].active)
+					{
+						e->fire_pos[fk].active = 1;
+						e->fire_pos[fk].pos[0] = (float)atof(tok[1]);
+						e->fire_pos[fk].pos[1] = (float)atof(tok[2]);
+						e->fire_pos[fk].pos[2] = (float)atof(tok[3]);
+						e->fire_pos[fk].group_letter = atoi(tok[4]);
+						break;
+					}
+				}
 			}
 		}
 		return 1;
@@ -3377,6 +4641,63 @@ int openforge_mission_parse_ofproj_line(char const *line)
 					wp->hover_seconds = (float)atof(tok[5]);
 					wp->unload_here = atoi(tok[6]);
 				}
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "MAP_MODE|", 9) == 0)
+	{
+		n = of_split_pipe(copy + 9, tok, 10);
+		if (n >= 8)
+		{
+			s_mission.map_mode = atoi(tok[0]);
+			s_mission.wave_count = atoi(tok[1]);
+			s_mission.endless_mode = atoi(tok[2]);
+			s_mission.z_start_points = atoi(tok[3]);
+			s_mission.z_kill_points = atoi(tok[4]);
+			s_mission.z_wave_bonus = atoi(tok[5]);
+			s_mission.z_archetype = atoi(tok[6]);
+			s_mission.z_boss_interval = atoi(tok[7]);
+		}
+		return 1;
+	}
+	if (strncmp(copy, "SCRIPT_PROFILE|", 15) == 0)
+	{
+		n = of_split_pipe(copy + 15, tok, 2);
+		if (n >= 1)
+		{
+			if (!openforge_profiles_select_for_map(tok[0], 1) && n >= 2 && tok[1][0])
+				openforge_profiles_select_for_map(tok[1], 1);
+		}
+		return 1;
+	}
+	if (strncmp(copy, "PROFILE_PARAM|", 14) == 0)
+	{
+		n = of_split_pipe(copy + 14, tok, 2);
+		if (n >= 2)
+			openforge_profiles_set_param_str(tok[0], tok[1]);
+		return 1;
+	}
+	if (strncmp(copy, "Z_STATION|", 10) == 0)
+	{
+		n = of_split_pipe(copy + 10, tok, 10);
+		if (n >= 9)
+		{
+			int zi = atoi(tok[0]);
+			if (zi >= 0 && zi < OPENFORGE_MAX_ZOMBIE_STATIONS)
+			{
+				struct openforge_zombie_station *st = &s_mission.z_stations[zi];
+				memset(st, 0, sizeof(*st));
+				st->active = 1;
+				st->kind = atoi(tok[1]);
+				snprintf(st->name, sizeof(st->name), "%s", tok[2]);
+				st->pos[0] = (float)atof(tok[3]);
+				st->pos[1] = (float)atof(tok[4]);
+				st->pos[2] = (float)atof(tok[5]);
+				st->yaw = (float)atof(tok[6]);
+				st->cost = atoi(tok[7]);
+				st->zone_id = atoi(tok[8]);
+				st->weapon_preset = (n >= 10) ? atoi(tok[9]) : 0;
 			}
 		}
 		return 1;
@@ -3521,34 +4842,488 @@ static void of_mission_ensure_named_vehicle(
 	m_w16(out->data + veh_eo + 0x5Au, 0x3F3Fu);
 }
 
+static int16_t of_bake_add_object_name(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_foff,
+	char const *name,
+	int16_t obj_type,
+	int16_t placement_idx)
+{
+	int32_t cnt = (int32_t)m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names));
+	uint32_t eo = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
+		(uint32_t)offsetof(struct scenario, object_names), 0x24u);
+	if (!eo || !out->data) return -1;
+	memset(out->data + eo, 0, 0x24u);
+	snprintf((char *)(out->data + eo), 32, "%s", name ? name : "");
+	m_w16(out->data + eo + 0x20u, (uint16_t)obj_type);
+	m_w16(out->data + eo + 0x22u, (uint16_t)placement_idx);
+	return (int16_t)cnt;
+}
+
+static int16_t of_bake_add_device_group(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_foff,
+	char const *name,
+	float initial_val)
+{
+	int32_t cnt = (int32_t)m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, device_groups));
+	uint32_t eo = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
+		(uint32_t)offsetof(struct scenario, device_groups), 0x34u);
+	if (!eo || !out->data) return -1;
+	memset(out->data + eo, 0, 0x34u);
+	snprintf((char *)(out->data + eo), 32, "%s", name ? name : "");
+	m_wf32(out->data + eo + 0x20u, initial_val);
+	return (int16_t)cnt;
+}
+
+static int32_t of_bake_find_or_import_tag(
+	struct forge_byte_buf *out,
+	uint32_t *io_tag_data_offset,
+	uint32_t scnr_off,
+	uint32_t group_tag,
+	char const *primary_path,
+	char const *fallback_path)
+{
+	int32_t idx = -1;
+	uint32_t tag_cnt, i, tag_data_offset;
+	char const *paths[2];
+	int p;
+	paths[0] = primary_path;
+	paths[1] = fallback_path;
+	for (p = 0; p < 2; p++)
+	{
+		if (!paths[p] || !paths[p][0]) continue;
+		idx = openforge_cb_out_find_tag(out, *io_tag_data_offset, group_tag, paths[p]);
+		if (idx >= 0) return idx;
+		idx = openforge_cb_import_donor_tag_ex(out, io_tag_data_offset, scnr_off, group_tag, paths[p], NULL, 0u);
+		if (idx >= 0) return idx;
+	}
+	if (!openforge_stock_index_ready())
+		openforge_stock_index_scan(0);
+	{
+		int32_t total = openforge_stock_index_count(), si;
+		for (si = 0; si < total; si++)
+		{
+			struct openforge_stock_entry const *e = openforge_stock_index_get(si);
+			if (!e || e->group_tag != group_tag || !e->tag_path[0]) continue;
+			idx = openforge_cb_import_donor_tag_ex(out, io_tag_data_offset, scnr_off, group_tag, e->tag_path, e->source_file[0] ? e->source_file : NULL, 0u);
+			if (idx >= 0) return idx;
+		}
+	}
+	tag_data_offset = *io_tag_data_offset;
+	tag_cnt = m_r32(out->data + tag_data_offset + 0x0Cu);
+	for (i = 0; i < tag_cnt; i++)
+	{
+		uint32_t io = tag_data_offset + 0x28u + i * 32u;
+		if (m_r32(out->data + io) == group_tag)
+			return (int32_t)i;
+	}
+	/* Minimal valid synthetic fallback for ctrl/mach in standalone map tests */
+	if (group_tag == 'ctrl' || group_tag == 'mach')
+	{
+		uint32_t def_foff = openforge_cb_buf_alloc(out, 0x320u, 4u);
+		uint32_t h = 0xFFFFFFFFu, nm_addr = 0;
+		if (def_foff && out->data)
+		{
+			int16_t otype = (group_tag == 'ctrl') ? 8 : 7;
+			char tmp_nm[64];
+			snprintf(tmp_nm, sizeof(tmp_nm), "openforge\\fallback_%s", group_tag == 'ctrl' ? "ctrl" : "mach");
+			memset(out->data + def_foff, 0, 0x320u);
+			m_w16(out->data + def_foff + 0x00u, (uint16_t)otype);
+			m_wf32(out->data + def_foff + 0x04u, 0.5f); /* bounding_radius */
+			m_w32(out->data + def_foff + 0x28u + 0x0Cu, 0xFFFFFFFFu); /* model */
+			m_w32(out->data + def_foff + 0x38u + 0x0Cu, 0xFFFFFFFFu); /* animation_graph */
+			m_w32(out->data + def_foff + 0x70u + 0x0Cu, 0xFFFFFFFFu); /* collision_model */
+			m_w32(out->data + def_foff + 0x80u + 0x0Cu, 0xFFFFFFFFu); /* physics */
+			return openforge_cb_alloc_custom_tag(out, *io_tag_data_offset, scnr_off,
+				group_tag, (group_tag == 'ctrl' ? 'devi' : 'devi'), 'obje',
+				tmp_nm, def_foff, &h, &nm_addr);
+		}
+	}
+	return -1;
+}
+
+static void of_bake_place_named_obj(
+	struct forge_byte_buf *out,
+	uint32_t *io_tag_data_offset,
+	uint32_t scnr_off,
+	uint32_t group_tag,
+	char const *primary_path,
+	char const *fallback_path,
+	char const *obj_name,
+	float const pos[3],
+	float yaw,
+	uint16_t placement_flags,
+	int16_t pwr_grp,
+	int16_t pos_grp)
+{
+	int32_t tag_idx = of_bake_find_or_import_tag(out, io_tag_data_offset, scnr_off, group_tag, primary_path, fallback_path);
+	uint32_t tag_data_offset = *io_tag_data_offset;
+	uint32_t scnr_foff = tag_data_offset + scnr_off;
+	uint32_t blk_off = 0, pal_off = 0, elem_sz = 0, eo;
+	int16_t obj_type = 6, pal, place_idx, nm_idx;
+	int32_t prev_cnt;
+	if (tag_idx < 0) return;
+
+	if (group_tag == 'ctrl')
+	{
+		blk_off = (uint32_t)offsetof(struct scenario, controls);
+		pal_off = (uint32_t)offsetof(struct scenario, control_palette);
+		elem_sz = 64u; obj_type = 8;
+	}
+	else if (group_tag == 'mach')
+	{
+		blk_off = (uint32_t)offsetof(struct scenario, machines);
+		pal_off = (uint32_t)offsetof(struct scenario, machine_palette);
+		elem_sz = 64u; obj_type = 7;
+	}
+	else if (group_tag == 'weap')
+	{
+		blk_off = (uint32_t)offsetof(struct scenario, weapons);
+		pal_off = (uint32_t)offsetof(struct scenario, weapon_palette);
+		elem_sz = 92u; obj_type = 2;
+	}
+	else
+	{
+		blk_off = (uint32_t)offsetof(struct scenario, scenery);
+		pal_off = (uint32_t)offsetof(struct scenario, scenery_palette);
+		elem_sz = 72u; obj_type = 6;
+	}
+
+	pal = openforge_cb_ensure_palette(out, tag_data_offset, scnr_foff, pal_off, tag_idx);
+	if (pal < 0) return;
+	prev_cnt = (int32_t)m_r32(out->data + scnr_foff + blk_off);
+	eo = openforge_cb_append_element(out, tag_data_offset, scnr_foff, blk_off, elem_sz);
+	if (!eo || !out->data) return;
+	place_idx = (int16_t)prev_cnt;
+	nm_idx = of_bake_add_object_name(out, tag_data_offset, scnr_foff, obj_name, obj_type, place_idx);
+
+	memset(out->data + eo, 0, elem_sz);
+	m_w16(out->data + eo + 0x00u, (uint16_t)pal);
+	m_w16(out->data + eo + 0x02u, (uint16_t)nm_idx);
+	m_w16(out->data + eo + 0x04u, placement_flags);
+	m_w16(out->data + eo + 0x06u, 0u);
+	m_wf32(out->data + eo + 0x08u, pos[0]);
+	m_wf32(out->data + eo + 0x0Cu, pos[1]);
+	m_wf32(out->data + eo + 0x10u, pos[2]);
+	m_wf32(out->data + eo + 0x14u, yaw);
+	if (group_tag == 'weap')
+	{
+		m_w16(out->data + eo + 0x28u, 9999u);
+		m_w16(out->data + eo + 0x2Au, 9999u);
+	}
+	else if (group_tag == 'mach' || group_tag == 'ctrl')
+	{
+		m_w16(out->data + eo + 0x28u, (uint16_t)pwr_grp);
+		m_w16(out->data + eo + 0x2Au, (uint16_t)pos_grp);
+	}
+}
+
+static void of_bake_zombies_hmt(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t scnr_off)
+{
+	static struct { char const *name; char const *text; } const s_msgs[] = {
+		{ "hmt_wave",       "ZOMBIES SURVIVAL - NEW WAVE INCOMING!" },
+		{ "hmt_wave_hi",    "ENDLESS HORDE - WAVE 21+ INCOMING!" },
+		{ "hmt_boss_wave",  "BOSS WAVE! HEAVY HORDE INCOMING!" },
+		{ "hmt_victory",    "VICTORY! ALL WAVES CLEARED!" },
+		{ "hmt_ff_victory", "FIREFIGHT COMPLETE - VICTORY!" },
+		{ "hmt_repair",     "Barricade repaired (+10 PTS)" },
+		{ "hmt_door_open",  "Area unlocked! Next zone active." },
+		{ "hmt_wallbuy",    "Weapon purchased off wall!" },
+		{ "hmt_mbox",       "Mystery Box weapon acquired!" },
+		{ "hmt_power_on",   "POWER ACTIVATED! Perks are now online." },
+		{ "hmt_perk_jug",   "JUGGERNOG! Max Health & Shield boosted!" },
+		{ "hmt_need_power", "Requires POWER SWITCH first!" },
+		{ "hmt_no_points",  "Not enough Points!" },
+		{ "hmt_pts_0",      "POINTS: 0" },
+		{ "hmt_pts_100",    "POINTS: 100" },
+		{ "hmt_pts_200",    "POINTS: 200" },
+		{ "hmt_pts_300",    "POINTS: 300" },
+		{ "hmt_pts_400",    "POINTS: 400" },
+		{ "hmt_pts_500",    "POINTS: 500  [WALL BUY READY]" },
+		{ "hmt_pts_600",    "POINTS: 600  [WALL BUY READY]" },
+		{ "hmt_pts_700",    "POINTS: 700  [WALL BUY READY]" },
+		{ "hmt_pts_750",    "POINTS: 750  [BUY DOOR READY]" },
+		{ "hmt_pts_900",    "POINTS: 900  [BUY DOOR READY]" },
+		{ "hmt_pts_950",    "POINTS: 950  [MYSTERY BOX READY]" },
+		{ "hmt_pts_1200",   "POINTS: 1200  [BOX / DOOR READY]" },
+		{ "hmt_pts_1500",   "POINTS: 1500  [BOX / DOOR READY]" },
+		{ "hmt_pts_2000",   "POINTS: 2000  [BOX / DOOR READY]" },
+		{ "hmt_pts_2500",   "POINTS: 2500  [JUGGERNOG READY]" },
+		{ "hmt_pts_3000",   "POINTS: 3000+  [ALL STATIONS READY]" },
+		{ "hmt_pts_5000",   "POINTS: 5000+  [MAX ECONOMY]" },
+		{ "hmt_wave_01", "WAVE 01 - SURVIVE THE HORDE!" }, { "hmt_wave_02", "WAVE 02 - SURVIVE THE HORDE!" },
+		{ "hmt_wave_03", "WAVE 03 - SURVIVE THE HORDE!" }, { "hmt_wave_04", "WAVE 04 - SURVIVE THE HORDE!" },
+		{ "hmt_wave_05", "WAVE 05 - SURVIVE THE HORDE!" }, { "hmt_wave_06", "WAVE 06 - SURVIVE THE HORDE!" },
+		{ "hmt_wave_07", "WAVE 07 - SURVIVE THE HORDE!" }, { "hmt_wave_08", "WAVE 08 - SURVIVE THE HORDE!" },
+		{ "hmt_wave_09", "WAVE 09 - SURVIVE THE HORDE!" }, { "hmt_wave_10", "WAVE 10 - SURVIVE THE HORDE!" },
+		{ "hmt_wave_11", "WAVE 11 - SURVIVE THE HORDE!" }, { "hmt_wave_12", "WAVE 12 - SURVIVE THE HORDE!" },
+		{ "hmt_wave_13", "WAVE 13 - SURVIVE THE HORDE!" }, { "hmt_wave_14", "WAVE 14 - SURVIVE THE HORDE!" },
+		{ "hmt_wave_15", "WAVE 15 - SURVIVE THE HORDE!" }, { "hmt_wave_16", "WAVE 16 - SURVIVE THE HORDE!" },
+		{ "hmt_wave_17", "WAVE 17 - SURVIVE THE HORDE!" }, { "hmt_wave_18", "WAVE 18 - SURVIVE THE HORDE!" },
+		{ "hmt_wave_19", "WAVE 19 - SURVIVE THE HORDE!" }, { "hmt_wave_20", "WAVE 20 - SURVIVE THE HORDE!" },
+		{ "hmt_ff_wave_01", "FIREFIGHT - WAVE 01 INCOMING!" }, { "hmt_ff_wave_02", "FIREFIGHT - WAVE 02 INCOMING!" },
+		{ "hmt_ff_wave_03", "FIREFIGHT - WAVE 03 INCOMING!" }, { "hmt_ff_wave_04", "FIREFIGHT - WAVE 04 INCOMING!" },
+		{ "hmt_ff_wave_05", "FIREFIGHT - WAVE 05 INCOMING!" }, { "hmt_ff_wave_06", "FIREFIGHT - WAVE 06 INCOMING!" },
+		{ "hmt_ff_wave_07", "FIREFIGHT - WAVE 07 INCOMING!" }, { "hmt_ff_wave_08", "FIREFIGHT - WAVE 08 INCOMING!" },
+		{ "hmt_ff_wave_09", "FIREFIGHT - WAVE 09 INCOMING!" }, { "hmt_ff_wave_10", "FIREFIGHT - WAVE 10 INCOMING!" },
+		{ "hmt_ff_wave_11", "FIREFIGHT - WAVE 11 INCOMING!" }, { "hmt_ff_wave_12", "FIREFIGHT - WAVE 12 INCOMING!" },
+		{ "hmt_ff_wave_13", "FIREFIGHT - WAVE 13 INCOMING!" }, { "hmt_ff_wave_14", "FIREFIGHT - WAVE 14 INCOMING!" },
+		{ "hmt_ff_wave_15", "FIREFIGHT - WAVE 15 INCOMING!" }, { "hmt_ff_wave_16", "FIREFIGHT - WAVE 16 INCOMING!" },
+		{ "hmt_ff_wave_17", "FIREFIGHT - WAVE 17 INCOMING!" }, { "hmt_ff_wave_18", "FIREFIGHT - WAVE 18 INCOMING!" },
+		{ "hmt_ff_wave_19", "FIREFIGHT - WAVE 19 INCOMING!" }, { "hmt_ff_wave_20", "FIREFIGHT - WAVE 20 INCOMING!" }
+	};
+	uint32_t stock_count = (uint32_t)(sizeof(s_msgs) / sizeof(s_msgs[0]));
+	struct openforge_profile const *prof = (s_mission.map_mode == OF_MODE_CUSTOM_PROFILE) ? openforge_profiles_active_for_map() : NULL;
+	uint32_t prof_count = (prof && prof->hmt_count > 0) ? (uint32_t)prof->hmt_count : 0u;
+	uint32_t msg_count = stock_count + prof_count;
+	char (*all_names)[32] = NULL;
+	char (*all_texts)[128] = NULL;
+	uint32_t total_chars = 0, ci, scnr_foff;
+	uint32_t text_foff, elem_foff, msg_foff, def_foff;
+	uint32_t hmt_handle = 0xFFFFFFFFu, hmt_nm = 0;
+	int32_t hmt_idx;
+	uint16_t cur_char = 0;
+
+	all_names = (char (*)[32])calloc(msg_count, 32u);
+	all_texts = (char (*)[128])calloc(msg_count, 128u);
+	if (!all_names || !all_texts)
+	{
+		free(all_names);
+		free(all_texts);
+		return;
+	}
+	for (ci = 0; ci < stock_count; ci++)
+	{
+		snprintf(all_names[ci], 32u, "%s", s_msgs[ci].name);
+		snprintf(all_texts[ci], 128u, "%s", s_msgs[ci].text);
+	}
+	for (ci = 0; ci < prof_count; ci++)
+	{
+		snprintf(all_names[stock_count + ci], 32u, "%s", prof->hmt_msgs[ci].key);
+		openforge_profiles_expand_hmt_text(prof, prof->hmt_msgs[ci].text, all_texts[stock_count + ci], 128u);
+	}
+
+	for (ci = 0; ci < msg_count; ci++)
+		total_chars += (uint32_t)strlen(all_texts[ci]) + 1u;
+
+	text_foff = openforge_cb_buf_alloc(out, total_chars * 2u, 4u);
+	elem_foff = openforge_cb_buf_alloc(out, msg_count * 2u, 4u);
+	msg_foff  = openforge_cb_buf_alloc(out, msg_count * 0x40u, 4u);
+	def_foff  = openforge_cb_buf_alloc(out, 0x80u, 4u);
+	if (!text_foff || !elem_foff || !msg_foff || !def_foff || !out->data)
+	{
+		free(all_names);
+		free(all_texts);
+		return;
+	}
+
+	memset(out->data + text_foff, 0, total_chars * 2u);
+	memset(out->data + elem_foff, 0, msg_count * 2u);
+	memset(out->data + msg_foff, 0, msg_count * 0x40u);
+	memset(out->data + def_foff, 0, 0x80u);
+
+	for (ci = 0; ci < msg_count; ci++)
+	{
+		size_t slen = strlen(all_texts[ci]), k;
+		uint32_t mo = msg_foff + ci * 0x40u;
+		uint32_t eo = elem_foff + ci * 2u;
+		for (k = 0; k <= slen; k++)
+		{
+			uint16_t wc = (k < slen) ? (uint16_t)(uint8_t)all_texts[ci][k] : 0u;
+			m_w16(out->data + text_foff + ((uint32_t)cur_char + (uint32_t)k) * 2u, wc);
+		}
+		out->data[eo + 0] = 0u; /* _hud_message_type_text */
+		out->data[eo + 1] = (uint8_t)(slen + 1u);
+
+		snprintf((char *)(out->data + mo + 0x00u), 32, "%s", all_names[ci]);
+		m_w16(out->data + mo + 0x20u, cur_char);
+		m_w16(out->data + mo + 0x22u, (uint16_t)ci);
+		out->data[mo + 0x24u] = 1u;
+
+		cur_char = (uint16_t)(cur_char + (uint16_t)(slen + 1u));
+	}
+	free(all_names);
+	free(all_texts);
+
+	/* Fill struct hud_message_text_definition (0x80 bytes) */
+	m_w32(out->data + def_foff + 0x00u, total_chars * 2u);
+	m_w32(out->data + def_foff + 0x0Cu, OF_CE_TAG_BASE + (text_foff - tag_data_offset));
+	m_w32(out->data + def_foff + 0x14u, msg_count);
+	m_w32(out->data + def_foff + 0x18u, OF_CE_TAG_BASE + (elem_foff - tag_data_offset));
+	m_w32(out->data + def_foff + 0x20u, msg_count);
+	m_w32(out->data + def_foff + 0x24u, OF_CE_TAG_BASE + (msg_foff - tag_data_offset));
+
+	hmt_idx = openforge_cb_alloc_custom_tag(out, tag_data_offset, scnr_off,
+		'hmt ', 0xFFFFFFFFu, 0xFFFFFFFFu, "openforge\\zombies_hud",
+		def_foff, &hmt_handle, &hmt_nm);
+	if (hmt_idx >= 0 && hmt_handle != 0xFFFFFFFFu)
+	{
+		scnr_foff = tag_data_offset + scnr_off;
+		m_w32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, hud_messages) + 0x00u, 'hmt ');
+		m_w32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, hud_messages) + 0x04u, hmt_nm);
+		m_w32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, hud_messages) + 0x08u, 0u);
+		m_w32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, hud_messages) + 0x0Cu, hmt_handle);
+	}
+}
+
+static void of_bake_zombies_stations(
+	struct forge_byte_buf *out,
+	uint32_t *io_tag_data_offset,
+	uint32_t scnr_off)
+{
+	static char const *const s_wb_weap[5] = {
+		"weapons\\shotgun\\shotgun",
+		"weapons\\sniper rifle\\sniper rifle",
+		"weapons\\rocket launcher\\rocket launcher",
+		"weapons\\needler\\needler",
+		"weapons\\plasma rifle\\plasma rifle"
+	};
+	int i;
+	char const *ctrl_path = "levels\\b30\\devices\\interior tech objects\\holo control\\holo control";
+	char const *door_path = "levels\\b30\\devices\\doors\\door small\\door small";
+	char const *plank_path = "scenery\\h_barricade_large\\h_barricade_large";
+	char const *plank_fb = "scenery\\rocks\\boulder\\boulder";
+	char const *weap_fb = "weapons\\assault rifle\\assault rifle";
+
+	for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+	{
+		struct openforge_zombie_station const *st = &s_mission.z_stations[i];
+		char cnm[32], onm[32], tvnm[32], gnm[32];
+		int16_t grp_idx;
+		uint32_t tag_data_offset, scnr_foff;
+		if (!st->active) continue;
+
+		tag_data_offset = *io_tag_data_offset;
+		scnr_foff = tag_data_offset + scnr_off;
+
+		if (st->kind == OF_ZST_BARRICADE)
+		{
+			uint32_t tv_eo;
+			float fx = cosf(st->yaw), fy = sinf(st->yaw), lx = -fy, ly = fx;
+			float p1[3] = { st->pos[0], st->pos[1], st->pos[2] };
+			float p2[3] = { st->pos[0], st->pos[1], st->pos[2] + 0.55f };
+			float p3[3] = { st->pos[0], st->pos[1], st->pos[2] + 1.10f };
+			float cp[3] = { st->pos[0] - fx * 0.9f, st->pos[1] - fy * 0.9f, st->pos[2] };
+			snprintf(tvnm, sizeof(tvnm), "z_bar%d_tv", i);
+			tv_eo = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
+				(uint32_t)offsetof(struct scenario, trigger_volumes), 0x60u);
+			if (tv_eo && out->data)
+			{
+				m_w16(out->data + tv_eo + 0x00u, 1);
+				snprintf((char *)(out->data + tv_eo + 0x04u), 32, "%s", tvnm);
+				m_wf32(out->data + tv_eo + 0x30u, fx);
+				m_wf32(out->data + tv_eo + 0x34u, fy);
+				m_wf32(out->data + tv_eo + 0x44u, 1.0f);
+				m_wf32(out->data + tv_eo + 0x48u, st->pos[0] - 1.5f * fx - 1.5f * lx);
+				m_wf32(out->data + tv_eo + 0x4Cu, st->pos[1] - 1.5f * fy - 1.5f * ly);
+				m_wf32(out->data + tv_eo + 0x50u, st->pos[2] - 1.5f);
+				m_wf32(out->data + tv_eo + 0x54u, 3.0f);
+				m_wf32(out->data + tv_eo + 0x58u, 3.0f);
+				m_wf32(out->data + tv_eo + 0x5Cu, 3.0f);
+			}
+			snprintf(gnm, sizeof(gnm), "z_bar%d_grp", i);
+			grp_idx = of_bake_add_device_group(out, tag_data_offset, scnr_foff, gnm, 0.0f);
+			snprintf(cnm, sizeof(cnm), "z_bar%d_ctrl", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'ctrl', ctrl_path, NULL, cnm, cp, st->yaw, 0u, -1, grp_idx);
+			snprintf(onm, sizeof(onm), "z_bar%d_p1", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'scen', plank_path, plank_fb, onm, p1, st->yaw, 0u, -1, -1);
+			snprintf(onm, sizeof(onm), "z_bar%d_p2", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'scen', plank_path, plank_fb, onm, p2, st->yaw, 0u, -1, -1);
+			snprintf(onm, sizeof(onm), "z_bar%d_p3", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'scen', plank_path, plank_fb, onm, p3, st->yaw, 0u, -1, -1);
+		}
+		else if (st->kind == OF_ZST_BUY_DOOR)
+		{
+			float cp[3] = { st->pos[0] - cosf(st->yaw) * 1.1f, st->pos[1] - sinf(st->yaw) * 1.1f, st->pos[2] };
+			snprintf(gnm, sizeof(gnm), "z_door%d_grp", i);
+			grp_idx = of_bake_add_device_group(out, tag_data_offset, scnr_foff, gnm, 0.0f);
+			snprintf(cnm, sizeof(cnm), "z_door%d_ctrl", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'ctrl', ctrl_path, NULL, cnm, cp, st->yaw, 0u, -1, grp_idx);
+			snprintf(onm, sizeof(onm), "z_door%d_mach", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'mach', door_path, NULL, onm, st->pos, st->yaw, 0u, -1, -1);
+		}
+		else if (st->kind == OF_ZST_WALL_BUY)
+		{
+			int wp = st->weapon_preset % 5;
+			float wpos[3] = { st->pos[0], st->pos[1], st->pos[2] + 0.65f };
+			snprintf(gnm, sizeof(gnm), "z_wb%d_grp", i);
+			grp_idx = of_bake_add_device_group(out, tag_data_offset, scnr_foff, gnm, 0.0f);
+			snprintf(cnm, sizeof(cnm), "z_wb%d_ctrl", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'ctrl', ctrl_path, NULL, cnm, st->pos, st->yaw, 0u, -1, grp_idx);
+			snprintf(onm, sizeof(onm), "z_wb%d_weap", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'weap', s_wb_weap[wp], weap_fb, onm, wpos, st->yaw, 1u, -1, -1);
+		}
+		else if (st->kind == OF_ZST_MYSTERY_BOX)
+		{
+			int w;
+			float wpos[3] = { st->pos[0], st->pos[1], st->pos[2] + 0.8f };
+			snprintf(gnm, sizeof(gnm), "z_mbox%d_grp", i);
+			grp_idx = of_bake_add_device_group(out, tag_data_offset, scnr_foff, gnm, 0.0f);
+			snprintf(cnm, sizeof(cnm), "z_mbox%d_ctrl", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'ctrl', ctrl_path, NULL, cnm, st->pos, st->yaw, 0u, -1, grp_idx);
+			for (w = 0; w < 5; w++)
+			{
+				snprintf(onm, sizeof(onm), "z_mbox%d_w%d", i, w + 1);
+				of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'weap', s_wb_weap[w], weap_fb, onm, wpos, st->yaw, 1u, -1, -1);
+			}
+		}
+		else if (st->kind == OF_ZST_POWER_SWITCH)
+		{
+			snprintf(gnm, sizeof(gnm), "z_pwr%d_grp", i);
+			grp_idx = of_bake_add_device_group(out, tag_data_offset, scnr_foff, gnm, 0.0f);
+			snprintf(cnm, sizeof(cnm), "z_pwr%d_ctrl", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'ctrl', ctrl_path, NULL, cnm, st->pos, st->yaw, 0u, -1, grp_idx);
+		}
+		else if (st->kind == OF_ZST_JUGGERNOG || st->kind == OF_ZST_RESUPPLY)
+		{
+			snprintf(gnm, sizeof(gnm), "z_perk%d_grp", i);
+			grp_idx = of_bake_add_device_group(out, tag_data_offset, scnr_foff, gnm, 0.0f);
+			snprintf(cnm, sizeof(cnm), "z_perk%d_ctrl", i);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'ctrl', ctrl_path, NULL, cnm, st->pos, st->yaw, 0u, -1, grp_idx);
+		}
+	}
+}
+
 /* ---------- Native Vanilla CE v609 Scenario & HaloScript Baker */
 
 int openforge_mission_bake_into_ce(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
+	uint32_t *io_tag_data_offset,
 	uint32_t scnr_off,
 	char const *base_map_path,
 	char *err_buf,
 	size_t err_sz)
 {
+	uint32_t tag_data_offset;
 	uint32_t scnr_foff;
 	int i, j, k;
 	int has_any_mission = 0;
 
 	(void)base_map_path;
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
-	if (!out || !out->data)
+	if (!out || !out->data || !io_tag_data_offset)
 		return 0;
 	ensure_mission_init();
+	tag_data_offset = *io_tag_data_offset;
 	scnr_foff = tag_data_offset + scnr_off;
 
-	/* 1. Bake imported WAV/OGG -> internal Xbox IMA ADPCM 'snd!' & 'lsnd' tags first */
-	if (!openforge_audio_bake_into_ce(out, tag_data_offset, scnr_off, err_buf, err_sz))
+	/* 1. Bake imported WAV/OGG & stock 'snd!'/'lsnd' tags first */
+	if (!openforge_audio_bake_into_ce(out, io_tag_data_offset, scnr_off, err_buf, err_sz))
 		return 0;
+	tag_data_offset = *io_tag_data_offset;
+	scnr_foff = tag_data_offset + scnr_off;
 
 	/* 1b. Apply non-destructive in-place edits to stock volumes, AI squads/spawns, cameras & dropship paths */
-	if (!openforge_stock_mission_bake_into_ce(out, tag_data_offset, scnr_off, err_buf, err_sz))
+	if (!openforge_stock_mission_bake_into_ce(out, io_tag_data_offset, scnr_off, err_buf, err_sz))
 		return 0;
+	tag_data_offset = *io_tag_data_offset;
+	scnr_foff = tag_data_offset + scnr_off;
 
 	if (s_mission.scenario_type_override >= 0 && s_mission.scenario_type_override <= 2)
 	{
@@ -3585,18 +5360,20 @@ int openforge_mission_bake_into_ce(
 			(uint32_t)offsetof(struct scenario, trigger_volumes), 0x60u);
 		if (eo)
 		{
-			cy = cosf(v->yaw); sy = sinf(v->yaw);
+			float fx = cosf(v->yaw), fy = sinf(v->yaw);
+			float lx = -fy, ly = fx;
+			float hx = v->extents[0] * 0.5f, hy = v->extents[1] * 0.5f, hz = v->extents[2] * 0.5f;
 			m_w16(out->data + eo + 0x00u, 1); /* oriented trigger volume */
 			snprintf((char *)(out->data + eo + 0x04u), 32, "%s", v->name);
-			m_wf32(out->data + eo + 0x30u, cy);
-			m_wf32(out->data + eo + 0x34u, sy);
+			m_wf32(out->data + eo + 0x30u, fx);
+			m_wf32(out->data + eo + 0x34u, fy);
 			m_wf32(out->data + eo + 0x38u, 0.0f);
 			m_wf32(out->data + eo + 0x3Cu, 0.0f);
 			m_wf32(out->data + eo + 0x40u, 0.0f);
 			m_wf32(out->data + eo + 0x44u, 1.0f);
-			m_wf32(out->data + eo + 0x48u, v->pos[0] - v->extents[0] * 0.5f);
-			m_wf32(out->data + eo + 0x4Cu, v->pos[1] - v->extents[1] * 0.5f);
-			m_wf32(out->data + eo + 0x50u, v->pos[2] - v->extents[2] * 0.5f);
+			m_wf32(out->data + eo + 0x48u, v->pos[0] - hx * fx - hy * lx);
+			m_wf32(out->data + eo + 0x4Cu, v->pos[1] - hx * fy - hy * ly);
+			m_wf32(out->data + eo + 0x50u, v->pos[2] - hz);
 			m_wf32(out->data + eo + 0x54u, v->extents[0]);
 			m_wf32(out->data + eo + 0x58u, v->extents[1]);
 			m_wf32(out->data + eo + 0x5Cu, v->extents[2]);
@@ -3759,10 +5536,12 @@ int openforge_mission_bake_into_ce(
 			sq_cnt++;
 			if (sq->actor_tag_path[0])
 			{
-				int32_t actv_idx = openforge_cb_import_donor_tag(
-					out, tag_data_offset, scnr_off,
+				int32_t actv_idx = openforge_cb_import_donor_tag_ex(
+					out, io_tag_data_offset, scnr_off,
 					'actv', sq->actor_tag_path,
-					sq->actor_source_map[0] ? sq->actor_source_map : NULL);
+					sq->actor_source_map[0] ? sq->actor_source_map : NULL, 0u);
+				tag_data_offset = *io_tag_data_offset;
+				scnr_foff = tag_data_offset + scnr_off;
 				if (actv_idx >= 0)
 				{
 					pal_indices[j] = openforge_cb_ensure_palette(
@@ -3778,10 +5557,12 @@ int openforge_mission_bake_into_ce(
 				diff_pal[j][d] = pal_indices[j];
 				if (sq->diff[d].actor_tag_path[0])
 				{
-					int32_t d_actv = openforge_cb_import_donor_tag(
-						out, tag_data_offset, scnr_off,
+					int32_t d_actv = openforge_cb_import_donor_tag_ex(
+						out, io_tag_data_offset, scnr_off,
 						'actv', sq->diff[d].actor_tag_path,
-						sq->diff[d].actor_source_map[0] ? sq->diff[d].actor_source_map : NULL);
+						sq->diff[d].actor_source_map[0] ? sq->diff[d].actor_source_map : NULL, 0u);
+					tag_data_offset = *io_tag_data_offset;
+					scnr_foff = tag_data_offset + scnr_off;
 					if (d_actv >= 0)
 					{
 						diff_pal[j][d] = openforge_cb_ensure_palette(
@@ -3792,9 +5573,11 @@ int openforge_mission_bake_into_ce(
 				}
 				if (sq->diff[d].vehicle_tag_path[0])
 				{
-					int32_t d_vehi = openforge_cb_import_donor_tag(
-						out, tag_data_offset, scnr_off,
-						'vehi', sq->diff[d].vehicle_tag_path, NULL);
+					int32_t d_vehi = openforge_cb_import_donor_tag_ex(
+						out, io_tag_data_offset, scnr_off,
+						'vehi', sq->diff[d].vehicle_tag_path, NULL, 0u);
+					tag_data_offset = *io_tag_data_offset;
+					scnr_foff = tag_data_offset + scnr_off;
 					if (d_vehi >= 0)
 					{
 						openforge_cb_ensure_palette(
@@ -3823,6 +5606,29 @@ int openforge_mission_bake_into_ce(
 			(uint32_t)offsetof(struct scenario, ai_encounters), 0xB0u);
 		if (!enc_foff) continue;
 		snprintf((char *)(out->data + enc_foff), 32, "%s", e->name);
+		{
+			int defer_spawn = 0;
+			int ti, ai;
+			if (s_mission.map_mode == OF_MODE_ZOMBIES || s_mission.map_mode == OF_MODE_FIREFIGHT)
+				defer_spawn = 1;
+			for (ti = 0; ti < OPENFORGE_MAX_TRIGGERS && !defer_spawn; ti++)
+			{
+				struct openforge_trigger_entry const *tr = &s_mission.triggers[ti];
+				if (!tr->active) continue;
+				for (ai = 0; ai < OPENFORGE_MAX_TRIG_ACTIONS; ai++)
+				{
+					if (tr->actions[ai].active &&
+						tr->actions[ai].action_type == OF_ACT_AI_PLACE &&
+						_stricmp(tr->actions[ai].arg1, e->name) == 0)
+					{
+						defer_spawn = 1;
+						break;
+					}
+				}
+			}
+			if (defer_spawn)
+				m_w32(out->data + enc_foff + 0x20u, 1u); /* _encounter_not_initially_created_bit */
+		}
 		m_w16(out->data + enc_foff + 0x24u, (uint16_t)e->team_index);
 		m_w16(out->data + enc_foff + 0x2Au, (uint16_t)e->bsp_index);
 		m_w16(out->data + enc_foff + 0x7Eu, (uint16_t)e->bsp_index);
@@ -3999,6 +5805,42 @@ int openforge_mission_bake_into_ce(
 						}
 					}
 					lw++;
+				}
+			}
+		}
+	}
+
+	/* 8b. Synthesize Zombies/Firefight/Profile 'hmt ' HUD messages & Zombie station / tag_hints */
+	if (s_mission.map_mode == OF_MODE_ZOMBIES || s_mission.map_mode == OF_MODE_FIREFIGHT ||
+		s_mission.map_mode == OF_MODE_CUSTOM_PROFILE)
+	{
+		has_any_mission = 1;
+		of_bake_zombies_hmt(out, tag_data_offset, scnr_off);
+		if (s_mission.map_mode == OF_MODE_ZOMBIES)
+		{
+			of_bake_zombies_stations(out, io_tag_data_offset, scnr_off);
+			tag_data_offset = *io_tag_data_offset;
+			scnr_foff = tag_data_offset + scnr_off;
+		}
+		else if (s_mission.map_mode == OF_MODE_CUSTOM_PROFILE)
+		{
+			struct openforge_profile const *prof = openforge_profiles_active_for_map();
+			if (prof && prof->hint_count > 0)
+			{
+				int hi;
+				for (hi = 0; hi < prof->hint_count; hi++)
+				{
+					char const *g = prof->hints[hi].group;
+					uint32_t gt = 0u;
+					if (strlen(g) >= 4u)
+						gt = ((uint32_t)(uint8_t)g[0] << 24) | ((uint32_t)(uint8_t)g[1] << 16) |
+							((uint32_t)(uint8_t)g[2] << 8) | (uint32_t)(uint8_t)g[3];
+					if (gt && prof->hints[hi].path[0])
+					{
+						of_bake_find_or_import_tag(out, io_tag_data_offset, scnr_off, gt, prof->hints[hi].path, NULL);
+						tag_data_offset = *io_tag_data_offset;
+						scnr_foff = tag_data_offset + scnr_off;
+					}
 				}
 			}
 		}

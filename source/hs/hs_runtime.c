@@ -3552,6 +3552,44 @@ static long *hs_arguments_evaluate(
 	return values;
 }
 
+int hs_port_get_scenario_global_real(
+	char const *name,
+	float *out_val)
+{
+	struct scenario const *scenario = global_scenario_index != NONE ? global_scenario_try_and_get() : NULL;
+	short i;
+	if (!scenario || !name || !name[0] || !hs_global_data)
+		return 0;
+	for (i = 0; i < scenario->hs_globals.count; i++)
+	{
+		struct hs_global const *g = TAG_BLOCK_GET_ELEMENT(&scenario->hs_globals, i, struct hs_global);
+		if (g && _stricmp(g->name, name) == 0)
+		{
+			long val = hs_global_evaluate(i);
+			if (g->type == _hs_type_real)
+			{
+				float fv = 0.0f;
+				csmemcpy(&fv, &val, sizeof(fv));
+				if (out_val) *out_val = fv;
+			}
+			else if (g->type == _hs_type_short_integer)
+			{
+				if (out_val) *out_val = (float)(short)val;
+			}
+			else if (g->type == _hs_type_boolean)
+			{
+				if (out_val) *out_val = ((boolean)val != FALSE) ? 1.0f : 0.0f;
+			}
+			else
+			{
+				if (out_val) *out_val = (float)val;
+			}
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static boolean script_error(
 	long thread_index,
 	char const *reason,

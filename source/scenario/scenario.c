@@ -1232,8 +1232,9 @@ boolean scenario_load(
 #ifdef OPENFORGE_BUILD
 				{
 					extern int g_forge_session_enabled;
+					extern int openforge_test_mode_active(void);
 					extern int forge_campaign_level_strip(void);
-					if (g_forge_session_enabled)
+					if (g_forge_session_enabled && !openforge_test_mode_active())
 						forge_campaign_level_strip();
 				}
 #endif

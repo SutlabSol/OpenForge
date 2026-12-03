@@ -18,6 +18,10 @@
 		<frame png="ce/port/openforge/menu_asset_packs__0.png" width="320" height="64"/>
 		<frame png="ce/port/openforge/menu_asset_packs__1.png" width="320" height="64"/>
 	</bitmap>
+	<bitmap name="openforge/menu_script_profiles">
+		<frame png="ce/port/openforge/menu_script_profiles__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_script_profiles__1.png" width="320" height="64"/>
+	</bitmap>
 	<bitmap name="openforge/menu_settings">
 		<frame png="ce/port/openforge/menu_settings__0.png" width="320" height="64"/>
 		<frame png="ce/port/openforge/menu_settings__1.png" width="320" height="64"/>
@@ -68,7 +72,7 @@
 	</bitmap>
 
 	<!-- Main Menu Root -->
-	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v1.3.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
+	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v1.7.5" font="ui\small_ui" color="#FF6EC6FF" align="center">
 	</widget>
 	<widget name="main_menu/openforge_main_menu" width="640" height="480" flags="pass_unhandled_to_focused_child">
 		<on event="created" run="main menu intialize" label="ring_loop"/>
@@ -106,6 +110,11 @@
 		<on event="start" open="main_menu/openforge/asset_packs_screen"/>
 		<on event="left_mouse" run="mouse emit accept event"/>
 	</widget>
+	<widget name="main_menu/openforge_item_script_profiles" type="text" width="320" height="33" bitmap="openforge/menu_script_profiles">
+		<on event="a" run="openforge menu noop"/>
+		<on event="start" run="openforge menu noop"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
 	<widget name="main_menu/openforge_item_settings" type="text" width="320" height="33" bitmap="openforge/menu_settings">
 		<on event="a" run="profile set edit begin" label="settings" open="main_menu/settings_select/player_setup/player_profile_edit/player_profile_edit_screen" branch="true"/>
 		<on event="start" run="profile set edit begin" label="settings" open="main_menu/settings_select/player_setup/player_profile_edit/player_profile_edit_screen" branch="true"/>
@@ -119,12 +128,13 @@
 	</widget>
 
 	<widget name="main_menu/openforge_select_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
-		<child widget="main_menu/openforge_item_edit_map" x="160" y="210"/>
-		<child widget="main_menu/openforge_item_coop_forge" x="160" y="244"/>
-		<child widget="main_menu/openforge_item_test_map" x="160" y="278"/>
-		<child widget="main_menu/openforge_item_asset_packs" x="160" y="312"/>
-		<child widget="main_menu/openforge_item_settings" x="160" y="346"/>
-		<child widget="main_menu/openforge_item_quit" x="160" y="380"/>
+		<child widget="main_menu/openforge_item_edit_map" x="160" y="204"/>
+		<child widget="main_menu/openforge_item_coop_forge" x="160" y="236"/>
+		<child widget="main_menu/openforge_item_test_map" x="160" y="268"/>
+		<child widget="main_menu/openforge_item_asset_packs" x="160" y="300"/>
+		<child widget="main_menu/openforge_item_script_profiles" x="160" y="332"/>
+		<child widget="main_menu/openforge_item_settings" x="160" y="364"/>
+		<child widget="main_menu/openforge_item_quit" x="160" y="396"/>
 	</widget>
 
 	<!-- Co-Op Forge Host/Join Screen (isolated OPENFORGE_NETWORK_VERSION) -->

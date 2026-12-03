@@ -15927,4 +15927,19 @@ static boolean hs_compile_and_evaluate_command(
 	return success;
 }
 
+int hs_port_disabled_script_count(void)
+{
+	struct scenario const *scenario = global_scenario_index != NONE ? global_scenario_try_and_get() : NULL;
+	int disabled = 0;
+	short i;
+	if (!scenario)
+		return 0;
+	for (i = 0; i < scenario->hs_scripts.count && i < MAXIMUM_HS_SCRIPTS_PER_SCENARIO; i++)
+	{
+		if (BIT_VECTOR_TEST_FLAG(hs_scenario_disabled_scripts, i))
+			disabled++;
+	}
+	return disabled;
+}
+
 /* ---------- private code */

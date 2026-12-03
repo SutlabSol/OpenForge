@@ -27,6 +27,9 @@ struct openforge_audio_clip
 	char tag_path[256];
 	char source_file[512];
 	int is_looping_music;
+	int is_stock_tag;         /* 0 = imported WAV/OGG, 1 = stock Xbox/CE/MCC 'snd!' or 'lsnd' */
+	uint32_t stock_group_tag; /* 'snd!' or 'lsnd' */
+	char stock_source_map[256];
 	int sample_rate;
 	int channels;
 	float gain;
@@ -68,6 +71,21 @@ void openforge_audio_remove(int idx);
 /* Scan OpenForge/audio_imports for .wav / .ogg files */
 int openforge_audio_scan_import_folder(char out_paths[][512], int max_paths);
 
+/* Add a stock in-game 'snd!' or 'lsnd' tag (dialogue/music/announcer/SFX) into this audio slot */
+int openforge_audio_add_stock_tag(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map_opt,
+	int *out_idx,
+	char *err_buf,
+	size_t err_sz);
+
+/* Audition a stock 'snd!' or 'lsnd' tag directly via SDL3 audio */
+int openforge_audio_audition_stock_tag(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map_opt);
+
 /* Audition via SDL3 audio stream (or stop playback) */
 int openforge_audio_audition(int idx);
 void openforge_audio_stop_audition(void);
@@ -79,7 +97,7 @@ int openforge_audio_parse_ofproj_line(char const *line);
 /* Bake all active audio clips into CE v609 'snd!' (and 'lsnd' for music) tags */
 int openforge_audio_bake_into_ce(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
+	uint32_t *io_tag_data_offset,
 	uint32_t scnr_off,
 	char *err_buf,
 	size_t err_sz);

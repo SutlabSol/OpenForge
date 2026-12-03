@@ -12,6 +12,7 @@ lazy single-map donor reader.
 #include "openforge_packs.h"
 #include "openforge_engine.h"
 #include "mcc_cache.h"
+#include "../../linux/game/tag_schema.h"
 #include "../../linux/src/steam_workshop.h"
 
 #include <ctype.h>
@@ -1718,6 +1719,714 @@ char const *openforge_map_inspect_name(void) { return s_inspect_map_name; }
 char const *openforge_map_inspect_file(void) { return s_inspect_file; }
 uint32_t openforge_map_inspect_format(void) { return s_inspect_format; }
 
+static int ofsi_is_companion_group(uint32_t grp)
+{
+	return grp == 'vehi' || grp == 'weap' || grp == 'actv' || grp == 'bipd' ||
+		grp == 'scen' || grp == 'mach' || grp == 'ctrl' || grp == 'lifi' || grp == 'eqip';
+}
+
+static uint32_t ofsi_norm_group(uint32_t g)
+{
+	if (g == 'mod2') return 'mode';
+	if (g == 'scex') return 'schi';
+	return g;
+}
+
+static int ofsi_group_match(uint32_t a, uint32_t b)
+{
+	return ofsi_norm_group(a) == ofsi_norm_group(b);
+}
+
+static size_t ofsi_read_tag_name_lower(
+	unsigned char const *buf,
+	size_t buf_len,
+	uint32_t magic,
+	uint32_t name_va,
+	char *out,
+	size_t out_cap)
+{
+	size_t off, k = 0;
+	if (!out || out_cap == 0)
+		return 0;
+	out[0] = '\0';
+	if (!buf || name_va < magic)
+		return 0;
+	off = (size_t)(name_va - magic);
+	if (off >= buf_len)
+		return 0;
+	while (off + k < buf_len && k + 1 < out_cap && buf[off + k] != 0)
+	{
+		unsigned char c = buf[off + k];
+		out[k] = (c == '/') ? '\\' : (char)tolower(c);
+		k++;
+	}
+	out[k] = '\0';
+	return k;
+}
+
+static struct tag_schema_group const *ofsi_find_schema_group(uint32_t group_tag, uint32_t source_format)
+{
+	struct tag_schema_group const *const *list;
+	struct tag_schema_group const *group;
+
+	if (source_format != _openforge_fmt_xbox_v5)
+	{
+		for (group = tag_schema_custom_edition_groups; group->group_tag; group++)
+		{
+			if (group->group_tag == group_tag)
+				return group;
+		}
+	}
+	for (list = tag_schema_group_lists; *list; list++)
+	{
+		for (group = *list; group->group_tag; group++)
+		{
+			if (group->group_tag == group_tag)
+				return group;
+		}
+	}
+	return NULL;
+}
+
+struct ofsi_rel_ctx
+{
+	unsigned char const *tag_buf;
+	size_t tag_buf_len;
+	uint32_t magic_base;
+	uint32_t source_format;
+	size_t table_off;
+	uint32_t tag_count;
+	uint8_t *visited;
+	uint8_t *is_seed;
+	uint8_t *direct_hit;
+	int *queue_idx;
+	int q_tail;
+	int max_queue;
+};
+
+static void ofsi_rel_enqueue_datum(struct ofsi_rel_ctx *ctx, uint32_t datum)
+{
+	uint32_t abs_idx;
+	uint32_t entry_datum;
+	uint32_t grp;
+	if (datum == 0u || datum == 0xFFFFFFFFu)
+		return;
+	abs_idx = datum & 0xFFFFu;
+	if (abs_idx >= ctx->tag_count)
+		return;
+	entry_datum = read_u32_le(ctx->tag_buf + ctx->table_off + (size_t)abs_idx * 32u + 0x0Cu);
+	if (entry_datum != datum)
+		return;
+	grp = read_u32_le(ctx->tag_buf + ctx->table_off + (size_t)abs_idx * 32u + 0x00u);
+	if (grp == 'scnr' || grp == 'sbsp')
+		return;
+	if (!ctx->is_seed[abs_idx])
+		ctx->direct_hit[abs_idx] = 1u;
+	if (ctx->visited[abs_idx])
+		return;
+	ctx->visited[abs_idx] = 1u;
+	if (ctx->q_tail < ctx->max_queue)
+		ctx->queue_idx[ctx->q_tail++] = (int)abs_idx;
+}
+
+static void ofsi_rel_walk_schema_def(
+	struct ofsi_rel_ctx *ctx,
+	struct tag_schema_definition const *def,
+	size_t base_off,
+	int schema_depth)
+{
+	struct tag_schema_field const *f;
+	if (!def || !def->fields || def->size <= 0 || schema_depth > 6)
+		return;
+	if (base_off + (size_t)def->size > ctx->tag_buf_len)
+		return;
+
+	for (f = def->fields; f->type != _tag_schema_terminator; f++)
+	{
+		int16_t k;
+		int16_t fcnt = f->count > 0 ? f->count : 1;
+		size_t fstride = f->size > 0 ? (size_t)f->size : 0u;
+		for (k = 0; k < fcnt; k++)
+		{
+			size_t foff = base_off + (size_t)f->offset + (size_t)k * fstride;
+			if (foff >= ctx->tag_buf_len)
+				break;
+			if (f->type == _tag_schema_struct)
+			{
+				struct tag_schema_definition const *sub = (struct tag_schema_definition const *)f->definition;
+				if (sub)
+					ofsi_rel_walk_schema_def(ctx, sub, foff, schema_depth + 1);
+			}
+			else if (f->type == _tag_schema_reference)
+			{
+				if (foff + 16u <= ctx->tag_buf_len)
+					ofsi_rel_enqueue_datum(ctx, read_u32_le(ctx->tag_buf + foff + 12u));
+			}
+			else if (f->type == _tag_schema_tag_index)
+			{
+				if (foff + 4u <= ctx->tag_buf_len)
+					ofsi_rel_enqueue_datum(ctx, read_u32_le(ctx->tag_buf + foff));
+			}
+			else if (f->type == _tag_schema_block)
+			{
+				struct tag_schema_definition const *child = (struct tag_schema_definition const *)f->definition;
+				if (child && child->size > 0 && foff + 12u <= ctx->tag_buf_len)
+				{
+					int32_t cnt = (int32_t)read_u32_le(ctx->tag_buf + foff + 0u);
+					uint32_t ptr = read_u32_le(ctx->tag_buf + foff + 4u);
+					if (cnt > 0 && cnt <= 2048 && ptr >= ctx->magic_base)
+					{
+						size_t elem_off = (size_t)(ptr - ctx->magic_base);
+						size_t total_blk = (size_t)cnt * (size_t)child->size;
+						if (elem_off + total_blk <= ctx->tag_buf_len)
+						{
+							int32_t ei;
+							int32_t walk_cnt = (cnt > 512) ? 512 : cnt;
+							for (ei = 0; ei < walk_cnt; ei++)
+							{
+								ofsi_rel_walk_schema_def(
+									ctx, child, elem_off + (size_t)ei * (size_t)child->size, schema_depth + 1);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+static int ofsi_is_generic_segment(char const *seg)
+{
+	static char const *const k_generic[] = {
+		"vehicles", "vehicle", "weapons", "weapon", "bipeds", "biped",
+		"scenery", "actors", "actor", "characters", "character", "devices",
+		"machines", "controls", "equipment", "projectiles", "effects",
+		"models", "animations", "collision", "physics", "shaders", "bitmaps",
+		"sounds", "ui", "hud", "tags", "objects", "props", "ai", "turrets",
+		"_shared", "shared", "evolved", "cmt", "halo", "halo2", "halo3",
+		"halo_reach", "reach", "custom", "h1", "h2", "h3", "levels",
+		"globals", "test", "misc", "base", "main", "common", "default",
+		"door", "doors", "rock", "rocks", "tree", "trees", "wall", "walls",
+		"item", "items", "ammo", "unit", "units", "gun", "guns"
+	};
+	size_t i;
+	if (!seg || !seg[0])
+		return 1;
+	for (i = 0; i < sizeof(k_generic) / sizeof(k_generic[0]); i++)
+	{
+		if (strcmp(seg, k_generic[i]) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static int ofsi_is_group_subdir(char const *seg)
+{
+	static char const *const k_grpdirs[] = {
+		"vehicles", "weapons", "bipeds", "scenery", "actors", "characters",
+		"devices", "machines", "controls", "equipment", "ai", "turrets",
+		"_shared", "shared", "tags"
+	};
+	size_t i;
+	if (!seg || !seg[0])
+		return 0;
+	for (i = 0; i < sizeof(k_grpdirs) / sizeof(k_grpdirs[0]); i++)
+	{
+		if (strcmp(seg, k_grpdirs[i]) == 0)
+			return 1;
+	}
+	return 0;
+}
+
+static int ofsi_is_wreck_or_debris_leaf(char const *leaf)
+{
+	if (!leaf || !leaf[0])
+		return 0;
+	return strstr(leaf, "_wreck") != NULL ||
+		strstr(leaf, "wreckage") != NULL ||
+		strstr(leaf, "_debris") != NULL ||
+		strstr(leaf, "debris") != NULL ||
+		strstr(leaf, "_destroyed") != NULL ||
+		strstr(leaf, "_husk") != NULL ||
+		strstr(leaf, "_dead") != NULL ||
+		strstr(leaf, "_trash") != NULL;
+}
+
+static void ofsi_extract_family_info(
+	char const *seed_path,
+	char *out_family_root,
+	size_t family_root_cap,
+	int *out_is_asset_folder,
+	char *out_family_token,
+	size_t family_token_cap,
+	char *out_seed_leaf,
+	size_t seed_leaf_cap)
+{
+	char norm[256];
+	char *slash;
+	size_t len, i;
+	int stripped = 0;
+
+	out_family_root[0] = '\0';
+	out_family_token[0] = '\0';
+	out_seed_leaf[0] = '\0';
+	*out_is_asset_folder = 0;
+	if (!seed_path || !seed_path[0])
+		return;
+
+	len = strlen(seed_path);
+	if (len >= sizeof(norm)) len = sizeof(norm) - 1u;
+	for (i = 0; i < len; i++)
+	{
+		unsigned char c = (unsigned char)seed_path[i];
+		norm[i] = (c == '/') ? '\\' : (char)tolower(c);
+	}
+	norm[len] = '\0';
+
+	slash = strrchr(norm, '\\');
+	if (!slash)
+	{
+		snprintf(out_seed_leaf, seed_leaf_cap, "%s", norm);
+		snprintf(out_family_token, family_token_cap, "%s", norm);
+		return;
+	}
+	snprintf(out_seed_leaf, seed_leaf_cap, "%s", slash + 1);
+	*slash = '\0';
+
+	while (stripped < 2)
+	{
+		char *parent_slash = strrchr(norm, '\\');
+		char const *last_seg = parent_slash ? (parent_slash + 1) : norm;
+		if (!parent_slash || !ofsi_is_group_subdir(last_seg))
+			break;
+		*parent_slash = '\0';
+		stripped++;
+	}
+
+	{
+		char *parent_slash = strrchr(norm, '\\');
+		char const *last_seg = parent_slash ? (parent_slash + 1) : norm;
+		if (strchr(norm, '\\') != NULL && !ofsi_is_generic_segment(last_seg) &&
+			(strstr(out_seed_leaf, last_seg) != NULL || strcmp(out_seed_leaf, last_seg) == 0))
+		{
+			snprintf(out_family_root, family_root_cap, "%s\\", norm);
+			snprintf(out_family_token, family_token_cap, "%s", last_seg);
+			*out_is_asset_folder = 1;
+		}
+		else
+		{
+			/* Restore original directory without stripping parent folder into e.g. levels\b30 */
+			char orig_dir[256];
+			char *s2;
+			len = strlen(seed_path);
+			if (len >= sizeof(orig_dir)) len = sizeof(orig_dir) - 1u;
+			for (i = 0; i < len; i++)
+			{
+				unsigned char c = (unsigned char)seed_path[i];
+				orig_dir[i] = (c == '/') ? '\\' : (char)tolower(c);
+			}
+			orig_dir[len] = '\0';
+			s2 = strrchr(orig_dir, '\\');
+			if (s2)
+			{
+				s2[1] = '\0';
+				snprintf(out_family_root, family_root_cap, "%s", orig_dir);
+			}
+			snprintf(out_family_token, family_token_cap, "%s", out_seed_leaf);
+		}
+	}
+}
+
+static int ofsi_has_path_segment(char const *path, char const *seg)
+{
+	char needle[260];
+	size_t nlen;
+	if (!path || !seg || !seg[0])
+		return 0;
+	snprintf(needle, sizeof(needle), "\\%s\\", seg);
+	if (strstr(path, needle) != NULL)
+		return 1;
+	nlen = strlen(seg);
+	if (_strnicmp(path, seg, nlen) == 0 && path[nlen] == '\\')
+		return 1;
+	return 0;
+}
+
+static int ofsi_leaf_matches_token(char const *leaf, char const *tok)
+{
+	size_t tlen;
+	if (!leaf || !tok || !tok[0])
+		return 0;
+	tlen = strlen(tok);
+	if (tlen < 4u)
+		return 0;
+	if (strcmp(leaf, tok) == 0)
+		return 1;
+	if (strncmp(leaf, tok, tlen) == 0 && (leaf[tlen] == '_' || leaf[tlen] == '-'))
+		return 1;
+	return 0;
+}
+
+static int find_related_multi_in_map(
+	char const *source_file,
+	uint32_t source_format,
+	uint32_t const *seed_groups,
+	char const *const *seed_paths,
+	int seed_count,
+	uint32_t *out_groups,
+	char (*out_paths)[256],
+	int max_out)
+{
+	FILE *mcc_fp = NULL;
+	struct mcc_runtime *mcc_rt = NULL;
+	unsigned char *owned_buf = NULL;
+	unsigned char const *tag_buf = NULL;
+	size_t tag_buf_len = 0;
+	uint32_t magic_base = 0, tags_va = 0, tag_count = 0;
+	size_t table_off = 0;
+	struct ofsi_rel_ctx ctx;
+	uint8_t *emitted = NULL;
+	int out_cnt = 0;
+	int q_head = 0;
+	int s;
+	uint32_t ti;
+
+	if (!source_file || !source_file[0] || !seed_groups || !seed_paths || seed_count <= 0 ||
+		!out_groups || !out_paths || max_out <= 0)
+	{
+		return 0;
+	}
+
+	if (source_format == _openforge_fmt_mcc_v13)
+	{
+		mcc_fp = fopen(source_file, "rb");
+		if (!mcc_fp)
+			return 0;
+		mcc_rt = mcc_forge_browser_open_index_only(mcc_fp, source_file);
+		if (!mcc_rt)
+		{
+			fclose(mcc_fp);
+			return 0;
+		}
+		tag_buf = mcc_forge_browser_raw_tags(mcc_rt);
+		tag_buf_len = (size_t)mcc_forge_browser_tag_data_size(mcc_rt);
+		magic_base = (uint32_t)mcc_forge_browser_tag_base(mcc_rt);
+		tag_count = (uint32_t)mcc_forge_browser_tag_count(mcc_rt);
+		if (!tag_buf || tag_buf_len < 40u || tag_count == 0u || tag_count > 16384u)
+		{
+			mcc_forge_browser_close(mcc_rt);
+			fclose(mcc_fp);
+			return 0;
+		}
+		tags_va = read_u32_le(tag_buf + 0u);
+		table_off = (tags_va >= magic_base && (size_t)(tags_va - magic_base) + (size_t)tag_count * 32u <= tag_buf_len)
+			? (size_t)(tags_va - magic_base)
+			: 40u;
+	}
+	else
+	{
+		unsigned long sz = 0;
+		struct tag_import_donor *donor = tag_import_pack_open(NULL, source_file);
+		if (!donor)
+			return 0;
+		owned_buf = tag_import_pack_tags(donor, &sz);
+		tag_import_pack_close(donor);
+		if (!owned_buf || sz < 40u)
+		{
+			free(owned_buf);
+			return 0;
+		}
+		tag_buf = owned_buf;
+		tag_buf_len = (size_t)sz;
+		tags_va = read_u32_le(tag_buf + 0x00u);
+		tag_count = read_u32_le(tag_buf + 0x0Cu);
+		magic_base = (source_format == _openforge_fmt_xbox_v5) ? 0x803A6000u : 0x40440000u;
+		if (source_format == _openforge_fmt_xbox_v5 && tags_va >= 0x24u)
+			magic_base = tags_va - 0x24u;
+		else if (source_format != _openforge_fmt_xbox_v5 && tags_va >= 0x40000028u)
+			magic_base = tags_va - 0x28u;
+		if (tag_count == 0u || tag_count > 16384u || tags_va < magic_base)
+		{
+			free(owned_buf);
+			return 0;
+		}
+		table_off = (size_t)(tags_va - magic_base);
+	}
+
+	if (table_off + (size_t)tag_count * 32u > tag_buf_len)
+	{
+		if (mcc_rt) { mcc_forge_browser_close(mcc_rt); fclose(mcc_fp); }
+		free(owned_buf);
+		return 0;
+	}
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.tag_buf = tag_buf;
+	ctx.tag_buf_len = tag_buf_len;
+	ctx.magic_base = magic_base;
+	ctx.source_format = source_format;
+	ctx.table_off = table_off;
+	ctx.tag_count = tag_count;
+	ctx.max_queue = (tag_count > 2048u) ? 2048 : (int)tag_count;
+	ctx.visited = (uint8_t *)calloc(tag_count, 1);
+	ctx.is_seed = (uint8_t *)calloc(tag_count, 1);
+	ctx.direct_hit = (uint8_t *)calloc(tag_count, 1);
+	ctx.queue_idx = (int *)malloc((size_t)ctx.max_queue * sizeof(int));
+	emitted = (uint8_t *)calloc(tag_count, 1);
+	if (!ctx.visited || !ctx.is_seed || !ctx.direct_hit || !ctx.queue_idx || !emitted)
+	{
+		free(ctx.visited); free(ctx.is_seed); free(ctx.direct_hit); free(ctx.queue_idx); free(emitted);
+		if (mcc_rt) { mcc_forge_browser_close(mcc_rt); fclose(mcc_fp); }
+		free(owned_buf);
+		return 0;
+	}
+
+	/* Seed matching */
+	for (ti = 0; ti < tag_count; ti++)
+	{
+		unsigned char const *te = tag_buf + table_off + (size_t)ti * 32u;
+		uint32_t grp = read_u32_le(te + 0x00u);
+		uint32_t name_va = read_u32_le(te + 0x10u);
+		char nm[256];
+		if (!ofsi_read_tag_name_lower(tag_buf, tag_buf_len, magic_base, name_va, nm, sizeof(nm)))
+			continue;
+		for (s = 0; s < seed_count; s++)
+		{
+			if (!seed_paths[s] || !seed_paths[s][0])
+				continue;
+			if (ofsi_group_match(grp, seed_groups[s]) && _stricmp(nm, seed_paths[s]) == 0)
+			{
+				ctx.is_seed[ti] = 1u;
+				if (!ctx.visited[ti])
+				{
+					ctx.visited[ti] = 1u;
+					if (ctx.q_tail < ctx.max_queue)
+						ctx.queue_idx[ctx.q_tail++] = (int)ti;
+				}
+				break;
+			}
+		}
+	}
+
+	/* Pass 1: Transitive schema-guided tag reference closure across all tag groups */
+	while (q_head < ctx.q_tail)
+	{
+		uint32_t cur_ti = (uint32_t)ctx.queue_idx[q_head++];
+		unsigned char const *te = tag_buf + table_off + (size_t)cur_ti * 32u;
+		uint32_t grp = read_u32_le(te + 0x00u);
+		uint32_t data_va = read_u32_le(te + 0x14u);
+		struct tag_schema_group const *sg;
+		if (data_va < magic_base)
+			continue;
+		sg = ofsi_find_schema_group(grp, source_format);
+		if (sg && sg->definition)
+			ofsi_rel_walk_schema_def(&ctx, sg->definition, (size_t)(data_va - magic_base), 0);
+	}
+
+	/* Emit Pass 1 companion objects/actors discovered via tag references */
+	for (ti = 0; ti < tag_count && out_cnt < max_out; ti++)
+	{
+		unsigned char const *te;
+		uint32_t grp, name_va;
+		char nm[256];
+		if (!ctx.direct_hit[ti] || ctx.is_seed[ti] || emitted[ti])
+			continue;
+		te = tag_buf + table_off + (size_t)ti * 32u;
+		grp = read_u32_le(te + 0x00u);
+		if (!ofsi_is_companion_group(grp))
+			continue;
+		name_va = read_u32_le(te + 0x10u);
+		if (!ofsi_read_tag_name_lower(tag_buf, tag_buf_len, magic_base, name_va, nm, sizeof(nm)))
+			continue;
+		if (source_format != _openforge_fmt_xbox_v5 && openforge_stock_index_has_stock_xbox(grp, nm))
+			continue;
+		emitted[ti] = 1u;
+		out_groups[out_cnt] = grp;
+		snprintf(out_paths[out_cnt], 256u, "%s", nm);
+		out_cnt++;
+	}
+
+	/* Pass 2: Asset-family sibling & _shared folder part discovery */
+	for (s = 0; s < seed_count && out_cnt < max_out; s++)
+	{
+		char family_root[256], family_token[64], seed_leaf[64];
+		int is_asset_folder = 0, seed_is_wreck = 0, added_for_seed = 0;
+		if (!seed_paths[s] || !seed_paths[s][0])
+			continue;
+		ofsi_extract_family_info(
+			seed_paths[s],
+			family_root, sizeof(family_root),
+			&is_asset_folder,
+			family_token, sizeof(family_token),
+			seed_leaf, sizeof(seed_leaf));
+		seed_is_wreck = ofsi_is_wreck_or_debris_leaf(seed_leaf);
+
+		for (ti = 0; ti < tag_count && out_cnt < max_out && added_for_seed < 32; ti++)
+		{
+			unsigned char const *te;
+			uint32_t grp, name_va;
+			char nm[256];
+			char const *slash, *c_leaf;
+			int matched = 0;
+
+			if (ctx.is_seed[ti] || emitted[ti])
+				continue;
+			te = tag_buf + table_off + (size_t)ti * 32u;
+			grp = read_u32_le(te + 0x00u);
+			if (!ofsi_is_companion_group(grp))
+				continue;
+			name_va = read_u32_le(te + 0x10u);
+			if (!ofsi_read_tag_name_lower(tag_buf, tag_buf_len, magic_base, name_va, nm, sizeof(nm)))
+				continue;
+			slash = strrchr(nm, '\\');
+			c_leaf = slash ? (slash + 1) : nm;
+			if (!seed_is_wreck && ofsi_is_wreck_or_debris_leaf(c_leaf))
+				continue;
+
+			if (is_asset_folder && family_root[0] &&
+				_strnicmp(nm, family_root, strlen(family_root)) == 0)
+			{
+				matched = 1;
+			}
+			else if (!is_asset_folder && family_root[0] &&
+				_strnicmp(nm, family_root, strlen(family_root)) == 0 &&
+				ofsi_leaf_matches_token(c_leaf, family_token))
+			{
+				matched = 1;
+			}
+			else if (!ofsi_is_generic_segment(family_token) &&
+				ofsi_has_path_segment(nm, family_token) &&
+				(ofsi_leaf_matches_token(c_leaf, family_token) || ofsi_has_path_segment(nm, "_shared")))
+			{
+				matched = 1;
+			}
+
+			if (!matched)
+				continue;
+			emitted[ti] = 1u;
+			out_groups[out_cnt] = grp;
+			snprintf(out_paths[out_cnt], 256u, "%s", nm);
+			out_cnt++;
+			added_for_seed++;
+		}
+	}
+
+	free(ctx.visited);
+	free(ctx.is_seed);
+	free(ctx.direct_hit);
+	free(ctx.queue_idx);
+	free(emitted);
+	if (mcc_rt)
+	{
+		mcc_forge_browser_close(mcc_rt);
+		fclose(mcc_fp);
+	}
+	free(owned_buf);
+	return out_cnt;
+}
+
+int openforge_stock_index_register_temp_entry(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map,
+	char const *source_file,
+	uint32_t source_format)
+{
+	if (!tag_path || !tag_path[0] || !source_file || !source_file[0])
+		return 0;
+	if (!ensure_library_alloc())
+		return 0;
+	add_entry_unique(group_tag, tag_path, source_map ? source_map : "", source_file,
+		source_format, 0u, 0u, OFSI_ENTRY_FLAG_MANUAL);
+	return 1;
+}
+
+int openforge_stock_index_find_related_in_map(
+	char const *source_file,
+	uint32_t source_format,
+	uint32_t root_group_tag,
+	char const *root_tag_path,
+	uint32_t *out_groups,
+	char (*out_paths)[256],
+	int max_out)
+{
+	return find_related_multi_in_map(
+		source_file, source_format, &root_group_tag, &root_tag_path, 1,
+		out_groups, out_paths, max_out);
+}
+
+int openforge_map_inspect_expand_related(
+	int const *seed_indices,
+	int seed_count,
+	int *out_indices,
+	int max_out)
+{
+	uint32_t *s_groups, *r_groups;
+	char const **s_paths;
+	char (*r_paths)[256];
+	uint8_t *seen;
+	int s_cnt = 0, r_cnt, k, j, out_cnt = 0;
+
+	if (!s_inspect_entries || s_inspect_count <= 0 || !seed_indices || seed_count <= 0 ||
+		!out_indices || max_out <= 0 || !s_inspect_file[0])
+	{
+		return 0;
+	}
+
+	s_groups = (uint32_t *)malloc((size_t)seed_count * sizeof(uint32_t));
+	s_paths = (char const **)malloc((size_t)seed_count * sizeof(char const *));
+	r_groups = (uint32_t *)malloc(256u * sizeof(uint32_t));
+	r_paths = (char (*)[256])malloc(256u * sizeof(*r_paths));
+	seen = (uint8_t *)calloc((size_t)s_inspect_count, 1);
+	if (!s_groups || !s_paths || !r_groups || !r_paths || !seen)
+	{
+		free(s_groups); free(s_paths); free(r_groups); free(r_paths); free(seen);
+		return 0;
+	}
+
+	for (k = 0; k < seed_count; k++)
+	{
+		int idx = seed_indices[k];
+		if (idx < 0 || idx >= s_inspect_count || seen[idx])
+			continue;
+		seen[idx] = 1u;
+		s_groups[s_cnt] = s_inspect_entries[idx].group_tag;
+		s_paths[s_cnt] = s_inspect_entries[idx].tag_path;
+		s_cnt++;
+	}
+
+	if (s_cnt > 0)
+	{
+		int cap = (max_out < 256) ? max_out : 256;
+		r_cnt = find_related_multi_in_map(
+			s_inspect_file, s_inspect_format,
+			s_groups, s_paths, s_cnt,
+			r_groups, r_paths, cap);
+		for (k = 0; k < r_cnt && out_cnt < max_out; k++)
+		{
+			for (j = 0; j < s_inspect_count; j++)
+			{
+				if (seen[j])
+					continue;
+				if (ofsi_group_match(s_inspect_entries[j].group_tag, r_groups[k]) &&
+					_stricmp(s_inspect_entries[j].tag_path, r_paths[k]) == 0)
+				{
+					seen[j] = 1u;
+					out_indices[out_cnt++] = j;
+					break;
+				}
+			}
+		}
+	}
+
+	free(s_groups);
+	free(s_paths);
+	free(r_groups);
+	free(r_paths);
+	free(seen);
+	return out_cnt;
+}
+
 int openforge_stock_index_import_inspected_indices(
 	int const *indices,
 	int count,
@@ -1726,6 +2435,8 @@ int openforge_stock_index_import_inspected_indices(
 	struct openforge_stock_map_info m;
 	uint32_t *all_groups = NULL, *pal_groups = NULL;
 	char const **all_paths = NULL, **pal_paths = NULL;
+	int *comp_indices = NULL;
+	int comp_cnt = 0, total_idx_cnt;
 	int all_cnt = 0, pal_cnt = 0, k, i;
 
 	if (out_dedup)
@@ -1735,13 +2446,18 @@ int openforge_stock_index_import_inspected_indices(
 	if (!ensure_library_alloc())
 		return 0;
 
-	all_groups = (uint32_t *)malloc((size_t)count * sizeof(uint32_t));
-	all_paths = (char const **)malloc((size_t)count * sizeof(char const *));
-	pal_groups = (uint32_t *)malloc((size_t)count * sizeof(uint32_t));
-	pal_paths = (char const **)malloc((size_t)count * sizeof(char const *));
+	comp_indices = (int *)malloc(256u * sizeof(int));
+	if (comp_indices)
+		comp_cnt = openforge_map_inspect_expand_related(indices, count, comp_indices, 256);
+	total_idx_cnt = count + comp_cnt;
+
+	all_groups = (uint32_t *)malloc((size_t)total_idx_cnt * sizeof(uint32_t));
+	all_paths = (char const **)malloc((size_t)total_idx_cnt * sizeof(char const *));
+	pal_groups = (uint32_t *)malloc((size_t)total_idx_cnt * sizeof(uint32_t));
+	pal_paths = (char const **)malloc((size_t)total_idx_cnt * sizeof(char const *));
 	if (!all_groups || !all_paths || !pal_groups || !pal_paths)
 	{
-		free(all_groups); free(all_paths); free(pal_groups); free(pal_paths);
+		free(comp_indices); free(all_groups); free(all_paths); free(pal_groups); free(pal_paths);
 		return 0;
 	}
 
@@ -1752,9 +2468,9 @@ int openforge_stock_index_import_inspected_indices(
 	m.tag_count = s_inspect_tag_count;
 	add_map_if_missing(&m);
 
-	for (k = 0; k < count; k++)
+	for (k = 0; k < total_idx_cnt; k++)
 	{
-		int idx = indices[k];
+		int idx = (k < count) ? indices[k] : comp_indices[k - count];
 		struct openforge_stock_entry const *e;
 		if (idx < 0 || idx >= s_inspect_count)
 			continue;
@@ -1796,6 +2512,8 @@ int openforge_stock_index_import_inspected_indices(
 			out_dedup,
 			ofsi_import_progress_cb,
 			s_inspect_map_name);
+		if (out_dedup)
+			out_dedup->companion_tags_added = (uint32_t)comp_cnt;
 		if (pal_cnt > 0)
 		{
 			snprintf(msg, sizeof(msg), "ADDING %d TAGS TO PALETTE (%s)", pal_cnt, s_inspect_map_name);
@@ -1807,6 +2525,7 @@ int openforge_stock_index_import_inspected_indices(
 		openforge_loading_screen_end();
 	}
 
+	free(comp_indices);
 	free(all_groups);
 	free(all_paths);
 	free(pal_groups);

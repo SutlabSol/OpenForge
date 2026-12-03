@@ -2103,14 +2103,14 @@ void openforge_packs_update(float dt)
 	int cu, cd, cl, cr, cq, ce, cent, cesc;
 	(void)dt;
 	if (!s_pk.ui_active) return;
-	cu = (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
-	cd = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
-	cl = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
-	cr = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
-	cq = (GetAsyncKeyState('Q') & 0x8000) != 0;
-	ce = (GetAsyncKeyState('E') & 0x8000) != 0;
-	cent = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
-	cesc = ((GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0) || ((GetAsyncKeyState(VK_BACK) & 0x8000) != 0);
+	cu = (forge_key_state(VK_UP) & 0x8000) != 0;
+	cd = (forge_key_state(VK_DOWN) & 0x8000) != 0;
+	cl = (forge_key_state(VK_LEFT) & 0x8000) != 0;
+	cr = (forge_key_state(VK_RIGHT) & 0x8000) != 0;
+	cq = (forge_key_state('Q') & 0x8000) != 0;
+	ce = (forge_key_state('E') & 0x8000) != 0;
+	cent = (forge_key_state(VK_RETURN) & 0x8000) != 0;
+	cesc = ((forge_key_state(VK_ESCAPE) & 0x8000) != 0) || ((forge_key_state(VK_BACK) & 0x8000) != 0);
 	if ((cu && !pu) || (cd && !pd) || (cl && !pl) || (cr && !pr) ||
 		(cq && !pq) || (ce && !pe) || (cent && !pent) || (cesc && !pesc))
 	{

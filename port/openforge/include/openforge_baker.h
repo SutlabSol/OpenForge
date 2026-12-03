@@ -71,6 +71,14 @@ int openforge_baker_bake_file(
 	char *err_buf,
 	size_t err_buf_sz);
 
+int openforge_baker_write_ofproj_path(
+	char const *proj_path,
+	char const *src_map_path,
+	char const *output_map_name,
+	struct forge_scenario_edit_state const *edits);
+
+int openforge_baker_load_ofproj_studio_state(char const *proj_path);
+
 char const *openforge_baker_last_error(void);
 
 /* Handles --openforge-bake-test <src_map> <dst_map> before engine startup.

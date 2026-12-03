@@ -263,16 +263,7 @@ void render_frame_pregame(
 	rasterizer_window_begin(&rasterizer_parameters);
 
 	halo_screen_ui_offset(TRUE);
-#ifdef OPENFORGE_BUILD
-	{
-		extern int openforge_tag_browser_active(void);
-		extern int openforge_packs_active(void);
-		if (!openforge_tag_browser_active() && !openforge_packs_active())
-			render_ui_widgets(0, &window->rasterizer_camera.viewport_bounds);
-	}
-#else
 	render_ui_widgets(0, &window->rasterizer_camera.viewport_bounds);
-#endif
 	halo_screen_ui_offset(FALSE);
 	bink_playback_render();
 
@@ -448,7 +439,8 @@ static void render_window(
 		{
 			extern int openforge_tag_browser_active(void);
 			extern int openforge_packs_active(void);
-			if (!openforge_tag_browser_active() && !openforge_packs_active())
+			extern int forge_is_main_menu_active(void);
+			if (forge_is_main_menu_active() || (!openforge_tag_browser_active() && !openforge_packs_active()))
 				render_ui_widgets(local_player_index, &rasterizer_camera->viewport_bounds);
 		}
 #else

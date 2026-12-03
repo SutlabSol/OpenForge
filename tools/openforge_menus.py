@@ -26,7 +26,7 @@ def read_version() -> str:
         for line in VERSION_H.read_text(encoding="utf-8").splitlines():
             if "#define OPENFORGE_VERSION_STRING" in line:
                 return line.split('"')[1]
-    return "1.3.0"
+    return "1.7.5"
 
 
 def _fit_cap_font(target_cap_px: int = 78) -> ImageFont.FreeTypeFont:
@@ -149,6 +149,10 @@ def build_xml(version: str) -> str:
 \t\t<frame png="ce/port/openforge/menu_asset_packs__0.png" width="320" height="64"/>
 \t\t<frame png="ce/port/openforge/menu_asset_packs__1.png" width="320" height="64"/>
 \t</bitmap>
+\t<bitmap name="openforge/menu_script_profiles">
+\t\t<frame png="ce/port/openforge/menu_script_profiles__0.png" width="320" height="64"/>
+\t\t<frame png="ce/port/openforge/menu_script_profiles__1.png" width="320" height="64"/>
+\t</bitmap>
 \t<bitmap name="openforge/menu_settings">
 \t\t<frame png="ce/port/openforge/menu_settings__0.png" width="320" height="64"/>
 \t\t<frame png="ce/port/openforge/menu_settings__1.png" width="320" height="64"/>
@@ -237,6 +241,11 @@ def build_xml(version: str) -> str:
 \t\t<on event="start" open="main_menu/openforge/asset_packs_screen"/>
 \t\t<on event="left_mouse" run="mouse emit accept event"/>
 \t</widget>
+\t<widget name="main_menu/openforge_item_script_profiles" type="text" width="320" height="33" bitmap="openforge/menu_script_profiles">
+\t\t<on event="a" run="openforge menu noop"/>
+\t\t<on event="start" run="openforge menu noop"/>
+\t\t<on event="left_mouse" run="mouse emit accept event"/>
+\t</widget>
 \t<widget name="main_menu/openforge_item_settings" type="text" width="320" height="33" bitmap="openforge/menu_settings">
 \t\t<on event="a" run="profile set edit begin" label="settings" open="main_menu/settings_select/player_setup/player_profile_edit/player_profile_edit_screen" branch="true"/>
 \t\t<on event="start" run="profile set edit begin" label="settings" open="main_menu/settings_select/player_setup/player_profile_edit/player_profile_edit_screen" branch="true"/>
@@ -250,12 +259,13 @@ def build_xml(version: str) -> str:
 \t</widget>
 
 \t<widget name="main_menu/openforge_select_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
-\t\t<child widget="main_menu/openforge_item_edit_map" x="160" y="210"/>
-\t\t<child widget="main_menu/openforge_item_coop_forge" x="160" y="244"/>
-\t\t<child widget="main_menu/openforge_item_test_map" x="160" y="278"/>
-\t\t<child widget="main_menu/openforge_item_asset_packs" x="160" y="312"/>
-\t\t<child widget="main_menu/openforge_item_settings" x="160" y="346"/>
-\t\t<child widget="main_menu/openforge_item_quit" x="160" y="380"/>
+\t\t<child widget="main_menu/openforge_item_edit_map" x="160" y="204"/>
+\t\t<child widget="main_menu/openforge_item_coop_forge" x="160" y="236"/>
+\t\t<child widget="main_menu/openforge_item_test_map" x="160" y="268"/>
+\t\t<child widget="main_menu/openforge_item_asset_packs" x="160" y="300"/>
+\t\t<child widget="main_menu/openforge_item_script_profiles" x="160" y="332"/>
+\t\t<child widget="main_menu/openforge_item_settings" x="160" y="364"/>
+\t\t<child widget="main_menu/openforge_item_quit" x="160" y="396"/>
 \t</widget>
 
 \t<!-- Co-Op Forge Host/Join Screen (isolated OPENFORGE_NETWORK_VERSION) -->
@@ -377,6 +387,7 @@ def main() -> None:
     generated += render_menu_button("CO-OP FORGE", "menu_coop_forge")
     generated += render_menu_button("TEST MAP", "menu_test_map")
     generated += render_menu_button("ASSET PACKS", "menu_asset_packs")
+    generated += render_menu_button("SCRIPT PROFILES", "menu_script_profiles")
     generated += render_menu_button("SETTINGS", "menu_settings")
     generated += render_menu_button("QUIT", "menu_quit")
     generated += render_menu_button("SOLO TEST", "menu_test_solo", width_units=440)

@@ -163,6 +163,11 @@ int openforge_tag_gc_verify_invariants(
 	char *err,
 	size_t err_cap);
 
+/* Recompute & write IEEE 802.3 CRC32 (header+0x64) for CE v609 & MCC v13 */
+int openforge_tag_gc_update_crc32_in_buffer(
+	uint8_t *map_buf,
+	uint32_t map_size);
+
 /* CLI self-test: --openforge-tag-gc-test <bloodgulch_map> <a10_map> <out_map> */
 int openforge_tag_gc_run_self_test(
 	char const *bloodgulch_path,

@@ -9,6 +9,7 @@
 #include <SDL3/SDL.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
 static SDL_AudioStream *s_forge_audition_stream = NULL;
 
@@ -44,4 +45,11 @@ int openforge_host_audio_play(int16_t const *pcm, uint32_t frames, int channels,
 		(int)(frames * (uint32_t)channels * (uint32_t)sizeof(int16_t)));
 	SDL_ResumeAudioStreamDevice(s_forge_audition_stream);
 	return 1;
+}
+
+int openforge_host_open_url(char const *url)
+{
+	if (!url || strncmp(url, "https://", 8) != 0)
+		return 0;
+	return SDL_OpenURL(url) ? 1 : 0;
 }

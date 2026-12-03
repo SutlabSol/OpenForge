@@ -127,14 +127,12 @@ static void norm_placement_bytes(uint8_t *pl, int is_number, int half_hud_bitm)
 static int rt_lookup_bitm_info(
 	struct of_mcc_hud_runtime_lookup const *lookup,
 	uint8_t const *tag_ref_ptr,
-	int *out_half,
-	int *out_fullscreen_scope)
+	int *out_half)
 {
 	int32_t hdl;
 	uint16_t bflags = 0, w = 0, h = 0;
 
 	if (out_half) *out_half = 0;
-	if (out_fullscreen_scope) *out_fullscreen_scope = 0;
 	if (!lookup || !lookup->get_bitm_base || !tag_ref_ptr)
 		return 0;
 	hdl = mh_rs32(tag_ref_ptr + 0x0Cu);
@@ -143,32 +141,7 @@ static int rt_lookup_bitm_info(
 	if (!lookup->get_bitm_base(lookup->user, hdl, &bflags, &w, &h))
 		return 0;
 	if (out_half) *out_half = (bflags & (0x10u | 0x80u)) != 0;
-	if (out_fullscreen_scope) *out_fullscreen_scope = (w >= 512u && h >= 512u) ? 1 : 0;
 	return 1;
-}
-
-static int rt_static_follows_zoom(uint8_t const *st_placement)
-{
-	int32_t ov_cnt = mh_rs32(st_placement + 0x58u);
-	uint8_t const *ov_ptr = (uint8_t const *)(uintptr_t)mh_r32(st_placement + 0x5Cu);
-	int32_t oi;
-	if (ov_cnt <= 0 || ov_cnt > 32 || !ov_ptr)
-		return 0;
-	for (oi = 0; oi < ov_cnt; oi++)
-	{
-		uint8_t const *ov = ov_ptr + (size_t)oi * 0x1E0u;
-		int32_t fcnt = mh_rs32(ov + 0x154u);
-		uint8_t const *fptr = (uint8_t const *)(uintptr_t)mh_r32(ov + 0x158u);
-		int32_t fi;
-		if (fcnt <= 0 || fcnt > 32 || !fptr) continue;
-		for (fi = 0; fi < fcnt; fi++)
-		{
-			int16_t src = mh_rs16(fptr + (size_t)fi * 0xDCu + 0x44u);
-			if (src == 7) /* _hud_multitexture_overlay_effector_source_zoom_level */
-				return 1;
-		}
-	}
-	return 0;
 }
 
 int of_mcc_hud_normalize_runtime_tag(
@@ -183,16 +156,21 @@ int of_mcc_hud_normalize_runtime_tag(
 	if (group_tag == 'bitm')
 	{
 		uint16_t bflags = mh_r16(base + 0x06u);
-		if (bflags & 0x80u)
+		int is_digit = (tag_name_or_null &&
+			(strstr(tag_name_or_null, "number") != NULL || strstr(tag_name_or_null, "counter") != NULL));
+		if (is_digit)
 		{
-			/* Map MCC force-highres HUD flag cleanly onto Halo PC's 0x10 bit if hud digit,
-			 * and clear MCC bit 0x80 so native CE never misreads it. */
-			if (tag_name_or_null &&
-				(strstr(tag_name_or_null, "number") != NULL || strstr(tag_name_or_null, "counter") != NULL))
+			if (bflags & 0x80u)
 			{
-				bflags |= 0x10u;
+				bflags = (uint16_t)((bflags | 0x10u) & ~0x80u);
+				mh_w16(base + 0x06u, bflags);
+				return 1;
 			}
-			bflags &= (uint16_t)~0x80u;
+			return 0;
+		}
+		if (bflags & (0x80u | 0x10u))
+		{
+			bflags &= (uint16_t)~(0x80u | 0x10u);
 			mh_w16(base + 0x06u, bflags);
 			return 1;
 		}
@@ -211,16 +189,10 @@ int of_mcc_hud_normalize_runtime_tag(
 		}
 		if (char_w >= 20 || scr_w >= 16)
 		{
-			int8_t x_off = (int8_t)base[0x12];
-			int8_t y_off = (int8_t)base[0x13];
 			int8_t dec_w = (int8_t)base[0x14];
-			int8_t col_w = (int8_t)base[0x15];
-			base[0x10] = (uint8_t)(int8_t)(((int)char_w + 1) / 2);
-			base[0x11] = (uint8_t)(int8_t)(((int)scr_w + 1) / 2);
-			base[0x12] = (uint8_t)(int8_t)((int)x_off / 2);
-			base[0x13] = (uint8_t)(int8_t)((int)y_off / 2);
-			base[0x14] = (uint8_t)(int8_t)(((int)dec_w + 1) / 2);
-			base[0x15] = (uint8_t)(int8_t)(((int)col_w + 1) / 2);
+			/* Match port/linux/game/mcc_hud.c: only screen advances halve; sprite cell metrics stay intact */
+			base[0x11] = (uint8_t)(int8_t)((int)scr_w / 2);
+			base[0x14] = (uint8_t)(int8_t)((int)dec_w / 2);
 			return 1;
 		}
 		return 0;
@@ -268,12 +240,9 @@ int of_mcc_hud_normalize_runtime_tag(
 			for (k = 0; k < cnt; k++)
 			{
 				uint8_t *el = elems + (size_t)k * 0xB4u + 0x24u;
-				int half = 0, scope = 0;
-				if (rt_static_follows_zoom(el))
-					continue;
-				rt_lookup_bitm_info(lookup, el + 0x30u, &half, &scope);
-				if (!scope)
-					norm_placement_bytes(el, 0, half);
+				int half = 0;
+				rt_lookup_bitm_info(lookup, el + 0x24u, &half);
+				norm_placement_bytes(el, 0, half);
 			}
 		}
 
@@ -286,10 +255,10 @@ int of_mcc_hud_normalize_runtime_tag(
 			{
 				uint8_t *el = elems + (size_t)k * 0xB4u + 0x24u;
 				int half = 0;
-				rt_lookup_bitm_info(lookup, el + 0x30u, &half, NULL);
+				rt_lookup_bitm_info(lookup, el + 0x24u, &half);
 				norm_placement_bytes(el, 0, half);
-				mh_wf32(el + 0x54u, 0.0f); /* meter opacity */
-				mh_wf32(el + 0x58u, 0.0f); /* meter fade */
+				if (!(el[0x4Cu] & 0x20u))
+					mh_wf32(el + 0x54u, 0.0f); /* Gearbox meter opacity tint disabled; preserve fade */
 			}
 		}
 
@@ -316,10 +285,8 @@ int of_mcc_hud_normalize_runtime_tag(
 				uint8_t *ch = elems + (size_t)k * 0x68u;
 				int32_t icnt = mh_rs32(ch + 0x34u);
 				uint8_t *ielems = (uint8_t *)(uintptr_t)mh_r32(ch + 0x38u);
-				int half = 0, scope = 0;
-				rt_lookup_bitm_info(lookup, ch + 0x24u, &half, &scope);
-				if (scope)
-					continue;
+				int half = 0;
+				rt_lookup_bitm_info(lookup, ch + 0x24u, &half);
 				if (icnt > 0 && icnt <= 64 && ielems)
 				{
 					for (ii = 0; ii < icnt; ii++)
@@ -339,7 +306,7 @@ int of_mcc_hud_normalize_runtime_tag(
 				int32_t icnt = mh_rs32(ov + 0x34u);
 				uint8_t *ielems = (uint8_t *)(uintptr_t)mh_r32(ov + 0x38u);
 				int half = 0;
-				rt_lookup_bitm_info(lookup, ov + 0x24u, &half, NULL);
+				rt_lookup_bitm_info(lookup, ov + 0x24u, &half);
 				if (icnt > 0 && icnt <= 64 && ielems)
 				{
 					for (ii = 0; ii < icnt; ii++)
@@ -359,12 +326,12 @@ int of_mcc_hud_normalize_runtime_tag(
 		int half = 0;
 		int32_t icnt, ii;
 		uint8_t *ielems;
-		rt_lookup_bitm_info(lookup, base + 0x024u + 0x30u, &half, NULL);
+		rt_lookup_bitm_info(lookup, base + 0x024u + 0x24u, &half);
 		norm_placement_bytes(base + 0x024u, 0, half);
-		rt_lookup_bitm_info(lookup, base + 0x08Cu + 0x30u, &half, NULL);
+		rt_lookup_bitm_info(lookup, base + 0x08Cu + 0x24u, &half);
 		norm_placement_bytes(base + 0x08Cu, 0, half);
 		norm_placement_bytes(base + 0x0F4u, 1, 0);
-		rt_lookup_bitm_info(lookup, base + 0x14Cu, &half, NULL);
+		rt_lookup_bitm_info(lookup, base + 0x14Cu, &half);
 		icnt = mh_rs32(base + 0x15Cu);
 		ielems = (uint8_t *)(uintptr_t)mh_r32(base + 0x160u);
 		if (icnt > 0 && icnt <= 64 && ielems)
@@ -383,9 +350,12 @@ int of_mcc_hud_normalize_runtime_tag(
 		uint8_t *elems;
 		for (n = 0; n < (int)(sizeof(s_offsets) / sizeof(s_offsets[0])); n++)
 		{
+			uint8_t *el = base + s_offsets[n];
 			int half = 0;
-			rt_lookup_bitm_info(lookup, base + s_offsets[n] + 0x30u, &half, NULL);
-			norm_placement_bytes(base + s_offsets[n], 0, half);
+			rt_lookup_bitm_info(lookup, el + 0x24u, &half);
+			norm_placement_bytes(el, 0, half);
+			if ((s_offsets[n] == 0x0F4u || s_offsets[n] == 0x1E4u) && !(el[0x4Cu] & 0x20u))
+				mh_wf32(el + 0x54u, 0.0f);
 		}
 		norm_placement_bytes(base + 0x35Cu, 1, 0);
 
@@ -397,7 +367,7 @@ int of_mcc_hud_normalize_runtime_tag(
 			{
 				uint8_t *ax = elems + (size_t)k * 0x84u;
 				int half = 0;
-				rt_lookup_bitm_info(lookup, ax + 0x30u, &half, NULL);
+				rt_lookup_bitm_info(lookup, ax + 0x24u, &half);
 				norm_placement_bytes(ax, 0, half);
 			}
 		}
@@ -410,10 +380,12 @@ int of_mcc_hud_normalize_runtime_tag(
 			{
 				uint8_t *am = elems + (size_t)k * 0x144u;
 				int half_bg = 0, half_m = 0;
-				rt_lookup_bitm_info(lookup, am + 0x14u + 0x30u, &half_bg, NULL);
+				rt_lookup_bitm_info(lookup, am + 0x14u + 0x24u, &half_bg);
 				norm_placement_bytes(am + 0x14u, 0, half_bg);
-				rt_lookup_bitm_info(lookup, am + 0x7Cu + 0x30u, &half_m, NULL);
+				rt_lookup_bitm_info(lookup, am + 0x7Cu + 0x24u, &half_m);
 				norm_placement_bytes(am + 0x7Cu, 0, half_m);
+				if (!(am[0x7Cu + 0x4Cu] & 0x20u))
+					mh_wf32(am + 0x7Cu + 0x54u, 0.0f);
 			}
 		}
 		return 1;
@@ -438,8 +410,7 @@ static int ce_lookup_bitm_info(
 	uint32_t map_size,
 	uint32_t tag_data_offset,
 	uint32_t ref_foff,
-	int *out_half,
-	int *out_fullscreen_scope)
+	int *out_half)
 {
 	int32_t ref_handle;
 	int32_t tag_count;
@@ -448,7 +419,6 @@ static int ce_lookup_bitm_info(
 	uint16_t bflags;
 
 	if (out_half) *out_half = 0;
-	if (out_fullscreen_scope) *out_fullscreen_scope = 0;
 	if (!map_buf || ref_foff + 16u > map_size || tag_data_offset + 0x28u > map_size)
 		return 0;
 	ref_handle = mh_rs32(map_buf + ref_foff + 0x0Cu);
@@ -467,54 +437,7 @@ static int ce_lookup_bitm_info(
 		return 0;
 	bflags = mh_r16(map_buf + d_foff + 0x06u);
 	if (out_half) *out_half = (bflags & (0x10u | 0x80u)) != 0;
-	if (out_fullscreen_scope)
-	{
-		int32_t bcnt = mh_rs32(map_buf + d_foff + 0x60u);
-		uint32_t bva = mh_r32(map_buf + d_foff + 0x64u);
-		uint32_t bfoff = (bcnt > 0) ? ce_va_to_foff(map_size, tag_data_offset, bva, 48u) : 0u;
-		if (bfoff)
-		{
-			uint16_t w = mh_r16(map_buf + bfoff + 0x04u);
-			uint16_t h = mh_r16(map_buf + bfoff + 0x06u);
-			if (w >= 512u && h >= 512u)
-				*out_fullscreen_scope = 1;
-		}
-	}
 	return 1;
-}
-
-static int ce_static_follows_zoom(
-	uint8_t const *map_buf,
-	uint32_t map_size,
-	uint32_t tag_data_offset,
-	uint32_t st_foff)
-{
-	int32_t ov_cnt = mh_rs32(map_buf + st_foff + 0x58u);
-	uint32_t ov_va = mh_r32(map_buf + st_foff + 0x5Cu);
-	uint32_t ov_base;
-	int32_t oi;
-	if (ov_cnt <= 0 || ov_cnt > 32)
-		return 0;
-	ov_base = ce_va_to_foff(map_size, tag_data_offset, ov_va, (uint32_t)ov_cnt * 0x1E0u);
-	if (!ov_base)
-		return 0;
-	for (oi = 0; oi < ov_cnt; oi++)
-	{
-		uint32_t ov = ov_base + (uint32_t)oi * 0x1E0u;
-		int32_t fcnt = mh_rs32(map_buf + ov + 0x154u);
-		uint32_t fva = mh_r32(map_buf + ov + 0x158u);
-		uint32_t fbase;
-		int32_t fi;
-		if (fcnt <= 0 || fcnt > 32) continue;
-		fbase = ce_va_to_foff(map_size, tag_data_offset, fva, (uint32_t)fcnt * 0xDCu);
-		if (!fbase) continue;
-		for (fi = 0; fi < fcnt; fi++)
-		{
-			if (mh_rs16(map_buf + fbase + (uint32_t)fi * 0xDCu + 0x44u) == 7)
-				return 1;
-		}
-	}
-	return 0;
 }
 
 int of_mcc_hud_normalize_ce_baked_tag(
@@ -531,14 +454,22 @@ int of_mcc_hud_normalize_ce_baked_tag(
 	if (group_tag == 'bitm')
 	{
 		uint16_t bflags = mh_r16(map_buf + def_foff + 0x06u);
-		if (bflags & 0x80u)
+		int is_digit = (tag_name_or_null &&
+			(strstr(tag_name_or_null, "number") != NULL || strstr(tag_name_or_null, "counter") != NULL));
+		if (is_digit)
 		{
-			if (tag_name_or_null &&
-				(strstr(tag_name_or_null, "number") != NULL || strstr(tag_name_or_null, "counter") != NULL))
+			if (bflags & 0x80u)
 			{
-				bflags |= 0x10u;
+				bflags = (uint16_t)((bflags | 0x10u) & ~0x80u);
+				mh_w16(map_buf + def_foff + 0x06u, bflags);
+				return 1;
 			}
-			bflags &= (uint16_t)~0x80u;
+			return 0;
+		}
+		/* Clear BOTH MCC (0x80) and PC half-HUD (0x10) on non-digit bitm so OpenCE's CE loader never double-halves */
+		if (bflags & (0x80u | 0x10u))
+		{
+			bflags &= (uint16_t)~(0x80u | 0x10u);
 			mh_w16(map_buf + def_foff + 0x06u, bflags);
 			return 1;
 		}
@@ -569,12 +500,8 @@ int of_mcc_hud_normalize_ce_baked_tag(
 		}
 		if (char_w >= 20 || scr_w >= 16)
 		{
-			map_buf[def_foff + 0x10u] = (uint8_t)(int8_t)(((int)char_w + 1) / 2);
-			map_buf[def_foff + 0x11u] = (uint8_t)(int8_t)(((int)scr_w + 1) / 2);
-			map_buf[def_foff + 0x12u] = (uint8_t)(int8_t)((int)(int8_t)map_buf[def_foff + 0x12u] / 2);
-			map_buf[def_foff + 0x13u] = (uint8_t)(int8_t)((int)(int8_t)map_buf[def_foff + 0x13u] / 2);
-			map_buf[def_foff + 0x14u] = (uint8_t)(int8_t)(((int)(int8_t)map_buf[def_foff + 0x14u] + 1) / 2);
-			map_buf[def_foff + 0x15u] = (uint8_t)(int8_t)(((int)(int8_t)map_buf[def_foff + 0x15u] + 1) / 2);
+			map_buf[def_foff + 0x11u] = (uint8_t)(int8_t)((int)scr_w / 2);
+			map_buf[def_foff + 0x14u] = (uint8_t)(int8_t)((int)(int8_t)map_buf[def_foff + 0x14u] / 2);
 			return 1;
 		}
 		return 0;
@@ -590,10 +517,9 @@ int of_mcc_hud_normalize_ce_baked_tag(
 		for (k = 0; arr && k < cnt; k++)
 		{
 			uint32_t el = arr + (uint32_t)k * 0xB4u + 0x24u;
-			int half = 0, scope = 0;
-			if (ce_static_follows_zoom(map_buf, map_size, tag_data_offset, el)) continue;
-			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, el + 0x30u, &half, &scope);
-			if (!scope) norm_placement_bytes(map_buf + el, 0, half);
+			int half = 0;
+			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, el + 0x24u, &half);
+			norm_placement_bytes(map_buf + el, 0, half);
 		}
 
 		cnt = mh_rs32(map_buf + def_foff + 0x6Cu);
@@ -602,10 +528,10 @@ int of_mcc_hud_normalize_ce_baked_tag(
 		{
 			uint32_t el = arr + (uint32_t)k * 0xB4u + 0x24u;
 			int half = 0;
-			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, el + 0x30u, &half, NULL);
+			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, el + 0x24u, &half);
 			norm_placement_bytes(map_buf + el, 0, half);
-			mh_wf32(map_buf + el + 0x54u, 0.0f);
-			mh_wf32(map_buf + el + 0x58u, 0.0f);
+			if (!(map_buf[el + 0x4Cu] & 0x20u))
+				mh_wf32(map_buf + el + 0x54u, 0.0f);
 		}
 
 		cnt = mh_rs32(map_buf + def_foff + 0x78u);
@@ -624,9 +550,9 @@ int of_mcc_hud_normalize_ce_baked_tag(
 			uint32_t ch = arr + (uint32_t)k * 0x68u;
 			int32_t icnt = mh_rs32(map_buf + ch + 0x34u);
 			uint32_t iarr = (icnt > 0 && icnt <= 64) ? ce_va_to_foff(map_size, tag_data_offset, mh_r32(map_buf + ch + 0x38u), (uint32_t)icnt * 0x6Cu) : 0u;
-			int half = 0, scope = 0;
-			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, ch + 0x24u, &half, &scope);
-			if (scope || !iarr) continue;
+			int half = 0;
+			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, ch + 0x24u, &half);
+			if (!iarr) continue;
 			for (ii = 0; ii < icnt; ii++)
 				norm_placement_bytes(map_buf + iarr + (uint32_t)ii * 0x6Cu, 0, half);
 		}
@@ -639,7 +565,7 @@ int of_mcc_hud_normalize_ce_baked_tag(
 			int32_t icnt = mh_rs32(map_buf + ov + 0x34u);
 			uint32_t iarr = (icnt > 0 && icnt <= 64) ? ce_va_to_foff(map_size, tag_data_offset, mh_r32(map_buf + ov + 0x38u), (uint32_t)icnt * 0x88u) : 0u;
 			int half = 0;
-			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, ov + 0x24u, &half, NULL);
+			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, ov + 0x24u, &half);
 			for (ii = 0; iarr && ii < icnt; ii++)
 				norm_placement_bytes(map_buf + iarr + (uint32_t)ii * 0x88u, 0, half);
 		}
@@ -654,12 +580,12 @@ int of_mcc_hud_normalize_ce_baked_tag(
 		int half = 0;
 		int32_t icnt, ii;
 		uint32_t iarr;
-		ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, def_foff + 0x024u + 0x30u, &half, NULL);
+		ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, def_foff + 0x024u + 0x24u, &half);
 		norm_placement_bytes(map_buf + def_foff + 0x024u, 0, half);
-		ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, def_foff + 0x08Cu + 0x30u, &half, NULL);
+		ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, def_foff + 0x08Cu + 0x24u, &half);
 		norm_placement_bytes(map_buf + def_foff + 0x08Cu, 0, half);
 		norm_placement_bytes(map_buf + def_foff + 0x0F4u, 1, 0);
-		ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, def_foff + 0x14Cu, &half, NULL);
+		ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, def_foff + 0x14Cu, &half);
 		icnt = mh_rs32(map_buf + def_foff + 0x15Cu);
 		iarr = (icnt > 0 && icnt <= 64) ? ce_va_to_foff(map_size, tag_data_offset, mh_r32(map_buf + def_foff + 0x160u), (uint32_t)icnt * 0x88u) : 0u;
 		for (ii = 0; iarr && ii < icnt; ii++)
@@ -675,9 +601,12 @@ int of_mcc_hud_normalize_ce_baked_tag(
 		uint32_t arr;
 		for (n = 0; n < (int)(sizeof(s_offsets) / sizeof(s_offsets[0])); n++)
 		{
+			uint32_t el = def_foff + s_offsets[n];
 			int half = 0;
-			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, def_foff + s_offsets[n] + 0x30u, &half, NULL);
-			norm_placement_bytes(map_buf + def_foff + s_offsets[n], 0, half);
+			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, el + 0x24u, &half);
+			norm_placement_bytes(map_buf + el, 0, half);
+			if ((s_offsets[n] == 0x0F4u || s_offsets[n] == 0x1E4u) && !(map_buf[el + 0x4Cu] & 0x20u))
+				mh_wf32(map_buf + el + 0x54u, 0.0f);
 		}
 		norm_placement_bytes(map_buf + def_foff + 0x35Cu, 1, 0);
 		cnt = mh_rs32(map_buf + def_foff + 0x3A4u);
@@ -686,7 +615,7 @@ int of_mcc_hud_normalize_ce_baked_tag(
 		{
 			uint32_t ax = arr + (uint32_t)k * 0x84u;
 			int half = 0;
-			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, ax + 0x30u, &half, NULL);
+			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, ax + 0x24u, &half);
 			norm_placement_bytes(map_buf + ax, 0, half);
 		}
 		cnt = mh_rs32(map_buf + def_foff + 0x3CCu);
@@ -695,10 +624,12 @@ int of_mcc_hud_normalize_ce_baked_tag(
 		{
 			uint32_t am = arr + (uint32_t)k * 0x144u;
 			int half_bg = 0, half_m = 0;
-			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, am + 0x14u + 0x30u, &half_bg, NULL);
+			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, am + 0x14u + 0x24u, &half_bg);
 			norm_placement_bytes(map_buf + am + 0x14u, 0, half_bg);
-			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, am + 0x7Cu + 0x30u, &half_m, NULL);
+			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, am + 0x7Cu + 0x24u, &half_m);
 			norm_placement_bytes(map_buf + am + 0x7Cu, 0, half_m);
+			if (!(map_buf[am + 0x7Cu + 0x4Cu] & 0x20u))
+				mh_wf32(map_buf + am + 0x7Cu + 0x54u, 0.0f);
 		}
 		return 1;
 	}
@@ -728,7 +659,7 @@ int openforge_mcc_hud_run_self_test(void)
 	struct synth_bitm_table bt;
 	uint8_t wphi[0x180];
 	uint8_t statics[0xB4];
-	uint8_t meters[0xB4];
+	uint8_t meters[2 * 0xB4];
 	uint8_t numbers[0xA0];
 	uint8_t crosshairs[2 * 0x68];
 	uint8_t ch_items_norm[0x6C];
@@ -741,7 +672,7 @@ int openforge_mcc_hud_run_self_test(void)
 	memset(&bt, 0, sizeof(bt));
 	mh_w16(bt.bitms[0] + 0x06u, 0x0000u); /* normal 960p HUD bitmap -> 0.5x */
 	mh_w16(bt.bitms[1] + 0x06u, 0x0080u); /* half-HUD 960p MCC bitmap -> 0.25x */
-	mh_w16(bt.bitms[2] + 0x06u, 0x0080u); /* 1024x1024 fullscreen scope mask -> UNTOUCHED */
+	mh_w16(bt.bitms[2] + 0x06u, 0x0080u); /* 1024x1024 half-HUD reticle/scope -> 0.25x */
 
 	memset(wphi, 0, sizeof(wphi));
 	memset(statics, 0, sizeof(statics));
@@ -752,28 +683,37 @@ int openforge_mcc_hud_run_self_test(void)
 	memset(ch_items_scope, 0, sizeof(ch_items_scope));
 	memset(hud_num, 0, sizeof(hud_num));
 
-	/* Static element at (120, 80), scale (1,1), half-HUD bitmap 1 */
+	/* Static element at (120, 80), scale (1,1), REAL interface_bitmap offset +0x24 -> +0x30 handle = 1 */
 	mh_ws16(statics + 0x24u + 0x00u, 120);
 	mh_ws16(statics + 0x24u + 0x02u, 80);
 	mh_wf32(statics + 0x24u + 0x04u, 1.0f);
 	mh_wf32(statics + 0x24u + 0x08u, 1.0f);
 	mh_w16(statics + 0x24u + 0x0Cu, 0u);
-	*(int32_t *)(statics + 0x24u + 0x30u + 0x0Cu) = 1;
+	*(int32_t *)(statics + 0x24u + 0x24u + 0x0Cu) = 1;
 
-	/* Meter element at (100, 40), scale (2,2), normal bitmap 0, opacity=1, fade=1 */
+	/* Meter 0: Gearbox meter (mflags=0), opacity=1->0, fade=0.5 preserved, REAL +0x24 ref = 0 (0.5x -> 1.0) */
 	mh_ws16(meters + 0x24u + 0x00u, 100);
 	mh_ws16(meters + 0x24u + 0x02u, 40);
 	mh_wf32(meters + 0x24u + 0x04u, 2.0f);
 	mh_wf32(meters + 0x24u + 0x08u, 2.0f);
 	mh_wf32(meters + 0x24u + 0x54u, 1.0f);
 	mh_wf32(meters + 0x24u + 0x58u, 0.5f);
-	*(int32_t *)(meters + 0x24u + 0x30u + 0x0Cu) = 0;
+	*(int32_t *)(meters + 0x24u + 0x24u + 0x0Cu) = 0;
+
+	/* Meter 1: Xbox-order meter (mflags=0x20), opacity=1.0 PRESERVED, fade=0.5 PRESERVED */
+	mh_ws16(meters + 0xB4u + 0x24u + 0x00u, 80);
+	mh_wf32(meters + 0xB4u + 0x24u + 0x04u, 1.0f);
+	mh_wf32(meters + 0xB4u + 0x24u + 0x08u, 1.0f);
+	meters[0xB4u + 0x24u + 0x4Cu] = 0x20u;
+	mh_wf32(meters + 0xB4u + 0x24u + 0x54u, 1.0f);
+	mh_wf32(meters + 0xB4u + 0x24u + 0x58u, 0.5f);
+	*(int32_t *)(meters + 0xB4u + 0x24u + 0x24u + 0x0Cu) = 0;
 
 	/* Number element at (90, 30) */
 	mh_ws16(numbers + 0x24u + 0x00u, 90);
 	mh_ws16(numbers + 0x24u + 0x02u, 30);
 
-	/* Crosshair 0 (normal 128x64, bitm 0) & Crosshair 1 (1024x1024 scope mask, bitm 2) */
+	/* Crosshair 0 (normal 128x64, bitm 0 -> 0.5x) & Crosshair 1 (1024x1024 scope/reticle, bitm 2 -> 0.25x) */
 	mh_wf32(ch_items_norm + 0x04u, 1.0f);
 	mh_wf32(ch_items_norm + 0x08u, 1.0f);
 	mh_wf32(ch_items_scope + 0x04u, 1.0f);
@@ -788,7 +728,7 @@ int openforge_mcc_hud_run_self_test(void)
 	*(uint32_t *)(crosshairs + 0x68u + 0x38u) = (uint32_t)(uintptr_t)ch_items_scope;
 
 	*(int32_t *)(wphi + 0x60u) = 1; *(uint32_t *)(wphi + 0x64u) = (uint32_t)(uintptr_t)statics;
-	*(int32_t *)(wphi + 0x6Cu) = 1; *(uint32_t *)(wphi + 0x70u) = (uint32_t)(uintptr_t)meters;
+	*(int32_t *)(wphi + 0x6Cu) = 2; *(uint32_t *)(wphi + 0x70u) = (uint32_t)(uintptr_t)meters;
 	*(int32_t *)(wphi + 0x78u) = 1; *(uint32_t *)(wphi + 0x7Cu) = (uint32_t)(uintptr_t)numbers;
 	*(int32_t *)(wphi + 0x84u) = 2; *(uint32_t *)(wphi + 0x88u) = (uint32_t)(uintptr_t)crosshairs;
 
@@ -802,11 +742,12 @@ int openforge_mcc_hud_run_self_test(void)
 	if (mh_rs16(statics + 0x24u + 0x00u) != 60 || mh_rs16(statics + 0x24u + 0x02u) != 40 ||
 		fabsf(mh_rf32(statics + 0x24u + 0x04u) - 0.25f) > 0.001f ||
 		mh_rs16(meters + 0x24u + 0x00u) != 50 || fabsf(mh_rf32(meters + 0x24u + 0x04u) - 1.0f) > 0.001f ||
-		mh_rf32(meters + 0x24u + 0x54u) != 0.0f || mh_rf32(meters + 0x24u + 0x58u) != 0.0f ||
+		mh_rf32(meters + 0x24u + 0x54u) != 0.0f || fabsf(mh_rf32(meters + 0x24u + 0x58u) - 0.5f) > 0.001f ||
+		fabsf(mh_rf32(meters + 0xB4u + 0x24u + 0x54u) - 1.0f) > 0.001f ||
 		mh_rs16(numbers + 0x24u + 0x00u) != 45 ||
 		fabsf(mh_rf32(ch_items_norm + 0x04u) - 0.5f) > 0.001f ||
-		fabsf(mh_rf32(ch_items_scope + 0x04u) - 1.0f) > 0.001f ||
-		hud_num[0x11] != 14)
+		fabsf(mh_rf32(ch_items_scope + 0x04u) - 0.25f) > 0.001f ||
+		hud_num[0x10] != 36 || hud_num[0x11] != 14 || hud_num[0x14] != 5 || hud_num[0x15] != 8)
 	{
 		fprintf(stderr, "OPENFORGE MCC HUD TEST FAIL (runtime normalization mismatch)\n");
 		return 0;
@@ -826,7 +767,7 @@ int openforge_mcc_hud_run_self_test(void)
 		*(uint32_t *)(ce_buf + inst_off + 0x00u) = 'bitm';
 		*(uint32_t *)(ce_buf + inst_off + 0x0Cu) = 0xE1740000u;
 		*(uint32_t *)(ce_buf + inst_off + 0x14u) = OF_CE_TAG_BASE + (b0_foff - tag_off);
-		mh_w16(ce_buf + b0_foff + 0x06u, 0x0080u);
+		mh_w16(ce_buf + b0_foff + 0x06u, 0x0080u | 0x0010u);
 		*(int32_t *)(ce_buf + b0_foff + 0x60u) = 1;
 		*(uint32_t *)(ce_buf + b0_foff + 0x64u) = OF_CE_TAG_BASE + (b0_data - tag_off);
 		mh_w16(ce_buf + b0_data + 0x04u, 64u);
@@ -843,13 +784,13 @@ int openforge_mcc_hud_run_self_test(void)
 		mh_ws16(ce_buf + grhi_foff + 0x024u + 0x00u, 80);
 		mh_wf32(ce_buf + grhi_foff + 0x024u + 0x04u, 1.0f);
 		mh_wf32(ce_buf + grhi_foff + 0x024u + 0x08u, 1.0f);
-		*(int32_t *)(ce_buf + grhi_foff + 0x024u + 0x30u + 0x0Cu) = (int32_t)0xE1740000u;
+		*(int32_t *)(ce_buf + grhi_foff + 0x024u + 0x24u + 0x0Cu) = (int32_t)0xE1740000u;
 		/* Legacy 480p flag on grenade counter (0x04): offset stays 48 (not halved!), bit 2 cleared */
 		mh_ws16(ce_buf + grhi_foff + 0x08Cu + 0x00u, 48);
 		mh_w16(ce_buf + grhi_foff + 0x08Cu + 0x0Cu, 4u);
 		mh_wf32(ce_buf + grhi_foff + 0x08Cu + 0x04u, 1.0f);
 		mh_wf32(ce_buf + grhi_foff + 0x08Cu + 0x08u, 1.0f);
-		*(int32_t *)(ce_buf + grhi_foff + 0x08Cu + 0x30u + 0x0Cu) = (int32_t)0xE1740001u;
+		*(int32_t *)(ce_buf + grhi_foff + 0x08Cu + 0x24u + 0x0Cu) = (int32_t)0xE1740001u;
 
 		of_mcc_hud_normalize_ce_baked_tag(ce_buf, map_sz, tag_off, 'grhi', grhi_foff, "ui\\hud\\grenades");
 		of_mcc_hud_normalize_ce_baked_tag(ce_buf, map_sz, tag_off, 'bitm', b0_foff, "ui\\hud\\bitmaps\\combined");
@@ -859,7 +800,7 @@ int openforge_mcc_hud_run_self_test(void)
 			mh_rs16(ce_buf + grhi_foff + 0x08Cu + 0x00u) != 48 ||
 			fabsf(mh_rf32(ce_buf + grhi_foff + 0x08Cu + 0x04u) - 0.5f) > 0.001f ||
 			(mh_r16(ce_buf + grhi_foff + 0x08Cu + 0x0Cu) & 4u) != 0 ||
-			(mh_r16(ce_buf + b0_foff + 0x06u) & 0x80u) != 0)
+			(mh_r16(ce_buf + b0_foff + 0x06u) & (0x80u | 0x10u)) != 0)
 		{
 			fprintf(stderr, "OPENFORGE MCC HUD TEST FAIL (baked CE normalization mismatch)\n");
 			free(ce_buf);
@@ -867,6 +808,6 @@ int openforge_mcc_hud_run_self_test(void)
 		}
 	}
 	free(ce_buf);
-	printf("OPENFORGE MCC HUD TEST PASS: runtime + baked 960p->480p (0.5x / 0.25x half-HUD / scope mask / flag clear) verified\n");
+	printf("OPENFORGE MCC HUD TEST PASS: runtime + baked 960p->480p (+0x24 ref, 0.5x/0.25x, meter_flags&0x20, fade, hud#, flag clear) verified\n");
 	return 1;
 }

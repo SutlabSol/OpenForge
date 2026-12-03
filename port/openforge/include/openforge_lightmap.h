@@ -54,14 +54,19 @@ struct openforge_lightmap_grade
 struct openforge_lightmap_rebake_opts
 {
 	int active;
-	float blend;            /* 0..1 mix against original lightmap (1.0 = full rebake) */
+	float blend;               /* 0..1 mix against original lightmap (1.0 = full rebake) */
 	float sky_top[3];
 	float sky_ground[3];
 	float sun_dir[3];
 	float sun_color[3];
 	float sun_intensity;
-	float bounce_strength;  /* 0..1 */
-	int use_collision_rays; /* 1 = cast shadow rays via collision_test_vector */
+	float bounce_strength;     /* 0..1 */
+	int use_collision_rays;    /* 1 = cast shadow rays via collision_test_vector */
+	int quality_preset;        /* 0 = FAST PREVIEW (3-ray), 1 = HIGH SOFT SHADOWS (5-ray PCF + 8-ray AO) */
+	float sky_ao_strength;     /* 0..1 hemisphere sky-visibility AO (keeps base interiors shaded) */
+	float keep_interior_lamps; /* 0..1 preserves stock interior artificial light where sky_vis is low */
+	int uv_dilation_px;        /* 0..8 flood-fill UV gutter dilation passes */
+	int denoise_passes;        /* 0..2 edge-preserving bilateral denoise passes */
 };
 
 struct forge_byte_buf;
@@ -69,6 +74,22 @@ struct forge_byte_buf;
 void openforge_lightmap_grade_defaults(struct openforge_lightmap_grade *g);
 void openforge_lightmap_rebake_defaults(struct openforge_lightmap_rebake_opts *r);
 void openforge_lightmap_level_reset(void);
+int openforge_lightmap_reset_live(void);
+int openforge_lightmap_baked_page_count(void);
+int openforge_lightmap_toggle_before_after(
+	struct openforge_lightmap_grade const *grade,
+	struct openforge_lightmap_rebake_opts const *rebake_opts);
+int openforge_lightmap_is_showing_before(void);
+
+/* Incremental page-by-page live rebake with HUD progress bar */
+int openforge_lightmap_rebake_begin(
+	struct openforge_lightmap_rebake_opts const *opts,
+	struct openforge_bake_light const *lights,
+	int light_count,
+	struct openforge_lightmap_grade const *grade);
+int openforge_lightmap_rebake_step(void);
+int openforge_lightmap_rebake_in_progress(void);
+void openforge_lightmap_draw_progress_hud(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
 
 /* Level 1: real-time color grading applied to loaded BSP lightmaps + GPU refresh */
 int openforge_lightmap_apply_live(

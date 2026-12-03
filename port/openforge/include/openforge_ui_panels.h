@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define OF_PANEL_MAX_TABS 8
+#define OF_PANEL_MAX_TABS 12
 #define OF_PANEL_MAX_VISIBLE_ROWS 10
 
 enum of_panel_style

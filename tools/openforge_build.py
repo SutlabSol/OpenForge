@@ -49,6 +49,9 @@ OPENFORGE_OBJCOPY_REDEFINES: Dict[str, List[str]] = {
     "source/interface/interface.c": [
         "--redefine-sym", "_interface_draw_screen=_orig_interface_draw_screen",
     ],
+    "source/interface/ui_widget.c": [
+        "--redefine-sym", "_render_ui_widgets=_orig_render_ui_widgets",
+    ],
     "source/hs/hs_runtime.c": [
         "--redefine-sym", "_hs_runtime_update=_orig_hs_runtime_update",
     ],
@@ -71,6 +74,9 @@ OPENFORGE_OBJCOPY_REDEFINES: Dict[str, List[str]] = {
     ],
     "source/models/models.c": [
         "--redefine-sym", "_render_model=_orig_render_model",
+    ],
+    "port/linux/game/custom_edition_geometry.c": [
+        "--redefine-sym", "_custom_edition_part_palette=_orig_custom_edition_part_palette",
     ],
     "source/game/game_engine.c": [
         "--redefine-sym", "_game_engine_post_rasterize_objects=_orig_game_engine_post_rasterize_objects",

@@ -18,6 +18,7 @@
 #include "openforge_mission.h"
 #include "openforge_stock_mission.h"
 #include "openforge_audio_import.h"
+#include "openforge_profiles.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -125,12 +126,61 @@ static void hs_w32(void *p, uint32_t v)
 	b[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-/* ---------- Denylist Matching source/hs/hs.c:12982-13000 */
+/* ---------- Denylist Matching source/hs/hs.c:12299-13000 (100% Vanilla OpenCE Safe) */
 
 static char const *const s_denied_funcs[] = {
 	"player0_look_invert_pitch",
 	"sv_end_game",
 	"sv_say",
+	"cond",
+	"sound_set_gain",
+	"sound_get_gain",
+	"script_recompile",
+	"script_doc",
+	"help",
+	"objects_dump_memory",
+	"render_effects",
+	"ai_select",
+	"ai_deselect",
+	"ai_lines",
+	"cheats_load",
+	"game_variant",
+	"map_reset",
+	"map_name",
+	"multiplayer_map_name",
+	"game_difficulty_set",
+	"crash",
+	"version",
+	"playback",
+	"texture_cache_flush",
+	"sound_cache_flush",
+	"attract_mode_start",
+	"sound_enable",
+	"error_overflow_suppression",
+	"structure_lens_flares_place",
+	"rasterizer_fps_accumulate",
+	"enumerate_memory_units",
+	"delete_save_game_files",
+	"fast_setup_network_server",
+	"profile_unlock_solo_levels",
+	"ui_widget_show_path",
+	"network_game_start_now",
+	"xbox_set_machine_name",
+	"mods_reload",
+	"mods_enable",
+	"mods_list",
+	"structure_culling",
+	"debug_structure_culling",
+	NULL
+};
+
+static char const *const s_denied_func_prefixes[] = {
+	"cheat_",
+	"debug_",
+	"profile_",
+	"core_",
+	"radiosity_",
+	"ai_debug_",
 	NULL
 };
 
@@ -144,6 +194,25 @@ static char const *const s_denied_globals[] = {
 	"rasterizer_first_person_weapon_far_clip_distance",
 	NULL
 };
+
+static int is_denied_func_name(char const *tok)
+{
+	int i;
+	if (!tok || !tok[0])
+		return 1;
+	for (i = 0; s_denied_funcs[i]; i++)
+	{
+		if (_stricmp(tok, s_denied_funcs[i]) == 0)
+			return 1;
+	}
+	for (i = 0; s_denied_func_prefixes[i]; i++)
+	{
+		size_t plen = strlen(s_denied_func_prefixes[i]);
+		if (_strnicmp(tok, s_denied_func_prefixes[i], plen) == 0)
+			return 1;
+	}
+	return 0;
+}
 
 static int is_denied_name(char const *tok, char const *const *list)
 {
@@ -243,7 +312,7 @@ static void emit_trigger_condition(
 		hsa_printf(a, "of_trig_%02d", tr->param_int >= 0 && tr->param_int < OPENFORGE_MAX_TRIGGERS ? tr->param_int : 0);
 		break;
 	case OF_COND_OBJECT_DESTROYED:
-		hsa_printf(a, "(<= (object_get_health %s) 0.0)",
+		hsa_printf(a, "(<= (unit_get_health (unit %s)) 0.0)",
 			tr->target_name[0] ? tr->target_name : "obj_0");
 		break;
 	case OF_COND_DEVICE_POS_GE:
@@ -268,13 +337,44 @@ static void emit_trigger_condition(
 	}
 }
 
-static void emit_action(
+static int emit_action(
 	struct hs_str_acc *a,
 	struct openforge_mission_state const *ms,
 	struct openforge_trigger_action const *act)
 {
 	char tmp[256];
 	int32_t ticks = (int32_t)(act->delay_sec * 30.0f);
+	size_t start_len = a->len;
+
+	switch (act->action_type)
+	{
+	case OF_ACT_AI_PLACE:
+	case OF_ACT_AI_KILL:
+	case OF_ACT_AI_ERASE:
+	case OF_ACT_AI_FOLLOW_PLAYERS:
+	case OF_ACT_PLAY_VOICE_LINE:
+	case OF_ACT_PLAY_MUSIC:
+	case OF_ACT_STOP_MUSIC:
+	case OF_ACT_START_CONVERSATION:
+	case OF_ACT_SET_OBJECTIVE:
+	case OF_ACT_NAV_POINT_FLAG:
+	case OF_ACT_CLEAR_NAV_POINT:
+	case OF_ACT_DEVICE_SET_POS:
+	case OF_ACT_OBJECT_CREATE:
+	case OF_ACT_OBJECT_DESTROY:
+	case OF_ACT_TELEPORT_PLAYERS:
+		if (!act->arg1[0])
+			return 0;
+		break;
+	case OF_ACT_AI_MIGRATE:
+	case OF_ACT_AI_COMMAND_LIST:
+		if (!act->arg1[0] || !act->arg2[0])
+			return 0;
+		break;
+	default:
+		break;
+	}
+
 	if (ticks > 0)
 		hsa_printf(a, "  (sleep %d)\n", (int)ticks);
 
@@ -404,6 +504,7 @@ static void emit_action(
 	default:
 		break;
 	}
+	return (a->len > start_len) ? 1 : 0;
 }
 
 static void hsa_diff_sq_name(char const *base, int diff_idx, char *dst, size_t cap)
@@ -691,10 +792,15 @@ size_t openforge_hs_generate_source(
 		if (delay_ticks > 0)
 			hsa_printf(&a, "  (sleep %d)\n", (int)delay_ticks);
 		hsa_printf(&a, "  (set of_trig_%02d true)\n", i);
-		for (j = 0; j < OPENFORGE_MAX_TRIG_ACTIONS; j++)
 		{
-			if (tr->actions[j].active)
-				emit_action(&a, ms, &tr->actions[j]);
+			int emitted = 0;
+			for (j = 0; j < OPENFORGE_MAX_TRIG_ACTIONS; j++)
+			{
+				if (tr->actions[j].active)
+					emitted += emit_action(&a, ms, &tr->actions[j]);
+			}
+			if (emitted == 0)
+				hsa_printf(&a, "  (sleep 1)\n");
 		}
 		hsa_printf(&a, ")\n");
 	}
@@ -710,13 +816,17 @@ size_t openforge_hs_generate_source(
 	}
 	if (has_kill_vols)
 	{
+		int pi;
 		hsa_printf(&a, "(script continuous of_kill_vols\n");
 		for (i = 0; i < OPENFORGE_MAX_TRIG_VOLUMES; i++)
 		{
 			if (!ms->volumes[i].active || !ms->volumes[i].is_kill_volume)
 				continue;
-			hsa_printf(&a, "  (if (volume_test_objects \"%s\" (players)) (unit_kill (unit (list_get (players) 0))))\n",
-				ms->volumes[i].name);
+			for (pi = 0; pi < 4; pi++)
+			{
+				hsa_printf(&a, "  (if (and (> (list_count (players)) %d) (volume_test_object \"%s\" (unit (list_get (players) %d)))) (unit_kill (unit (list_get (players) %d))))\n",
+					pi, ms->volumes[i].name, pi, pi);
+			}
 		}
 		hsa_printf(&a, ")\n");
 	}
@@ -775,6 +885,508 @@ size_t openforge_hs_generate_source(
 				}
 			}
 			hsa_printf(&a, ")\n");
+		}
+	}
+
+	/* 6b. Game Mode Foundation Scripts (Firefight / Zombies Survival) */
+	if (ms->map_mode == OF_MODE_FIREFIGHT)
+	{
+		int max_w = (ms->wave_count > 0 && ms->wave_count <= 20) ? ms->wave_count : 20;
+		int w;
+		hsa_printf(&a, "\n; --- OpenForge Firefight Foundation ---\n");
+		hsa_printf(&a, "(global real ff_wave 0.0)\n");
+		hsa_printf(&a, "(global real ff_score 0.0)\n");
+		hsa_printf(&a, "(script static void of_ff_show_wave\n");
+		for (w = 1; w <= 20; w++)
+			hsa_printf(&a, "  (if (= ff_wave %d.0) (hud_set_objective_text hmt_ff_wave_%02d))\n", w, w);
+		hsa_printf(&a, "  (if (> ff_wave 20.0) (hud_set_objective_text hmt_wave_hi))\n");
+		hsa_printf(&a, ")\n");
+
+		hsa_printf(&a, "(script continuous of_firefight_loop\n");
+		if (!ms->endless_mode)
+		{
+			hsa_printf(&a, "  (if (>= ff_wave %d.0)\n", max_w);
+			hsa_printf(&a, "    (begin\n");
+			hsa_printf(&a, "      (hud_set_objective_text hmt_ff_victory)\n");
+			if (ms->scenario_type_override == 0)
+				hsa_printf(&a, "      (game_won)\n");
+			hsa_printf(&a, "      (sleep_until false 30)\n");
+			hsa_printf(&a, "    )\n");
+			hsa_printf(&a, "  )\n");
+		}
+		hsa_printf(&a, "  (set ff_wave (+ ff_wave 1.0))\n");
+		hsa_printf(&a, "  (of_ff_show_wave)\n");
+		for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+		{
+			if (!ms->encounters[i].active) continue;
+			hsa_printf(&a, "  (of_spawn_enc_%02d)\n", i);
+			hsa_printf(&a, "  (ai_magically_see_players ");
+			hsa_emit_quoted(&a, ms->encounters[i].name);
+			hsa_printf(&a, ")\n");
+		}
+		hsa_printf(&a, "  (sleep 90)\n");
+		{
+			int any_e = 0;
+			for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+				if (ms->encounters[i].active) any_e++;
+			if (any_e == 1)
+			{
+				for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+				{
+					if (!ms->encounters[i].active) continue;
+					hsa_printf(&a, "  (sleep_until (<= (ai_living_count ");
+					hsa_emit_quoted(&a, ms->encounters[i].name);
+					hsa_printf(&a, ") 0) 30)\n");
+					break;
+				}
+			}
+			else if (any_e > 1)
+			{
+				hsa_printf(&a, "  (sleep_until (and");
+				for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+				{
+					if (!ms->encounters[i].active) continue;
+					hsa_printf(&a, " (<= (ai_living_count ");
+					hsa_emit_quoted(&a, ms->encounters[i].name);
+					hsa_printf(&a, ") 0)");
+				}
+				hsa_printf(&a, ") 30)\n");
+			}
+		}
+		hsa_printf(&a, "  (set ff_score (+ ff_score 250.0))\n");
+		hsa_printf(&a, "  (sleep 150)\n");
+		hsa_printf(&a, ")\n");
+	}
+	else if (ms->map_mode == OF_MODE_ZOMBIES)
+	{
+		static int const s_pts_tiers[17] = {
+			0, 100, 200, 300, 400, 500, 600, 700, 750, 900, 950, 1200, 1500, 2000, 2500, 3000, 5000
+		};
+		int start_pts = (ms->z_start_points > 0) ? ms->z_start_points : 500;
+		int kill_pts = (ms->z_kill_points > 0) ? ms->z_kill_points : 100;
+		int wave_bonus = (ms->z_wave_bonus > 0) ? ms->z_wave_bonus : 500;
+		int boss_int = (ms->z_boss_interval >= 2) ? ms->z_boss_interval : 5;
+		int max_w = (ms->wave_count > 0 && ms->wave_count <= 20) ? ms->wave_count : 10;
+		int enc_list[OPENFORGE_MAX_ENCOUNTERS];
+		int enc_count = 0;
+		int boss_encs[OPENFORGE_MAX_ENCOUNTERS], boss_cnt = 0;
+		int z1_encs[OPENFORGE_MAX_ENCOUNTERS], z1_cnt = 0;
+		int z2_encs[OPENFORGE_MAX_ENCOUNTERS], z2_cnt = 0;
+		int z3_encs[OPENFORGE_MAX_ENCOUNTERS], z3_cnt = 0;
+		int w, p;
+		int has_pwr_switch = 0;
+
+		for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+		{
+			if (ms->z_stations[i].active && ms->z_stations[i].kind == OF_ZST_POWER_SWITCH)
+			{
+				has_pwr_switch = 1;
+				break;
+			}
+		}
+
+		for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS; i++)
+		{
+			if (!ms->encounters[i].active) continue;
+			enc_list[enc_count++] = i;
+			if (strstr(ms->encounters[i].name, "boss"))
+				boss_encs[boss_cnt++] = i;
+			else if (strstr(ms->encounters[i].name, "zone3"))
+				z3_encs[z3_cnt++] = i;
+			else if (strstr(ms->encounters[i].name, "zone2") || z1_cnt > 0)
+				z2_encs[z2_cnt++] = i;
+			else
+				z1_encs[z1_cnt++] = i;
+		}
+
+		hsa_printf(&a, "\n; --- OpenForge Zombies Survival Foundation (100%% Vanilla CE) ---\n");
+		hsa_printf(&a, "(global real z_points %d.0)\n", start_pts);
+		hsa_printf(&a, "(global real z_wave 0.0)\n");
+		hsa_printf(&a, "(global real z_prev_alive 0.0)\n");
+		hsa_printf(&a, "(global real z_cur_alive 0.0)\n");
+		hsa_printf(&a, "(global real z_boss_ctr 0.0)\n");
+		hsa_printf(&a, "(global short z_power %d)\n", has_pwr_switch ? 0 : 1);
+		hsa_printf(&a, "(global short z_zone2 0)\n");
+		hsa_printf(&a, "(global short z_zone3 0)\n");
+		hsa_printf(&a, "(global short z_rng 1)\n");
+		hsa_printf(&a, "(global short z_jug 0)\n");
+		for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+		{
+			if (ms->z_stations[i].active && ms->z_stations[i].kind == OF_ZST_BARRICADE)
+				hsa_printf(&a, "(global real z_bar%d_hp 3.0)\n", i);
+		}
+
+		/* Vanilla HUD Points & Wave Readout Helpers */
+		hsa_printf(&a, "(script static void of_z_refresh_pts\n");
+		for (p = 0; p < 17; p++)
+			hsa_printf(&a, "  (if (>= z_points %d.0) (hud_set_help_text hmt_pts_%d))\n", s_pts_tiers[p], s_pts_tiers[p]);
+		hsa_printf(&a, ")\n");
+
+		hsa_printf(&a, "(script static void of_z_show_wave\n");
+		for (w = 1; w <= 20; w++)
+			hsa_printf(&a, "  (if (= z_wave %d.0) (hud_set_objective_text hmt_wave_%02d))\n", w, w);
+		hsa_printf(&a, "  (if (> z_wave 20.0) (hud_set_objective_text hmt_wave_hi))\n");
+		hsa_printf(&a, ")\n");
+
+		hsa_printf(&a, "(script static real of_z_total_alive\n");
+		if (enc_count == 0)
+		{
+			hsa_printf(&a, "  0.0\n");
+		}
+		else if (enc_count == 1)
+		{
+			hsa_printf(&a, "  (+ (ai_living_count ");
+			hsa_emit_quoted(&a, ms->encounters[enc_list[0]].name);
+			hsa_printf(&a, ") 0.0)\n");
+		}
+		else
+		{
+			int ei;
+			hsa_printf(&a, "  (+");
+			for (ei = 0; ei < enc_count; ei++)
+			{
+				hsa_printf(&a, " (ai_living_count ");
+				hsa_emit_quoted(&a, ms->encounters[enc_list[ei]].name);
+				hsa_printf(&a, ")");
+			}
+			hsa_printf(&a, ")\n");
+		}
+		hsa_printf(&a, ")\n");
+
+		/* Per-kill mid-wave points tracker */
+		if (enc_count > 0)
+		{
+			hsa_printf(&a, "(script continuous of_zombies_kill_tracker\n");
+			hsa_printf(&a, "  (sleep 10)\n");
+			hsa_printf(&a, "  (set z_cur_alive (of_z_total_alive))\n");
+			hsa_printf(&a, "  (if (< z_cur_alive z_prev_alive)\n");
+			hsa_printf(&a, "    (begin\n");
+			hsa_printf(&a, "      (set z_points (+ z_points (* (- z_prev_alive z_cur_alive) %d.0)))\n", kill_pts);
+			hsa_printf(&a, "      (of_z_refresh_pts)\n");
+			hsa_printf(&a, "    )\n");
+			hsa_printf(&a, "  )\n");
+			hsa_printf(&a, "  (set z_prev_alive z_cur_alive)\n");
+			hsa_printf(&a, ")\n");
+		}
+
+		/* Per-station interactive logic */
+		for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+		{
+			struct openforge_zombie_station const *st = &ms->z_stations[i];
+			if (!st->active)
+				continue;
+
+			if (st->kind == OF_ZST_BARRICADE)
+			{
+				/* Multi-encounter zombie teardown watcher when enemies approach z_barN_tv */
+				if (enc_count > 0)
+				{
+					int ei;
+					hsa_printf(&a, "(script continuous z_bar_dmg_%d\n", i);
+					hsa_printf(&a, "  (sleep 60)\n");
+					if (enc_count == 1)
+					{
+						hsa_printf(&a, "  (if (and (> z_bar%d_hp 0.0) (volume_test_objects \"z_bar%d_tv\" (ai_actors ", i, i);
+						hsa_emit_quoted(&a, ms->encounters[enc_list[0]].name);
+						hsa_printf(&a, ")))\n");
+					}
+					else
+					{
+						hsa_printf(&a, "  (if (and (> z_bar%d_hp 0.0) (or", i);
+						for (ei = 0; ei < enc_count && ei < 4; ei++)
+						{
+							hsa_printf(&a, " (volume_test_objects \"z_bar%d_tv\" (ai_actors ", i);
+							hsa_emit_quoted(&a, ms->encounters[enc_list[ei]].name);
+							hsa_printf(&a, "))");
+						}
+						hsa_printf(&a, "))\n");
+					}
+					hsa_printf(&a, "    (begin\n");
+					hsa_printf(&a, "      (set z_bar%d_hp (- z_bar%d_hp 1.0))\n", i, i);
+					hsa_printf(&a, "      (if (= z_bar%d_hp 2.0) (object_destroy z_bar%d_p3))\n", i, i);
+					hsa_printf(&a, "      (if (= z_bar%d_hp 1.0) (object_destroy z_bar%d_p2))\n", i, i);
+					hsa_printf(&a, "      (if (= z_bar%d_hp 0.0) (object_destroy z_bar%d_p1))\n", i, i);
+					hsa_printf(&a, "      (sleep 90)\n");
+					hsa_printf(&a, "    )\n");
+					hsa_printf(&a, "  )\n");
+					hsa_printf(&a, ")\n");
+				}
+				/* Player repair switch */
+				hsa_printf(&a, "(script continuous z_bar_rep_%d\n", i);
+				hsa_printf(&a, "  (sleep 5)\n");
+				hsa_printf(&a, "  (if (>= (device_get_position z_bar%d_ctrl) 0.5)\n", i);
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (device_set_position_immediate z_bar%d_ctrl 0.0)\n", i);
+				hsa_printf(&a, "      (if (< z_bar%d_hp 3.0)\n", i);
+				hsa_printf(&a, "        (begin\n");
+				hsa_printf(&a, "          (set z_bar%d_hp (+ z_bar%d_hp 1.0))\n", i, i);
+				hsa_printf(&a, "          (if (= z_bar%d_hp 1.0) (object_create_anew z_bar%d_p1))\n", i, i);
+				hsa_printf(&a, "          (if (= z_bar%d_hp 2.0) (object_create_anew z_bar%d_p2))\n", i, i);
+				hsa_printf(&a, "          (if (= z_bar%d_hp 3.0) (object_create_anew z_bar%d_p3))\n", i, i);
+				hsa_printf(&a, "          (set z_points (+ z_points 10.0))\n");
+				hsa_printf(&a, "          (hud_set_help_text hmt_repair)\n");
+				hsa_printf(&a, "          (sleep 45)\n");
+				hsa_printf(&a, "          (of_z_refresh_pts)\n");
+				hsa_printf(&a, "        )\n");
+				hsa_printf(&a, "      )\n");
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+				hsa_printf(&a, ")\n");
+			}
+			else if (st->kind == OF_ZST_BUY_DOOR)
+			{
+				int cost = (st->cost > 0) ? st->cost : 750;
+				hsa_printf(&a, "(script continuous z_door_buy_%d\n", i);
+				hsa_printf(&a, "  (sleep 5)\n");
+				hsa_printf(&a, "  (if (>= (device_get_position z_door%d_ctrl) 0.5)\n", i);
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (device_set_position_immediate z_door%d_ctrl 0.0)\n", i);
+				hsa_printf(&a, "      (if (>= z_points %d.0)\n", cost);
+				hsa_printf(&a, "        (begin\n");
+				hsa_printf(&a, "          (set z_points (- z_points %d.0))\n", cost);
+				hsa_printf(&a, "          (device_set_position z_door%d_mach 1.0)\n", i);
+				hsa_printf(&a, "          (device_set_power z_door%d_ctrl 0.0)\n", i);
+				if (st->zone_id >= 3)
+					hsa_printf(&a, "          (set z_zone3 1)\n");
+				else
+					hsa_printf(&a, "          (set z_zone2 1)\n");
+				hsa_printf(&a, "          (hud_set_help_text hmt_door_open)\n");
+				hsa_printf(&a, "          (sleep 45)\n");
+				hsa_printf(&a, "          (of_z_refresh_pts)\n");
+				hsa_printf(&a, "        )\n");
+				hsa_printf(&a, "        (begin (hud_set_help_text hmt_no_points) (sleep 45) (of_z_refresh_pts))\n");
+				hsa_printf(&a, "      )\n");
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+				hsa_printf(&a, ")\n");
+			}
+			else if (st->kind == OF_ZST_WALL_BUY)
+			{
+				int cost = (st->cost > 0) ? st->cost : 500;
+				hsa_printf(&a, "(script continuous z_wb_buy_%d\n", i);
+				hsa_printf(&a, "  (sleep 5)\n");
+				hsa_printf(&a, "  (if (>= (device_get_position z_wb%d_ctrl) 0.5)\n", i);
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (device_set_position_immediate z_wb%d_ctrl 0.0)\n", i);
+				hsa_printf(&a, "      (if (>= z_points %d.0)\n", cost);
+				hsa_printf(&a, "        (begin\n");
+				hsa_printf(&a, "          (set z_points (- z_points %d.0))\n", cost);
+				hsa_printf(&a, "          (object_create_anew z_wb%d_weap)\n", i);
+				hsa_printf(&a, "          (hud_set_help_text hmt_wallbuy)\n");
+				hsa_printf(&a, "          (sleep 45)\n");
+				hsa_printf(&a, "          (of_z_refresh_pts)\n");
+				hsa_printf(&a, "        )\n");
+				hsa_printf(&a, "        (begin (hud_set_help_text hmt_no_points) (sleep 45) (of_z_refresh_pts))\n");
+				hsa_printf(&a, "      )\n");
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+				hsa_printf(&a, ")\n");
+			}
+			else if (st->kind == OF_ZST_MYSTERY_BOX)
+			{
+				int cost = (st->cost > 0) ? st->cost : 950;
+				hsa_printf(&a, "(script continuous z_mbox_%d\n", i);
+				hsa_printf(&a, "  (sleep 5)\n");
+				hsa_printf(&a, "  (if (>= (device_get_position z_mbox%d_ctrl) 0.5)\n", i);
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (device_set_position_immediate z_mbox%d_ctrl 0.0)\n", i);
+				hsa_printf(&a, "      (if (>= z_points %d.0)\n", cost);
+				hsa_printf(&a, "        (begin\n");
+				hsa_printf(&a, "          (set z_points (- z_points %d.0))\n", cost);
+				hsa_printf(&a, "          (begin_random (set z_rng 1) (set z_rng 2) (set z_rng 3) (set z_rng 4) (set z_rng 5))\n");
+				hsa_printf(&a, "          (if (= z_rng 1) (object_create_anew z_mbox%d_w1))\n", i);
+				hsa_printf(&a, "          (if (= z_rng 2) (object_create_anew z_mbox%d_w2))\n", i);
+				hsa_printf(&a, "          (if (= z_rng 3) (object_create_anew z_mbox%d_w3))\n", i);
+				hsa_printf(&a, "          (if (= z_rng 4) (object_create_anew z_mbox%d_w4))\n", i);
+				hsa_printf(&a, "          (if (= z_rng 5) (object_create_anew z_mbox%d_w5))\n", i);
+				hsa_printf(&a, "          (hud_set_help_text hmt_mbox)\n");
+				hsa_printf(&a, "          (sleep 45)\n");
+				hsa_printf(&a, "          (of_z_refresh_pts)\n");
+				hsa_printf(&a, "        )\n");
+				hsa_printf(&a, "        (begin (hud_set_help_text hmt_no_points) (sleep 45) (of_z_refresh_pts))\n");
+				hsa_printf(&a, "      )\n");
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+				hsa_printf(&a, ")\n");
+			}
+			else if (st->kind == OF_ZST_POWER_SWITCH)
+			{
+				hsa_printf(&a, "(script continuous z_pwr_%d\n", i);
+				hsa_printf(&a, "  (sleep 5)\n");
+				hsa_printf(&a, "  (if (and (= z_power 0) (>= (device_get_position z_pwr%d_ctrl) 0.5))\n", i);
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (set z_power 1)\n");
+				hsa_printf(&a, "      (device_set_power z_pwr%d_ctrl 0.0)\n", i);
+				hsa_printf(&a, "      (hud_set_help_text hmt_power_on)\n");
+				hsa_printf(&a, "      (sleep 60)\n");
+				hsa_printf(&a, "      (of_z_refresh_pts)\n");
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+				hsa_printf(&a, ")\n");
+			}
+			else if (st->kind == OF_ZST_JUGGERNOG || st->kind == OF_ZST_RESUPPLY)
+			{
+				int cost = (st->cost > 0) ? st->cost : 2500;
+				int pi;
+				hsa_printf(&a, "(script continuous z_perk_%d\n", i);
+				hsa_printf(&a, "  (sleep 5)\n");
+				hsa_printf(&a, "  (if (>= (device_get_position z_perk%d_ctrl) 0.5)\n", i);
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (device_set_position_immediate z_perk%d_ctrl 0.0)\n", i);
+				hsa_printf(&a, "      (if (= z_power 0)\n");
+				hsa_printf(&a, "        (begin (hud_set_help_text hmt_need_power) (sleep 45) (of_z_refresh_pts))\n");
+				hsa_printf(&a, "        (if (and (= z_jug 0) (>= z_points %d.0))\n", cost);
+				hsa_printf(&a, "          (begin\n");
+				hsa_printf(&a, "            (set z_points (- z_points %d.0))\n", cost);
+				hsa_printf(&a, "            (set z_jug 1)\n");
+				hsa_printf(&a, "            (device_set_power z_perk%d_ctrl 0.0)\n", i);
+				for (pi = 0; pi < 4; pi++)
+				{
+					hsa_printf(&a, "            (if (> (list_count (players)) %d)\n", pi);
+					hsa_printf(&a, "              (begin\n");
+					hsa_printf(&a, "                (unit_set_maximum_vitality (unit (list_get (players) %d)) 150.0 150.0)\n", pi);
+					hsa_printf(&a, "                (unit_set_current_vitality (unit (list_get (players) %d)) 150.0 150.0)\n", pi);
+					hsa_printf(&a, "              )\n");
+					hsa_printf(&a, "            )\n");
+				}
+				hsa_printf(&a, "            (hud_set_help_text hmt_perk_jug)\n");
+				hsa_printf(&a, "            (sleep 45)\n");
+				hsa_printf(&a, "            (of_z_refresh_pts)\n");
+				hsa_printf(&a, "          )\n");
+				hsa_printf(&a, "          (begin (hud_set_help_text hmt_no_points) (sleep 45) (of_z_refresh_pts))\n");
+				hsa_printf(&a, "        )\n");
+				hsa_printf(&a, "      )\n");
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+				hsa_printf(&a, ")\n");
+			}
+		}
+
+		/* Continuous escalating Zombie wave loop */
+		hsa_printf(&a, "(script continuous of_zombies_waves\n");
+		if (!ms->endless_mode)
+		{
+			hsa_printf(&a, "  (if (>= z_wave %d.0)\n", max_w);
+			hsa_printf(&a, "    (begin\n");
+			hsa_printf(&a, "      (hud_set_objective_text hmt_victory)\n");
+			if (ms->scenario_type_override == 0)
+				hsa_printf(&a, "      (game_won)\n");
+			hsa_printf(&a, "      (sleep_until false 30)\n");
+			hsa_printf(&a, "    )\n");
+			hsa_printf(&a, "  )\n");
+		}
+		hsa_printf(&a, "  (set z_wave (+ z_wave 1.0))\n");
+		hsa_printf(&a, "  (set z_boss_ctr (+ z_boss_ctr 1.0))\n");
+		hsa_printf(&a, "  (show_hud_help_text true)\n");
+		hsa_printf(&a, "  (of_z_refresh_pts)\n");
+		if (boss_cnt > 0)
+		{
+			int bi;
+			hsa_printf(&a, "  (if (>= z_boss_ctr %d.0)\n", boss_int);
+			hsa_printf(&a, "    (begin\n");
+			hsa_printf(&a, "      (set z_boss_ctr 0.0)\n");
+			hsa_printf(&a, "      (hud_set_objective_text hmt_boss_wave)\n");
+			for (bi = 0; bi < boss_cnt; bi++)
+			{
+				hsa_printf(&a, "      (of_spawn_enc_%02d)\n", boss_encs[bi]);
+				hsa_printf(&a, "      (ai_magically_see_players ");
+				hsa_emit_quoted(&a, ms->encounters[boss_encs[bi]].name);
+				hsa_printf(&a, ")\n");
+			}
+			hsa_printf(&a, "    )\n");
+			hsa_printf(&a, "    (of_z_show_wave)\n");
+			hsa_printf(&a, "  )\n");
+		}
+		else
+		{
+			hsa_printf(&a, "  (of_z_show_wave)\n");
+		}
+
+		if (enc_count > 0)
+		{
+			int ei;
+			for (ei = 0; ei < z1_cnt; ei++)
+			{
+				hsa_printf(&a, "  (of_spawn_enc_%02d)\n", z1_encs[ei]);
+				hsa_printf(&a, "  (ai_magically_see_players ");
+				hsa_emit_quoted(&a, ms->encounters[z1_encs[ei]].name);
+				hsa_printf(&a, ")\n");
+			}
+			for (ei = 0; ei < z2_cnt; ei++)
+			{
+				hsa_printf(&a, "  (if (= z_zone2 1) (begin (of_spawn_enc_%02d) (ai_magically_see_players ", z2_encs[ei]);
+				hsa_emit_quoted(&a, ms->encounters[z2_encs[ei]].name);
+				hsa_printf(&a, ")))\n");
+			}
+			for (ei = 0; ei < z3_cnt; ei++)
+			{
+				hsa_printf(&a, "  (if (= z_zone3 1) (begin (of_spawn_enc_%02d) (ai_magically_see_players ", z3_encs[ei]);
+				hsa_emit_quoted(&a, ms->encounters[z3_encs[ei]].name);
+				hsa_printf(&a, ")))\n");
+			}
+			if (z1_cnt > 0)
+			{
+				hsa_printf(&a, "  (sleep 60)\n");
+				/* Escalating mid-wave reinforcement on wave 3+ */
+				hsa_printf(&a, "  (if (>= z_wave 3.0)\n");
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (sleep_until (<= (of_z_total_alive) 2.0) 15)\n");
+				for (ei = 0; ei < z1_cnt; ei++)
+				{
+					hsa_printf(&a, "      (of_spawn_enc_%02d)\n", z1_encs[ei]);
+					hsa_printf(&a, "      (ai_magically_see_players ");
+					hsa_emit_quoted(&a, ms->encounters[z1_encs[ei]].name);
+					hsa_printf(&a, ")\n");
+				}
+				hsa_printf(&a, "      (sleep 30)\n");
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+				/* Extra reinforcement surge on wave 6+ */
+				hsa_printf(&a, "  (if (>= z_wave 6.0)\n");
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (sleep_until (<= (of_z_total_alive) 2.0) 15)\n");
+				for (ei = 0; ei < z1_cnt; ei++)
+				{
+					hsa_printf(&a, "      (of_spawn_enc_%02d)\n", z1_encs[ei]);
+					hsa_printf(&a, "      (ai_magically_see_players ");
+					hsa_emit_quoted(&a, ms->encounters[z1_encs[ei]].name);
+					hsa_printf(&a, ")\n");
+				}
+				hsa_printf(&a, "      (sleep 30)\n");
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+			}
+			else
+			{
+				hsa_printf(&a, "  (sleep 60)\n");
+			}
+			hsa_printf(&a, "  (sleep_until (<= (of_z_total_alive) 0.0) 30)\n");
+		}
+		else
+		{
+			hsa_printf(&a, "  (sleep 180)\n");
+		}
+		hsa_printf(&a, "  (set z_points (+ z_points %d.0))\n", wave_bonus);
+		hsa_printf(&a, "  (of_z_refresh_pts)\n");
+		hsa_printf(&a, "  (sleep 150)\n");
+		hsa_printf(&a, ")\n");
+	}
+
+	/* 6b. Active Community Script Profile Template (.ofprofile) */
+	if (ms->map_mode == OF_MODE_CUSTOM_PROFILE)
+	{
+		struct openforge_profile const *prof = openforge_profiles_active_for_map();
+		if (prof && prof->valid && prof->script_source[0])
+		{
+			char *exp_buf = (char *)calloc(1, OF_PROFILE_SCRIPT_CAP + 4096u);
+			if (exp_buf)
+			{
+				if (openforge_profiles_expand_script(prof, exp_buf, OF_PROFILE_SCRIPT_CAP + 4096u, NULL, 0) > 0)
+				{
+					hsa_printf(&a, "\n; OpenForge Script Profile: %s (%s)\n%s\n", prof->name, prof->id, exp_buf);
+				}
+				free(exp_buf);
+			}
 		}
 	}
 
@@ -1065,7 +1677,14 @@ static int parse_all_forms(char const *src, struct hs_sexpr ***out_forms, int *o
 	return 1;
 }
 
-static void count_ast_stats(struct hs_sexpr const *e, int32_t *nodes, int *err_denied, char *err_buf, size_t err_sz)
+static void count_ast_stats(
+	struct hs_sexpr const *e,
+	char const *const *declared_scripts,
+	int declared_script_count,
+	int32_t *nodes,
+	int *err_denied,
+	char *err_buf,
+	size_t err_sz)
 {
 	int i;
 	if (!e || *err_denied) return;
@@ -1076,17 +1695,36 @@ static void count_ast_stats(struct hs_sexpr const *e, int32_t *nodes, int *err_d
 		{
 			if (i == 0 && !e->children[0]->is_list && e->children[0]->atom)
 			{
-				if (is_denied_name(e->children[0]->atom, s_denied_funcs))
+				char const *fn = e->children[0]->atom;
+				if (_stricmp(fn, "global") != 0 && _stricmp(fn, "script") != 0)
 				{
-					*err_denied = 1;
-					if (err_buf)
-						snprintf(err_buf, err_sz, "line %d: '%s' is denied in vanilla OpenCE maps",
-							e->line, e->children[0]->atom);
-					return;
+					int known = (hs_find_function_by_name(fn) != NONE);
+					int s;
+					for (s = 0; !known && s < declared_script_count; s++)
+					{
+						if (declared_scripts[s] && _stricmp(fn, declared_scripts[s]) == 0)
+							known = 1;
+					}
+					if (is_denied_func_name(fn))
+					{
+						*err_denied = 1;
+						if (err_buf)
+							snprintf(err_buf, err_sz, "line %d: '%s' is denied in vanilla OpenCE maps",
+								e->line, fn);
+						return;
+					}
+					if (!known)
+					{
+						*err_denied = 1;
+						if (err_buf)
+							snprintf(err_buf, err_sz, "line %d: unknown HaloScript function/script '%s'",
+								e->line, fn);
+						return;
+					}
 				}
 				continue;
 			}
-			count_ast_stats(e->children[i], nodes, err_denied, err_buf, err_sz);
+			count_ast_stats(e->children[i], declared_scripts, declared_script_count, nodes, err_denied, err_buf, err_sz);
 		}
 	}
 	else
@@ -1114,6 +1752,8 @@ int openforge_hs_validate_source_safety(
 	int fcnt = 0, i;
 	int32_t est_nodes = 0, est_scripts = 0, est_globals = 0;
 	int denied = 0;
+	char const *declared_scripts[HS_MAX_SCRIPTS];
+	int declared_script_count = 0;
 
 	s_hs_last_error[0] = '\0';
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
@@ -1121,6 +1761,33 @@ int openforge_hs_validate_source_safety(
 	{
 		if (err_buf) snprintf(err_buf, err_sz, "%s", s_hs_last_error);
 		return 0;
+	}
+
+	/* Collect all user script names first so forward script calls pass strict check */
+	for (i = 0; i < fcnt; i++)
+	{
+		struct hs_sexpr const *f = forms[i];
+		if (!f->is_list || f->child_count < 3 || !f->children[0]->atom)
+			continue;
+		if (_stricmp(f->children[0]->atom, "script") == 0 && declared_script_count < HS_MAX_SCRIPTS)
+		{
+			int name_idx = 2;
+			if (f->children[1]->atom && _stricmp(f->children[1]->atom, "static") == 0 && f->child_count >= 4)
+			{
+				if (f->children[2]->atom &&
+					(_stricmp(f->children[2]->atom, "void") == 0 ||
+					 _stricmp(f->children[2]->atom, "boolean") == 0 ||
+					 _stricmp(f->children[2]->atom, "short") == 0 ||
+					 _stricmp(f->children[2]->atom, "long") == 0 ||
+					 _stricmp(f->children[2]->atom, "real") == 0 ||
+					 _stricmp(f->children[2]->atom, "string") == 0))
+				{
+					name_idx = 3;
+				}
+			}
+			if (name_idx < f->child_count && !f->children[name_idx]->is_list && f->children[name_idx]->atom)
+				declared_scripts[declared_script_count++] = f->children[name_idx]->atom;
+		}
 	}
 
 	for (i = 0; i < fcnt && !denied; i++)
@@ -1132,7 +1799,7 @@ int openforge_hs_validate_source_safety(
 			est_globals++;
 		else if (_stricmp(f->children[0]->atom, "script") == 0)
 			est_scripts++;
-		count_ast_stats(f, &est_nodes, &denied, s_hs_last_error, sizeof(s_hs_last_error));
+		count_ast_stats(f, declared_scripts, declared_script_count, &est_nodes, &denied, s_hs_last_error, sizeof(s_hs_last_error));
 	}
 
 	for (i = 0; i < fcnt; i++) sexpr_free(forms[i]);
@@ -1148,9 +1815,9 @@ int openforge_hs_validate_source_safety(
 		if (err_buf) snprintf(err_buf, err_sz, "%s", s_hs_last_error);
 		return 0;
 	}
-	if (est_nodes > HS_MAX_NODES - 16)
+	if (est_nodes > HS_MAX_NODES - 64)
 	{
-		snprintf(s_hs_last_error, sizeof(s_hs_last_error), "HaloScript node count %ld exceeds %d", (long)est_nodes, HS_MAX_NODES);
+		snprintf(s_hs_last_error, sizeof(s_hs_last_error), "HaloScript node count %ld exceeds safe ceiling %d", (long)est_nodes, HS_MAX_NODES - 64);
 		if (err_buf) snprintf(err_buf, err_sz, "%s", s_hs_last_error);
 		return 0;
 	}
@@ -1276,6 +1943,40 @@ static int32_t hc_find_scenario_block_name(
 	for (i = 0; i < cnt; i++)
 	{
 		char const *nm = (char const *)(c->out->data + arr_foff + (uint32_t)i * elem_sz + name_off);
+		if (_stricmp(nm, target) == 0)
+			return i;
+	}
+	return -1;
+}
+
+static int32_t hc_find_hud_message(struct hs_comp_ctx const *c, char const *target)
+{
+	uint32_t hmt_handle = hs_r32(c->out->data + c->scnr_foff + (uint32_t)offsetof(struct scenario, hud_messages) + 0x0Cu);
+	uint32_t tag_cnt, inst_off, def_va, def_foff;
+	int32_t msg_cnt, i;
+	uint32_t msg_va, msg_arr;
+	if (!target || !target[0] || hmt_handle == 0xFFFFFFFFu)
+		return -1;
+	tag_cnt = hs_r32(c->out->data + c->tag_data_offset + 0x0Cu);
+	if ((hmt_handle & 0xFFFFu) >= tag_cnt)
+		return -1;
+	inst_off = c->tag_data_offset + 0x28u + (hmt_handle & 0xFFFFu) * 32u;
+	def_va = hs_r32(c->out->data + inst_off + 0x14u);
+	if (def_va < OF_CE_TAG_BASE)
+		return -1;
+	def_foff = c->tag_data_offset + (def_va - OF_CE_TAG_BASE);
+	if (def_foff + 0x2Cu > c->out->size)
+		return -1;
+	msg_cnt = hs_rs32(c->out->data + def_foff + 0x20u);
+	msg_va = hs_r32(c->out->data + def_foff + 0x24u);
+	if (msg_cnt <= 0 || msg_va < OF_CE_TAG_BASE)
+		return -1;
+	msg_arr = c->tag_data_offset + (msg_va - OF_CE_TAG_BASE);
+	if (msg_arr + (uint32_t)msg_cnt * 0x40u > c->out->size)
+		return -1;
+	for (i = 0; i < msg_cnt; i++)
+	{
+		char const *nm = (char const *)(c->out->data + msg_arr + (uint32_t)i * 0x40u);
 		if (_stricmp(nm, target) == 0)
 			return i;
 	}
@@ -1514,43 +2215,82 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		n->string_offset = n->data;
 		break;
 	case _hs_type_script:
-		n->short_value = hc_find_scen_script(c, s);
+	{
+		short idx = hc_find_scen_script(c, s);
+		if (idx == NONE) { n->data = NONE; snprintf(c->err, sizeof(c->err), "line %d: unresolved script '%s'", e->line, s); return NONE; }
+		n->short_value = idx;
 		break;
+	}
 	case _hs_type_trigger_volume:
-		n->short_value = (short)hc_find_scenario_block_name(
-			c, (uint32_t)offsetof(struct scenario, trigger_volumes), 0x60u, 0x04u, s);
+	{
+		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, trigger_volumes), 0x60u, 0x04u, s);
+		if (idx < 0) { n->data = NONE; snprintf(c->err, sizeof(c->err), "line %d: unresolved trigger volume '%s'", e->line, s); return NONE; }
+		n->short_value = (short)idx;
 		break;
+	}
 	case _hs_type_cutscene_flag:
-		n->short_value = (short)hc_find_scenario_block_name(
-			c, (uint32_t)offsetof(struct scenario, cutscene_flags), 0x5Cu, 0x04u, s);
+	{
+		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, cutscene_flags), 0x5Cu, 0x04u, s);
+		if (idx < 0) { n->data = NONE; snprintf(c->err, sizeof(c->err), "line %d: unresolved cutscene flag '%s'", e->line, s); return NONE; }
+		n->short_value = (short)idx;
 		break;
+	}
 	case _hs_type_cutscene_camera_point:
-		n->short_value = (short)hc_find_scenario_block_name(
-			c, (uint32_t)offsetof(struct scenario, cutscene_camera_points), 0x68u, 0x04u, s);
+	{
+		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, cutscene_camera_points), 0x68u, 0x04u, s);
+		if (idx < 0) { n->data = NONE; snprintf(c->err, sizeof(c->err), "line %d: unresolved camera point '%s'", e->line, s); return NONE; }
+		n->short_value = (short)idx;
 		break;
+	}
 	case _hs_type_cutscene_title:
-		n->short_value = (short)hc_find_scenario_block_name(
-			c, (uint32_t)offsetof(struct scenario, cutscene_chapter_titles), 0x60u, 0x04u, s);
+	{
+		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, cutscene_chapter_titles), 0x60u, 0x04u, s);
+		n->data = (idx < 0) ? NONE : (long)idx;
 		break;
+	}
 	case _hs_type_cutscene_recording:
-		n->short_value = (short)hc_find_scenario_block_name(
-			c, (uint32_t)offsetof(struct scenario, recorded_animations), 0x40u, 0x00u, s);
+	{
+		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, recorded_animations), 0x40u, 0x00u, s);
+		if (idx < 0) { n->data = NONE; snprintf(c->err, sizeof(c->err), "line %d: unresolved recording '%s'", e->line, s); return NONE; }
+		n->short_value = (short)idx;
 		break;
+	}
 	case _hs_type_device_group:
-		n->short_value = (short)hc_find_scenario_block_name(
-			c, (uint32_t)offsetof(struct scenario, device_groups), 0x34u, 0x00u, s);
+	{
+		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, device_groups), 0x34u, 0x00u, s);
+		n->data = (idx < 0) ? NONE : (long)idx;
 		break;
+	}
+	case _hs_type_hud_message:
+	{
+		int32_t idx = hc_find_hud_message(c, s);
+		n->data = (idx < 0) ? NONE : (long)idx;
+		break;
+	}
 	case _hs_type_ai:
-		n->data = hc_find_ai_ref(c, s);
+	{
+		int32_t aidx = hc_find_ai_ref(c, s);
+		if (aidx == NONE && s[0] && _stricmp(s, "none") != 0)
+		{
+			n->data = NONE;
+			snprintf(c->err, sizeof(c->err), "line %d: unresolved AI reference '%s'", e->line, s);
+			return NONE;
+		}
+		n->data = aidx;
 		break;
+	}
 	case _hs_type_ai_command_list:
-		n->short_value = (short)hc_find_scenario_block_name(
-			c, (uint32_t)offsetof(struct scenario, ai_command_lists), 0x60u, 0x00u, s);
+	{
+		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, ai_command_lists), 0x60u, 0x00u, s);
+		n->data = (idx < 0) ? NONE : (long)idx;
 		break;
+	}
 	case _hs_type_conversation:
-		n->short_value = (short)hc_find_scenario_block_name(
-			c, (uint32_t)offsetof(struct scenario, ai_conversations), 0x74u, 0x00u, s);
+	{
+		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, ai_conversations), 0x74u, 0x00u, s);
+		n->data = (idx < 0) ? NONE : (long)idx;
 		break;
+	}
 	default:
 		if (HS_TYPE_IS_ENUM(expected_type))
 		{
@@ -1575,16 +2315,16 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 			}
 			else
 			{
+				int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, object_names), 0x24u, 0x00u, s);
 				n->constant_type = (short)(expected_type + NUMBER_OF_HS_OBJECT_TYPES);
-				n->short_value = (short)hc_find_scenario_block_name(
-					c, (uint32_t)offsetof(struct scenario, object_names), 0x24u, 0x00u, s);
+				n->data = (idx < 0) ? NONE : (long)idx;
 			}
 		}
 		else if (HS_TYPE_IS_OBJECT_NAME(expected_type))
 		{
+			int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, object_names), 0x24u, 0x00u, s);
 			n->constant_type = expected_type;
-			n->short_value = (short)hc_find_scenario_block_name(
-				c, (uint32_t)offsetof(struct scenario, object_names), 0x24u, 0x00u, s);
+			n->data = (idx < 0) ? NONE : (long)idx;
 		}
 		else if (HS_TYPE_IS_TAG_REFERENCE(expected_type))
 		{
@@ -1652,7 +2392,7 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		short first_arg_type = _hs_unparsed;
 		int i;
 
-		if (is_denied_name(fn, s_denied_funcs))
+		if (is_denied_func_name(fn))
 		{
 			snprintf(c->err, sizeof(c->err), "line %d: function '%s' is denied", e->line, fn);
 			return NONE;

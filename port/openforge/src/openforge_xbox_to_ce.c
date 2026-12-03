@@ -3122,7 +3122,9 @@ static int of_try_open_res_map(
 	struct of_file_ctx *out_ctx,
 	struct resource_map *out_rmap)
 {
-	char cand[5][560];
+	extern char const *platform_custom_edition_root(void);
+	char cand[8][560];
+	char const *ce_root;
 	int count = 0;
 	int i;
 
@@ -3131,6 +3133,10 @@ static int of_try_open_res_map(
 	if (source_dir && source_dir[0])
 		snprintf(cand[count++], sizeof(cand[0]), "%s/%s", source_dir, filename);
 	snprintf(cand[count++], sizeof(cand[0]), "custom_maps/%s", filename);
+	ce_root = platform_custom_edition_root();
+	if (ce_root && ce_root[0])
+		snprintf(cand[count++], sizeof(cand[0]), "%s/maps/%s", ce_root, filename);
+	snprintf(cand[count++], sizeof(cand[0]), "C:/Program Files (x86)/Steam/steamapps/common/Halo The Master Chief Collection/halo1/maps/custom_edition/%s", filename);
 	snprintf(cand[count++], sizeof(cand[0]), "C:/Program Files (x86)/Microsoft Games/Halo Custom Edition/maps/%s", filename);
 	snprintf(cand[count++], sizeof(cand[0]), "C:/Program Files/Microsoft Games/Halo Custom Edition/maps/%s", filename);
 

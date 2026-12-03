@@ -445,6 +445,16 @@ static void format_import_dedup_status(int imported, struct openforge_dedup_repo
 		snprintf(out, cap, "Imported %d tags", imported);
 		return;
 	}
+	if (rep->companion_tags_added > 0u)
+	{
+		snprintf(out, cap, "Imported %d +%lu related (%lu sub, %lu Xbox skip, %lu dedup)",
+			imported,
+			(unsigned long)rep->companion_tags_added,
+			(unsigned long)rep->subtags_walked,
+			(unsigned long)rep->stock_xbox_skipped,
+			(unsigned long)rep->pool_dedup_hits);
+		return;
+	}
 	snprintf(out, cap, "Imported %d tag%s (%lu sub-tags, %lu Xbox skipped, %lu dedup)",
 		imported, imported == 1 ? "" : "s",
 		(unsigned long)rep->subtags_walked,
@@ -1030,16 +1040,67 @@ void openforge_tag_browser_input(
 		if (e)
 		{
 			struct openforge_dedup_report rep;
-			openforge_shared_pool_ingest_donor_tags(e->source_file, e->source_format, &e->group_tag, &e->tag_path, 1, NULL, &rep);
-			if (forge_import_tag_to_palette(e->group_tag, e->tag_path, e->source_map, e->source_file, e->source_format))
+			uint32_t *rel_groups = (uint32_t *)malloc(128u * sizeof(uint32_t));
+			char (*rel_paths)[256] = (char (*)[256])malloc(128u * sizeof(*rel_paths));
+			int rel_cnt = 0;
+			int pulled_ok = 0;
+
+			memset(&rep, 0, sizeof(rep));
+			if (rel_groups && rel_paths && e->source_file[0])
+			{
+				rel_cnt = openforge_stock_index_find_related_in_map(
+					e->source_file, e->source_format,
+					e->group_tag, e->tag_path,
+					rel_groups, rel_paths, 128);
+			}
+			if (rel_cnt > 0 && rel_groups && rel_paths)
+			{
+				uint32_t *batch_g = (uint32_t *)malloc((size_t)(1 + rel_cnt) * sizeof(uint32_t));
+				char const **batch_p = (char const **)malloc((size_t)(1 + rel_cnt) * sizeof(char const *));
+				if (batch_g && batch_p)
+				{
+					int ri;
+					batch_g[0] = e->group_tag;
+					batch_p[0] = e->tag_path;
+					for (ri = 0; ri < rel_cnt; ri++)
+					{
+						batch_g[1 + ri] = rel_groups[ri];
+						batch_p[1 + ri] = rel_paths[ri];
+					}
+					openforge_shared_pool_ingest_donor_tags(e->source_file, e->source_format, batch_g, batch_p, 1 + rel_cnt, NULL, &rep);
+					if (forge_import_tags_batch_to_palette(batch_g, batch_p, e->source_map, e->source_file, e->source_format, 1 + rel_cnt) > 0)
+						pulled_ok = 1;
+				}
+				free(batch_g);
+				free(batch_p);
+			}
+			if (!pulled_ok)
+			{
+				rel_cnt = 0;
+				openforge_shared_pool_ingest_donor_tags(e->source_file, e->source_format, &e->group_tag, &e->tag_path, 1, NULL, &rep);
+				pulled_ok = forge_import_tag_to_palette(e->group_tag, e->tag_path, e->source_map, e->source_file, e->source_format);
+			}
+			if (pulled_ok)
 			{
 				char const *leaf = strrchr(e->tag_path, '\\');
 				leaf = leaf ? (leaf + 1) : e->tag_path;
-				snprintf(s_tb.status, sizeof(s_tb.status), "Pulled [%s] '%s' (%lu sub, %lu stock skip)%s",
-					format_source_badge(e->source_format), leaf,
-					(unsigned long)rep.subtags_walked, (unsigned long)rep.stock_xbox_skipped,
-					e->source_format == _openforge_fmt_mcc_v13 ? " [MCC 480p]" : "");
+				if (rel_cnt > 0)
+				{
+					snprintf(s_tb.status, sizeof(s_tb.status), "Pulled [%s] '%s' +%d related (%lu sub, %lu stock skip)%s",
+						format_source_badge(e->source_format), leaf, rel_cnt,
+						(unsigned long)rep.subtags_walked, (unsigned long)rep.stock_xbox_skipped,
+						e->source_format == _openforge_fmt_mcc_v13 ? " [MCC 480p]" : "");
+				}
+				else
+				{
+					snprintf(s_tb.status, sizeof(s_tb.status), "Pulled [%s] '%s' (%lu sub, %lu stock skip)%s",
+						format_source_badge(e->source_format), leaf,
+						(unsigned long)rep.subtags_walked, (unsigned long)rep.stock_xbox_skipped,
+						e->source_format == _openforge_fmt_mcc_v13 ? " [MCC 480p]" : "");
+				}
 			}
+			free(rel_groups);
+			free(rel_paths);
 		}
 	}
 }

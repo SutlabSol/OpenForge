@@ -258,7 +258,7 @@ void openforge_stock_mission_write_ofproj(FILE *f);
 int openforge_stock_mission_parse_ofproj_line(char const *line);
 int openforge_stock_mission_bake_into_ce(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
+	uint32_t *io_tag_data_offset,
 	uint32_t scnr_off,
 	char *err_buf,
 	size_t err_sz);

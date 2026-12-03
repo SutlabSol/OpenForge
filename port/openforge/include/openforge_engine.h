@@ -157,7 +157,8 @@ enum forge_ui_modal
 	_forge_modal_env_studio,
 	_forge_modal_mission_studio,
 	_forge_modal_phase6_studio,
-	_forge_modal_tag_browser
+	_forge_modal_tag_browser,
+	_forge_modal_script_profiles
 };
 
 enum forge_palette_category
@@ -917,6 +918,7 @@ void forge_runtime_on_map_unload(void);
 void forge_runtime_markers_preload(void);
 int forge_window_is_focused(void);
 short forge_key_state(int vk);
+int openforge_host_open_url(char const *url);
 
 int forge_get_readable_donor_map_path(char const *map_path, char *out_path, size_t out_sz);
 

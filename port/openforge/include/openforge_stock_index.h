@@ -105,6 +105,21 @@ char const *openforge_map_inspect_name(void);
 char const *openforge_map_inspect_file(void);
 uint32_t openforge_map_inspect_format(void);
 int openforge_stock_index_import_inspected_indices(int const *indices, int count, struct openforge_dedup_report *out_dedup);
+int openforge_map_inspect_expand_related(int const *seed_indices, int seed_count, int *out_indices, int max_out);
+int openforge_stock_index_find_related_in_map(
+	char const *source_file,
+	uint32_t source_format,
+	uint32_t root_group_tag,
+	char const *root_tag_path,
+	uint32_t *out_groups,
+	char (*out_paths)[256],
+	int max_out);
+int openforge_stock_index_register_temp_entry(
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map,
+	char const *source_file,
+	uint32_t source_format);
 
 struct tag_import_donor *tag_import_pack_open(char const *pack, char const *map);
 void tag_import_pack_close(struct tag_import_donor *donor);

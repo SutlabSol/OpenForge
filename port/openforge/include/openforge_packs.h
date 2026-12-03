@@ -48,6 +48,7 @@ struct openforge_dedup_report
 	uint64_t stored_bytes_added;
 	uint64_t bytes_saved_dedup;
 	uint64_t bytes_saved_stock;
+	uint32_t companion_tags_added;
 };
 
 struct openforge_pack_entry

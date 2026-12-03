@@ -89,6 +89,8 @@ enum
 	_map_settings_row_env_studio,
 	/* Campaign & Mission Studio shortcut */
 	_map_settings_row_mission_studio,
+	/* Map Game Mode (MP / Campaign / Firefight / Zombies) shortcut */
+	_map_settings_row_map_mode,
 	/* Phase 6 Vault, Symmetry, Prefabs & Preflight shortcut */
 	_map_settings_row_phase6_tools,
 	/* (DELETE ALL's page) */
@@ -616,6 +618,15 @@ static void map_settings_row_act(int row, int dir, int enter)
 		}
 		return;
 	}
+	if (row == _map_settings_row_map_mode)
+	{
+		if (enter)
+		{
+			extern void openforge_mission_open_mode_tab(void);
+			openforge_mission_open_mode_tab();
+		}
+		return;
+	}
 	if (row == _map_settings_row_phase6_tools)
 	{
 		if (enter)
@@ -1113,6 +1124,10 @@ static void map_settings_row_text(int row, char *label, size_t label_size, char 
 	case _map_settings_row_mission_studio:
 		snprintf(label, label_size, "MISSION & AI STUDIO");
 		snprintf(value, value_size, "[F8]");
+		break;
+	case _map_settings_row_map_mode:
+		snprintf(label, label_size, "MAP MODE / ZOMBIES");
+		snprintf(value, value_size, "[F8 -> MODE]");
 		break;
 	case _map_settings_row_phase6_tools:
 		snprintf(label, label_size, "PACKS & TOOLS");

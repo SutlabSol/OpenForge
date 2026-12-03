@@ -44,6 +44,30 @@ INDEXABLE_GROUPS = {
     "sky ", "snd!", "lsnd", "deca", "effe", "actv", "proj", "ligh", "ant!",
 }
 
+COMPANION_GROUPS = {
+    "vehi", "weap", "actv", "bipd", "scen", "mach", "ctrl", "lifi", "eqip",
+}
+
+_GROUP_SUBDIRS = {
+    "vehicles", "weapons", "bipeds", "scenery", "actors", "characters",
+    "devices", "machines", "controls", "equipment", "ai", "turrets",
+    "_shared", "shared", "tags",
+}
+
+_GENERIC_FAMILY_SEGMENTS = _GROUP_SUBDIRS | {
+    "vehicle", "weapon", "biped", "actor", "character", "projectiles",
+    "effects", "models", "animations", "collision", "physics", "shaders",
+    "bitmaps", "sounds", "ui", "hud", "objects", "props", "evolved", "cmt",
+    "halo", "halo2", "halo3", "halo_reach", "reach", "custom", "h1", "h2",
+    "h3", "levels", "globals", "test", "misc", "base", "main", "common",
+    "default", "door", "doors", "rock", "rocks", "tree", "trees", "wall",
+    "walls", "item", "items", "ammo", "unit", "units", "gun", "guns",
+}
+
+_WRECK_MARKERS = (
+    "_wreck", "wreckage", "_debris", "debris", "_destroyed", "_husk", "_dead", "_trash"
+)
+
 KNOWN_HALO_GROUPS = INDEXABLE_GROUPS | {
     "actr", "antr", "bitm", "boom", "cdmg", "coll", "colo", "cont", "devc",
     "dobc", "elec", "flag", "fog ", "font", "foot", "garb", "glw!", "grhi",
@@ -291,6 +315,114 @@ class HaloMapReader:
                 refs.append(ref_idx)
         return refs
 
+    def find_related_companion_indices(
+        self,
+        seed_indices: list[int],
+        stock_set: set[tuple[str, str]] | None = None,
+    ) -> list[int]:
+        """Discover cross-group companion tags via transitive refs and asset-family folders."""
+        seed_set = set(seed_indices)
+        visited: set[int] = set(seed_indices)
+        queue: list[int] = list(seed_indices)
+        qpos = 0
+        direct_hits: list[int] = []
+
+        # Pass 1: Transitive reference closure across all groups (excluding scnr/sbsp)
+        while qpos < len(queue) and len(visited) < 2048:
+            tidx = queue[qpos]
+            qpos += 1
+            for dep_idx in self.find_referenced_tag_indices(tidx):
+                dep_grp = self.tags[dep_idx]["group"]
+                if dep_grp in ("scnr", "sbsp"):
+                    continue
+                if dep_idx not in visited:
+                    visited.add(dep_idx)
+                    queue.append(dep_idx)
+                    if dep_idx not in seed_set and dep_grp in COMPANION_GROUPS:
+                        direct_hits.append(dep_idx)
+
+        companions: list[int] = []
+        emitted: set[int] = set(seed_set)
+        for tidx in sorted(direct_hits):
+            t = self.tags[tidx]
+            if self.version != 5 and stock_set and (norm_group(t["group"]), t["tag_path"].lower()) in stock_set:
+                continue
+            emitted.add(tidx)
+            companions.append(tidx)
+
+        # Pass 2: Asset-family folder & _shared/<token> sibling rules
+        for sidx in seed_indices:
+            sp = self.tags[sidx]["tag_path"].replace("/", "\\").lower().strip("\\")
+            if not sp:
+                continue
+            parts = sp.split("\\")
+            seed_leaf = parts[-1]
+            seed_is_wreck = any(m in seed_leaf for m in _WRECK_MARKERS)
+            dir_parts = parts[:-1]
+            stripped_parts = list(dir_parts)
+            strips = 0
+            while strips < 2 and len(stripped_parts) >= 2 and stripped_parts[-1] in _GROUP_SUBDIRS:
+                stripped_parts.pop()
+                strips += 1
+
+            is_asset_folder = False
+            family_root = ""
+            family_token = seed_leaf
+            if len(stripped_parts) >= 2:
+                last_seg = stripped_parts[-1]
+                if last_seg not in _GENERIC_FAMILY_SEGMENTS and (last_seg in seed_leaf or seed_leaf == last_seg):
+                    is_asset_folder = True
+                    family_root = "\\".join(stripped_parts) + "\\"
+                    family_token = last_seg
+            if not is_asset_folder and dir_parts:
+                family_root = "\\".join(dir_parts) + "\\"
+
+            added_for_seed = 0
+            for t in self.tags:
+                if added_for_seed >= 32:
+                    break
+                cidx = t["index"]
+                if cidx in emitted or t["group"] not in COMPANION_GROUPS:
+                    continue
+                nm = t["tag_path"].replace("/", "\\").lower()
+                if not nm:
+                    continue
+                c_parts = nm.split("\\")
+                c_leaf = c_parts[-1]
+                if not seed_is_wreck and any(m in c_leaf for m in _WRECK_MARKERS):
+                    continue
+
+                matched = False
+                if is_asset_folder and family_root and nm.startswith(family_root):
+                    matched = True
+                elif (
+                    not is_asset_folder
+                    and family_root
+                    and nm.startswith(family_root)
+                    and len(family_token) >= 4
+                    and (c_leaf == family_token or c_leaf.startswith(family_token + "_") or c_leaf.startswith(family_token + "-"))
+                ):
+                    matched = True
+                elif (
+                    len(family_token) >= 4
+                    and family_token not in _GENERIC_FAMILY_SEGMENTS
+                    and family_token in c_parts[:-1]
+                    and (
+                        c_leaf == family_token
+                        or c_leaf.startswith(family_token + "_")
+                        or c_leaf.startswith(family_token + "-")
+                        or "_shared" in c_parts[:-1]
+                    )
+                ):
+                    matched = True
+
+                if matched:
+                    emitted.add(cidx)
+                    companions.append(cidx)
+                    added_for_seed += 1
+
+        return companions
+
     def canonical_tag_payload(self, tag_idx: int) -> bytes:
         """Build normalized content-addressable tag bytes (zeroing runtime virtual pointers)."""
         t = self.tags[tag_idx]
@@ -459,6 +591,7 @@ def compile_map_to_ofpack(
     codec_pref: str = "zstd",
     level: int = 19,
     progress_cb=None,
+    expand_related_tags: bool = True,
 ) -> dict:
     """Compile tags + dependency closure from a .map directly into a Zstd-19 .ofpack."""
     reader = HaloMapReader(map_path)
@@ -478,6 +611,11 @@ def compile_map_to_ofpack(
 
     if not root_indices:
         raise ValueError(f"No matching tags found to compile in {map_path}")
+
+    companion_indices: list[int] = []
+    if expand_related_tags and not include_all:
+        companion_indices = reader.find_related_companion_indices(root_indices, stock_set=stock_set)
+        root_indices = root_indices + companion_indices
 
     # Dependency closure BFS
     visited: dict[int, int] = {}
@@ -539,6 +677,7 @@ def compile_map_to_ofpack(
         progress_cb(f"Compressing {len(items)} items with {codec_pref} level {level}...")
     res = _write_ofpack_archive(out_path, pack_meta, items, codec_pref=codec_pref, level=level)
     res["root_count"] = len(root_indices)
+    res["companion_count"] = len(companion_indices)
     res["stock_stripped_count"] = stock_stripped
     res["stock_stripped_bytes"] = stock_stripped_bytes
     res["source_format"] = reader.format_badge()
@@ -661,6 +800,7 @@ def main() -> None:
     p_comp.add_argument("--description", default="")
     p_comp.add_argument("--tags", nargs="*", default=[], help="Tags as group:tag_path (e.g. scen:levels\\rock)")
     p_comp.add_argument("--all", action="store_true", help="Compile all indexable tags in map")
+    p_comp.add_argument("--no-companions", action="store_true", help="Disable automatic cross-group companion tag discovery")
     p_comp.add_argument("--stock-maps-dir", type=Path, default=None, help="Stock Xbox maps/ directory to strip shared deps")
     p_comp.add_argument("--codec", choices=["zstd", "zlib", "raw"], default="zstd")
     p_comp.add_argument("--level", type=int, default=19)
@@ -721,8 +861,10 @@ def main() -> None:
             meta=meta,
             codec_pref=args.codec,
             level=args.level,
+            expand_related_tags=not args.no_companions,
         )
         print(f"Compiled {args.out_ofpack} [{res['source_format']}]: roots={res['root_count']} "
+              f"(companions={res['companion_count']}) "
               f"entries={res['entry_count']} chunks={res['chunk_count']} "
               f"raw={res['total_raw_bytes']} stored={res['total_stored_bytes']} "
               f"dedup_hits={res['internal_dedup_hits']} stock_stripped={res['stock_stripped_count']} "

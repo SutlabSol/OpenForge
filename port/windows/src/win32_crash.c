@@ -65,6 +65,7 @@ https://e656c596e8f90402b0f47a2613b69e50@o4512207906603008.ingest.de.sentry.io/4
 #define CRASH_LOG_FILE_A "openforge.log"
 #define CRASH_LOG_FILE_W L"openforge.log"
 #define CRASH_BOX_TITLE L"OpenForge crashed"
+extern void openforge_debug_write_crash_report(void *exception_pointers_or_null, char const *reason_or_null);
 #else
 #define CRASH_REPORT_OPTION L"--crash-report"
 #define CRASH_UPLOAD_OPTION L"--crash-upload"
@@ -832,6 +833,10 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *exception)
 		return EXCEPTION_CONTINUE_SEARCH;
 	if (first)
 		Sleep(INFINITE);
+#ifdef OPENFORGE_BUILD
+	/* Always generate local OpenForge/logs/crash_*.txt + .dmp without external uploads */
+	openforge_debug_write_crash_report(exception, NULL);
+#endif
 	/* the minidump first, before anything here can fail */
 	dumped = crash_reports_enabled() && crash_dump(exception);
 	/* (where halo.exe is: tools/symbolize_crash.py finds the lines of the
