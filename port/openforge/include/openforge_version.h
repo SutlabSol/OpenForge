@@ -2,9 +2,9 @@
 #define OPENFORGE_VERSION_H
 
 #define OPENFORGE_VERSION_MAJOR 1
-#define OPENFORGE_VERSION_MINOR 7
-#define OPENFORGE_VERSION_PATCH 5
-#define OPENFORGE_VERSION_STRING "1.7.5"
+#define OPENFORGE_VERSION_MINOR 8
+#define OPENFORGE_VERSION_PATCH 0
+#define OPENFORGE_VERSION_STRING "1.8.0"
 #define OPENFORGE_APP_NAME "OpenForge"
 #define OPENFORGE_WINDOW_TITLE "OpenForge v" OPENFORGE_VERSION_STRING
 #define OPENFORGE_DATA_DIR "OpenForge"
@@ -18,6 +18,7 @@
 #define OPENFORGE_SHOW_FIREFIGHT 0
 
 int openforge_get_network_version(void);
+int openforge_network_version_plays(unsigned int theirs, int mcc);
 int openforge_test_mode_active(void);
 int openforge_is_active(void);
 void openforge_set_test_mode(int enabled);

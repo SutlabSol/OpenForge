@@ -28,7 +28,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.7.5"
+    return "1.8.0"
 
 
 def build_release_zip(out_zip: Path) -> None:
@@ -91,6 +91,9 @@ def build_release_zip(out_zip: Path) -> None:
             "(alongside halo.exe, SDL3.dll, brokers.txt, masters.txt, and config.toml).\n\n"
             "Zero existing OpenCE files are overwritten.\n"
             "All OpenForge configs, asset packs, tag caches, and UI assets live inside OpenForge/.\n\n"
+            "New in v1.8.0:\n"
+            "- Synced Engine Base to OpenCE main (c6855d9c, build-435): integrated upstream MCC unlightmapped BSP lights & owned-surface rendering (#820), tag_validate CE group-inference UB fix (#817), structure BSP switch rollback & cluster/flare reset fixes (#722/#782), CE player_effect_set_max_vibrate & script suffix preservation (#743), stale static geometry cleanup on map load (#564), audio channel pool & >32-permutation overhaul (#707), IPv6 internet play (#789), public host text chat (#786/#827), Windows fullscreen menu cursor fix (#800), and Custom Edition pause/Choose Team UI support (#681/#825)\n"
+            "- Protocol & Audio Parity Alignment: updated openforge_net_override to enforce HALO_PORT_NETWORK_VERSION_PLAYS isolation (keeping Co-Op Forge isolated while matching OpenCE versions 43-44 in [F6] Test Mode) and aligned stb_vorbis with upstream's single shared compilation unit (#806)\n\n"
             "New in v1.7.5:\n"
             "- Weapon Spawn Marker Redesign (Forge Mode): replaced the arrow-topped weapon spawn marker with a compact, low-profile translucent green circular disc at half the height and 80% of the previous diameter\n\n"
             "New in v1.7.4:\n"

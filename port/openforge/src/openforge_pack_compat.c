@@ -43,6 +43,14 @@ int openforge_get_network_version(void)
 	return g_forge_session_enabled ? (int)OPENFORGE_NETWORK_VERSION : (int)HALO_PORT_NETWORK_VERSION;
 }
 
+int openforge_network_version_plays(unsigned int theirs, int mcc)
+{
+	if (!g_openforge_test_mode && g_forge_session_enabled)
+		return theirs == (unsigned int)OPENFORGE_NETWORK_VERSION ||
+			theirs == ((unsigned int)OPENFORGE_NETWORK_VERSION & 0xFFFFu);
+	return HALO_PORT_NETWORK_VERSION_PLAYS(theirs, mcc) ? 1 : 0;
+}
+
 /* ---------- Removed Non-Forge Modules (Zero Links / False Stubs) ---------- */
 
 unsigned char skulls_effect_harmless = 0;
