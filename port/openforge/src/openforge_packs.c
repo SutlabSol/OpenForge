@@ -26,6 +26,10 @@
 #include <string.h>
 #include <xtl.h>
 
+#ifdef _WIN32
+__declspec(dllimport) BOOL WINAPI FindClose(HANDLE hFindFile);
+#endif
+
 #undef fopen
 #undef fread
 #undef fwrite
@@ -1382,9 +1386,9 @@ static int pk_load_ofpack_internal(
 		if (err_buf) snprintf(err_buf, err_sz, "invalid .ofpack header or version");
 		return 0;
 	}
-	if (man_off + man_sz > sz ||
-		chk_off + chk_cnt * OF_PACK_CHUNK_DESC_BYTES > sz ||
-		ent_off + ent_cnt * OF_PACK_ENTRY_DESC_BYTES > sz)
+	if ((uint64_t)man_off + (uint64_t)man_sz > (uint64_t)sz ||
+		(uint64_t)chk_off + (uint64_t)chk_cnt * OF_PACK_CHUNK_DESC_BYTES > (uint64_t)sz ||
+		(uint64_t)ent_off + (uint64_t)ent_cnt * OF_PACK_ENTRY_DESC_BYTES > (uint64_t)sz)
 	{
 		free(raw);
 		if (err_buf) snprintf(err_buf, err_sz, "truncated .ofpack tables");
@@ -1416,7 +1420,7 @@ static int pk_load_ofpack_internal(
 	pk->sha256_valid = 1;
 	snprintf(pk->file_path, sizeof(pk->file_path), "%s", path);
 	pk->chunk_count = chk_cnt;
-	pk->entry_count = ent_cnt;
+	pk->entry_count = 0u;
 	pk->entry_start = (uint32_t)s_pk.entry_count;
 	pk->total_raw_bytes = pk_r64(raw + 36u);
 	pk->total_stored_bytes = pk_r64(raw + 44u);
@@ -1435,8 +1439,9 @@ static int pk_load_ofpack_internal(
 				uint8_t const *ed = raw + ent_off + i * OF_PACK_ENTRY_DESC_BYTES;
 				uint32_t gtag = pk_r32(ed + 0x00u);
 				uint32_t eflags = pk_r32(ed + 0x04u);
-				char const *epath = (char const *)(ed + 0x08u);
+				char epath[256];
 				uint32_t cidx = pk_r32(ed + 0x288u);
+				snprintf(epath, sizeof(epath), "%.255s", (char const *)(ed + 0x08u));
 				if (cidx < chk_cnt)
 				{
 					if ((eflags & OF_PACK_ENTRY_FLAG_SHARED_DEP) &&
@@ -1468,7 +1473,7 @@ static int pk_load_ofpack_internal(
 		uint64_t doff = pk_r64(cd + 24);
 		int hit = 0;
 
-		if (doff + comp_sz > sz)
+		if (doff > (uint64_t)sz || (uint64_t)comp_sz > (uint64_t)sz - doff)
 		{
 			if (ingest_to_cache) pk_cache_batch_end();
 			free(chunk_stock_skip);
@@ -1531,10 +1536,10 @@ static int pk_load_ofpack_internal(
 		e->pack_index = p_idx;
 		e->group_tag = pk_r32(ed + 0x00u);
 		e->flags = pk_r32(ed + 0x04u);
-		snprintf(e->tag_path, sizeof(e->tag_path), "%s", (char const *)(ed + 0x08u));
-		snprintf(e->display_name, sizeof(e->display_name), "%s", (char const *)(ed + 0x108u));
-		snprintf(e->source_map, sizeof(e->source_map), "%s", (char const *)(ed + 0x148u));
-		snprintf(e->source_tag_path, sizeof(e->source_tag_path), "%s", (char const *)(ed + 0x188u));
+		snprintf(e->tag_path, sizeof(e->tag_path), "%.255s", (char const *)(ed + 0x08u));
+		snprintf(e->display_name, sizeof(e->display_name), "%.63s", (char const *)(ed + 0x108u));
+		snprintf(e->source_map, sizeof(e->source_map), "%.63s", (char const *)(ed + 0x148u));
+		snprintf(e->source_tag_path, sizeof(e->source_tag_path), "%.255s", (char const *)(ed + 0x188u));
 		e->chunk_index = pk_r32(ed + 0x288u);
 		e->scale = pk_rf32(ed + 0x28Cu);
 		if (e->scale < 0.05f || e->scale > 10.0f) e->scale = 1.0f;
@@ -1547,6 +1552,7 @@ static int pk_load_ofpack_internal(
 		e->speed_mult = pk_rf32(ed + 0x29Cu);
 		if (e->speed_mult <= 0.0f) e->speed_mult = 1.0f;
 	}
+	pk->entry_count = (uint32_t)s_pk.entry_count - pk->entry_start;
 
 	s_pk.pack_count++;
 	free(raw);
@@ -1691,7 +1697,7 @@ void openforge_packs_scan(int force)
 				pk_load_ofpack_internal(full, 1, NULL, err, sizeof(err));
 			}
 		} while (FindNextFileA(h, &fd));
-		CloseHandle(h);
+		FindClose(h);
 	}
 	pk_scan_catalog_json();
 }
@@ -1764,6 +1770,8 @@ struct openforge_pack_entry const *openforge_packs_find_entry(uint32_t group_tag
 	{
 		struct openforge_pack_entry const *e = &s_pk.entries[i];
 		if (!e->active) continue;
+		if (e->pack_index < 0 || e->pack_index >= s_pk.pack_count || !s_pk.packs[e->pack_index].enabled)
+			continue;
 		if ((group_tag == 0 || e->group_tag == group_tag) && _stricmp(e->tag_path, tag_path) == 0)
 			return e;
 	}
@@ -1848,6 +1856,32 @@ int openforge_packs_register_placed_variants(struct forge_scenario_edit_state co
 	return registered;
 }
 
+static void pk_sanitize_pack_slug(char const *src, char *dst, size_t cap)
+{
+	size_t i = 0, o = 0;
+	if (!dst || cap == 0) return;
+	dst[0] = '\0';
+	if (!src || !src[0])
+	{
+		snprintf(dst, cap, "creator_custom_pack");
+		return;
+	}
+	while (src[i] && o + 1 < cap)
+	{
+		unsigned char c = (unsigned char)src[i++];
+		if (isalnum(c) || c == '_' || c == '-')
+			dst[o++] = (char)tolower(c);
+		else if ((c == ' ' || c == '.') && o > 0 && dst[o - 1] != '_')
+			dst[o++] = '_';
+	}
+	while (o > 0 && (dst[o - 1] == '_' || dst[o - 1] == '-'))
+		o--;
+	if (o == 0)
+		snprintf(dst, cap, "creator_custom_pack");
+	else
+		dst[o] = '\0';
+}
+
 int openforge_packs_export_selection(
 	char const *pack_id_opt,
 	char const *pack_name_opt,
@@ -1857,7 +1891,7 @@ int openforge_packs_export_selection(
 	char *err_buf,
 	size_t err_sz)
 {
-	char const *pid = (pack_id_opt && pack_id_opt[0]) ? pack_id_opt : "creator_custom_pack";
+	char pid[64];
 	char const *pname = (pack_name_opt && pack_name_opt[0]) ? pack_name_opt : "Creator Selection Pack";
 	char const *pauth = (author_opt && author_opt[0]) ? author_opt : "OpenForge Creator";
 	char manifest[512];
@@ -1879,6 +1913,7 @@ int openforge_packs_export_selection(
 	char full_path[540];
 
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
+	pk_sanitize_pack_slug((pack_id_opt && pack_id_opt[0]) ? pack_id_opt : "creator_custom_pack", pid, sizeof(pid));
 	pk_ensure_dirs(NULL);
 
 	if (g_forge.grabbed_live_index >= 0 && g_forge.grabbed_live_index < g_forge.live_instance_count)
@@ -2067,6 +2102,11 @@ void openforge_packs_input(int up, int down, int left, int right, int tab_prev, 
 		{
 			struct openforge_catalog_pack const *c = &s_pk.catalog[s_pk.ui_row[1]];
 			char path[300], err[128];
+			if (!c->file_rel[0] || strpbrk(c->file_rel, "/\\:") != NULL || strstr(c->file_rel, "..") != NULL)
+			{
+				snprintf(s_pk.status, sizeof(s_pk.status), "Unsafe catalog path blocked");
+				return;
+			}
 			snprintf(path, sizeof(path), "OpenForge\\packs\\%s", c->file_rel);
 			if (openforge_packs_install_file(path, NULL, err, sizeof(err)))
 			{

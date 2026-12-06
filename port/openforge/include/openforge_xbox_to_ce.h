@@ -17,6 +17,8 @@ Zero external bitmaps.map/sounds.map/loc.map or FLG1 trailer dependencies.
 extern "C" {
 #endif
 
+struct mcc_cache_report;
+
 /* Shared Xbox geometry/texture unpackers implemented in openforge_cache_builder.c */
 void openforge_uncompress_xbox_model_vertex(
 	uint8_t const *src32,
@@ -69,6 +71,16 @@ int openforge_validate_ce_map_buffer(
 
 int openforge_validate_ce_map_file(
 	char const *map_path,
+	char *err_buf,
+	size_t err_buf_sz);
+
+/* Validates an in-memory MCC v13 map buffer using vanilla OpenCE's mcc_cache_inspect()
+   and enforces zero FLG1 trailer / zero external tag flags. Returns 1 on pass, 0 on fail. */
+int openforge_validate_mcc_map_buffer(
+	uint8_t const *mcc_buf,
+	uint32_t mcc_size,
+	char const *label,
+	struct mcc_cache_report *out_report,
 	char *err_buf,
 	size_t err_buf_sz);
 

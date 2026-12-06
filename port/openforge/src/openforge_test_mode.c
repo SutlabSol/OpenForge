@@ -16,13 +16,19 @@ friends or return cleanly to the editor with [F6].
 #include "openforge_version.h"
 #include "openforge_engine.h"
 #include "openforge_cache_builder.h"
+#include "openforge_xbox_to_ce.h"
 #include "openforge_baker.h"
+
+extern unsigned long tag_get_group_tag(long tag_index);
 #include "openforge_debug.h"
 #include "openforge_mission.h"
 #include "openforge_sections.h"
 #include "openforge_map_settings.h"
 #include "openforge_volumes.h"
 #include "openforge_ai_routes.h"
+#include "openforge_tag_browser.h"
+#include "openforge_tag_preview.h"
+#include "openforge_profiles.h"
 #include "openforge_test_mode.h"
 
 #include <math.h>
@@ -161,7 +167,7 @@ static long find_matching_default_scenario_object(struct forge_default_object_ed
 	{
 		float dx, dy, dz, d2;
 		uint32_t grp;
-		if (obj->object.parent_object_index != NONE)
+		if (forge_item_is_owned_by_unit(obj))
 			continue;
 		if (obj->object.type == _object_type_biped &&
 			((struct unit_datum *)obj)->unit.player_index != NONE)
@@ -347,6 +353,7 @@ int openforge_test_mode_enter_from_channel(int channel_id)
 	s_test_state.from_editor = 1;
 
 	forge_place_held_item();
+	forge_3d_clear_live_preview();
 	forge_ai_saved_tags_collect();
 
 	if (mcc_lvl && mcc_lvl[0])
@@ -373,6 +380,9 @@ int openforge_test_mode_enter_from_channel(int channel_id)
 
 		openforge_set_test_mode(1);
 		g_forge_session_enabled = 0;
+		openforge_tag_browser_close();
+		openforge_profiles_exit();
+		openforge_tag_preview_clear();
 		g_forge.active_modal = _forge_modal_none;
 		ui_widgets_close_all();
 
@@ -471,6 +481,9 @@ int openforge_test_mode_enter_from_channel(int channel_id)
 
 	openforge_set_test_mode(1);
 	g_forge_session_enabled = 0;
+	openforge_tag_browser_close();
+	openforge_profiles_exit();
+	openforge_tag_preview_clear();
 	g_forge.active_modal = _forge_modal_none;
 	ui_widgets_close_all();
 

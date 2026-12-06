@@ -34,6 +34,9 @@
 #include "openforge_cache_builder.h"
 #include "openforge_env_studio.h"
 
+extern unsigned long tag_get_group_tag(long tag_index);
+extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
+
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -52,7 +55,8 @@
 #undef realloc
 #undef free
 
-#define OF_CE_TAG_BASE 0x40440000UL
+extern uint32_t openforge_cb_active_tag_base(void);
+#define OF_CE_TAG_BASE openforge_cb_active_tag_base()
 #define EV_DEG_TO_RAD 0.0174532925f
 #define EV_MAX_CAP_CLOUD 24
 #define EV_MAX_CAP_RAIN_TYPES 8
@@ -1304,7 +1308,7 @@ void openforge_env_apply_live(void)
 						sl->direction.yaw = s_env.sun_azimuth_deg * EV_DEG_TO_RAD;
 						sl->direction.pitch = s_env.sun_elevation_deg * EV_DEG_TO_RAD;
 					}
-					else if (s_cap.has_sky_light0)
+					else if (s_cap.has_sky_light0 && !s_env.sky_override)
 					{
 						memcpy(sl->marker_name, s_cap.orig_sky_marker, 32);
 						sl->direction.yaw = s_cap.orig_sky_yaw;
@@ -1514,25 +1518,75 @@ void openforge_env_render_3d(void)
 		a[0] = lt->pos[0]; a[1] = lt->pos[1] - 0.8f; a[2] = lt->pos[2];
 		b[0] = lt->pos[0]; b[1] = lt->pos[1] + 0.8f; b[2] = lt->pos[2];
 		openforge_draw_world_line(a, b, 0, 1.0f);
-		/* Concentric falloff radius ring (XY horizontal ring) */
+		/* Concentric falloff radius rings (XY + XZ for point lights, or 8-rib cone for spotlight) */
+		if (lt->type == OPENFORGE_LIGHT_SPOT)
+		{
+			float rr = (r > 24.0f) ? 24.0f : r;
+			float dir_n[3], len_d, ux[3], vy[3], cone_len, half_rad, cos_a, sin_a;
+			int seg;
+			dir_n[0] = lt->dir[0]; dir_n[1] = lt->dir[1]; dir_n[2] = lt->dir[2];
+			len_d = sqrtf(dir_n[0]*dir_n[0] + dir_n[1]*dir_n[1] + dir_n[2]*dir_n[2]);
+			if (len_d < 0.001f) { dir_n[0] = 0.0f; dir_n[1] = 0.0f; dir_n[2] = -1.0f; }
+			else { dir_n[0] /= len_d; dir_n[1] /= len_d; dir_n[2] /= len_d; }
+
+			/* Orthonormal basis around spot dir */
+			if (fabsf(dir_n[2]) < 0.9f)
+			{
+				ux[0] = -dir_n[1]; ux[1] = dir_n[0]; ux[2] = 0.0f;
+			}
+			else
+			{
+				ux[0] = 1.0f; ux[1] = 0.0f; ux[2] = 0.0f;
+			}
+			len_d = sqrtf(ux[0]*ux[0] + ux[1]*ux[1] + ux[2]*ux[2]);
+			if (len_d > 0.0001f) { ux[0]/=len_d; ux[1]/=len_d; ux[2]/=len_d; }
+			vy[0] = dir_n[1]*ux[2] - dir_n[2]*ux[1];
+			vy[1] = dir_n[2]*ux[0] - dir_n[0]*ux[2];
+			vy[2] = dir_n[0]*ux[1] - dir_n[1]*ux[0];
+
+			cos_a = lt->cone_cos > 0.05f && lt->cone_cos < 0.99f ? lt->cone_cos : 0.75f;
+			sin_a = sqrtf(1.0f - cos_a * cos_a);
+			cone_len = rr * 0.65f;
+			half_rad = cone_len * (sin_a / cos_a);
+			if (half_rad > cone_len * 1.5f) half_rad = cone_len * 1.5f;
+
+			b[0] = lt->pos[0] + dir_n[0] * cone_len;
+			b[1] = lt->pos[1] + dir_n[1] * cone_len;
+			b[2] = lt->pos[2] + dir_n[2] * cone_len;
+			openforge_draw_world_line(lt->pos, b, 0, 1.8f);
+
+			for (seg = 0; seg < 8; seg++)
+			{
+				float a0 = ((float)seg / 8.0f) * 6.2831853f;
+				float a1 = ((float)(seg + 1) / 8.0f) * 6.2831853f;
+				float p0[3], p1[3];
+				int col = (g_forge.active_modal == _forge_modal_env_studio && s_env_ui.tab == OPENFORGE_ENV_TAB_LIGHTMAPS && i == s_env_ui.sel_light) ? 1 : 0;
+				p0[0] = b[0] + (ux[0] * cosf(a0) + vy[0] * sinf(a0)) * half_rad;
+				p0[1] = b[1] + (ux[1] * cosf(a0) + vy[1] * sinf(a0)) * half_rad;
+				p0[2] = b[2] + (ux[2] * cosf(a0) + vy[2] * sinf(a0)) * half_rad;
+				p1[0] = b[0] + (ux[0] * cosf(a1) + vy[0] * sinf(a1)) * half_rad;
+				p1[1] = b[1] + (ux[1] * cosf(a1) + vy[1] * sinf(a1)) * half_rad;
+				p1[2] = b[2] + (ux[2] * cosf(a1) + vy[2] * sinf(a1)) * half_rad;
+				openforge_draw_world_line(lt->pos, p0, col, 1.15f);
+				openforge_draw_world_line(p0, p1, col, 1.15f);
+			}
+		}
+		else
 		{
 			int seg;
 			float rr = (r > 24.0f) ? 24.0f : r;
+			int col = (g_forge.active_modal == _forge_modal_env_studio && s_env_ui.tab == OPENFORGE_ENV_TAB_LIGHTMAPS && i == s_env_ui.sel_light) ? 1 : 0;
 			for (seg = 0; seg < 12; seg++)
 			{
 				float a0 = ((float)seg / 12.0f) * 6.2831853f;
 				float a1 = ((float)(seg + 1) / 12.0f) * 6.2831853f;
 				float p0[3] = { lt->pos[0] + cosf(a0) * rr, lt->pos[1] + sinf(a0) * rr, lt->pos[2] };
 				float p1[3] = { lt->pos[0] + cosf(a1) * rr, lt->pos[1] + sinf(a1) * rr, lt->pos[2] };
-				openforge_draw_world_line(p0, p1, (g_forge.active_modal == _forge_modal_env_studio && s_env_ui.tab == OPENFORGE_ENV_TAB_LIGHTMAPS && i == s_env_ui.sel_light) ? 1 : 0, 1.0f);
+				float q0[3] = { lt->pos[0] + cosf(a0) * (rr * 0.5f), lt->pos[1], lt->pos[2] + sinf(a0) * (rr * 0.5f) };
+				float q1[3] = { lt->pos[0] + cosf(a1) * (rr * 0.5f), lt->pos[1], lt->pos[2] + sinf(a1) * (rr * 0.5f) };
+				openforge_draw_world_line(p0, p1, col, 1.0f);
+				openforge_draw_world_line(q0, q1, col, 0.9f);
 			}
-		}
-		if (lt->type == OPENFORGE_LIGHT_SPOT)
-		{
-			b[0] = lt->pos[0] + lt->dir[0] * (r * 0.5f);
-			b[1] = lt->pos[1] + lt->dir[1] * (r * 0.5f);
-			b[2] = lt->pos[2] + lt->dir[2] * (r * 0.5f);
-			openforge_draw_world_line(lt->pos, b, 0, 1.6f);
 		}
 	}
 
@@ -1546,7 +1600,7 @@ void openforge_env_render_3d(void)
 	if (s_env.sun_show_gizmo &&
 		((g_forge.active_modal == _forge_modal_env_studio && s_env_ui.tab == OPENFORGE_ENV_TAB_SUN) || s_env.sun_override))
 	{
-		float sun_dir[3], anchor[3], sun_tip[3], sh_tip[3], yaw_rad = g_forge.cam_yaw * EV_DEG_TO_RAD;
+		float sun_dir[3], anchor[3], sun_tip[3], sh_tip[3], yaw_rad = g_forge.cam_yaw;
 		ev_sun_dir_from_angles(s_env.sun_azimuth_deg, s_env.sun_elevation_deg, sun_dir);
 		anchor[0] = g_forge.cam_x + cosf(yaw_rad) * 5.0f;
 		anchor[1] = g_forge.cam_y + sinf(yaw_rad) * 5.0f;
@@ -1593,10 +1647,10 @@ static void ev_add_light_at_camera(int type)
 		if (!s_env.lights[i].active)
 		{
 			struct openforge_bake_light *lt = &s_env.lights[i];
-			float cy = cosf(g_forge.cam_yaw * EV_DEG_TO_RAD);
-			float sy = sinf(g_forge.cam_yaw * EV_DEG_TO_RAD);
-			float cp = cosf(g_forge.cam_pitch * EV_DEG_TO_RAD);
-			float sp = sinf(g_forge.cam_pitch * EV_DEG_TO_RAD);
+			float cy = cosf(g_forge.cam_yaw);
+			float sy = sinf(g_forge.cam_yaw);
+			float cp = cosf(g_forge.cam_pitch);
+			float sp = sinf(g_forge.cam_pitch);
 			memset(lt, 0, sizeof(*lt));
 			lt->active = 1;
 			lt->type = type;
@@ -2197,7 +2251,13 @@ static void ev_row_text(int tab, int row, char *lbl, size_t lsz, char *val, size
 
 	case OPENFORGE_ENV_TAB_SOUND:
 		if (row == 0) { snprintf(lbl, lsz, "AMBIENT LOOP (LSND):"); snprintf(val, vsz, "%s", s_env.bg_sound_override && s_env.bg_sound_path[0] ? ev_short_path(s_env.bg_sound_path) : "<MAP DEFAULT>"); }
-		else if (row == 1) { snprintf(lbl, lsz, "EAX REVERB PRESET:"); snprintf(val, vsz, "%s", s_snde_presets[s_env.snde_preset].name); }
+		else if (row == 1)
+		{
+			int sp = s_env.snde_preset;
+			if (sp < 0 || sp >= OPENFORGE_SNDE_PRESET_COUNT) sp = 0;
+			snprintf(lbl, lsz, "EAX REVERB PRESET:");
+			snprintf(val, vsz, "%s", s_snde_presets[sp].name);
+		}
 		else if (row == 2) { snprintf(lbl, lsz, "ROOM INTENSITY:"); snprintf(val, vsz, "%.2f", s_env.snde_room_intensity); }
 		else if (row == 3) { snprintf(lbl, lsz, "DECAY TIME (S):"); snprintf(val, vsz, "%.2fs", s_env.snde_decay_time); }
 		else if (row == 4) { snprintf(lbl, lsz, "REVERB GAIN:"); snprintf(val, vsz, "%.2f", s_env.snde_reverb); }
@@ -2525,6 +2585,8 @@ int openforge_env_parse_ofproj_line(char const *line)
 			snprintf(s_env.bg_sound_map, sizeof(s_env.bg_sound_map), "%s", tok[3]);
 			s_env.snde_override = atoi(strncmp(tok[4], "snde=", 5) == 0 ? tok[4] + 5 : tok[4]);
 			s_env.snde_preset = atoi(tok[5]);
+			if (s_env.snde_preset < 0 || s_env.snde_preset >= OPENFORGE_SNDE_PRESET_COUNT)
+				s_env.snde_preset = 0;
 			s_env.snde_room_intensity = (float)atof(tok[6]);
 			s_env.snde_decay_time = (float)atof(tok[7]);
 			s_env.snde_reflections = (float)atof(tok[8]);
@@ -2954,15 +3016,20 @@ int openforge_env_bake_into_ce(
 				if (s_env.bsp_light_override)
 				{
 					uint32_t dl = root_foff + (uint32_t)offsetof(struct structure_bsp, default_lighting);
+					uint32_t sc_off = (uint32_t)offsetof(struct render_lighting, shadow_color);
+					int16_t dcnt = (int16_t)ev_r16(out->data + dl + (uint32_t)offsetof(struct render_lighting, distant_light_count));
 					ev_wf32(out->data + dl + 0x00u, s_env.ambient_color[0]);
 					ev_wf32(out->data + dl + 0x04u, s_env.ambient_color[1]);
 					ev_wf32(out->data + dl + 0x08u, s_env.ambient_color[2]);
-					ev_wf32(out->data + dl + 0x10u, s_env.distant0_color[0] * s_env.sun_intensity);
-					ev_wf32(out->data + dl + 0x14u, s_env.distant0_color[1] * s_env.sun_intensity);
-					ev_wf32(out->data + dl + 0x18u, s_env.distant0_color[2] * s_env.sun_intensity);
-					ev_wf32(out->data + dl + 0x58u, s_env.shadow_color[0]);
-					ev_wf32(out->data + dl + 0x5Cu, s_env.shadow_color[1]);
-					ev_wf32(out->data + dl + 0x60u, s_env.shadow_color[2]);
+					if (dcnt > 0)
+					{
+						ev_wf32(out->data + dl + 0x10u, s_env.distant0_color[0] * s_env.sun_intensity);
+						ev_wf32(out->data + dl + 0x14u, s_env.distant0_color[1] * s_env.sun_intensity);
+						ev_wf32(out->data + dl + 0x18u, s_env.distant0_color[2] * s_env.sun_intensity);
+					}
+					ev_wf32(out->data + dl + sc_off + 0u, s_env.shadow_color[0]);
+					ev_wf32(out->data + dl + sc_off + 4u, s_env.shadow_color[1]);
+					ev_wf32(out->data + dl + sc_off + 8u, s_env.shadow_color[2]);
 				}
 
 				if (s_env.planar_override)
@@ -3237,4 +3304,80 @@ int openforge_env_bake_into_ce(
 			s_env.lights,
 			OPENFORGE_MAX_BAKE_LIGHTS);
 	}
+}
+
+int openforge_env_pick_bake_light(float cam_x, float cam_y, float cam_z, float fx, float fy, float fz)
+{
+	int i, best = -1;
+	float best_d2 = 0.85f;
+	ev_ensure_init();
+	for (i = 0; i < OPENFORGE_MAX_BAKE_LIGHTS; i++)
+	{
+		struct openforge_bake_light const *lt = &s_env.lights[i];
+		float vx, vy, vz, along, px, py, pz, d2;
+		if (!lt->active) continue;
+		vx = lt->pos[0] - cam_x; vy = lt->pos[1] - cam_y; vz = lt->pos[2] - cam_z;
+		along = vx * fx + vy * fy + vz * fz;
+		if (along < 0.5f || along > 26.0f) continue;
+		px = vx - fx * along; py = vy - fy * along; pz = vz - fz * along;
+		d2 = px * px + py * py + pz * pz;
+		if (d2 < best_d2)
+		{
+			best_d2 = d2;
+			best = i;
+		}
+	}
+	return best;
+}
+
+int openforge_env_move_bake_light(int idx, float x, float y, float z)
+{
+	ev_ensure_init();
+	if (idx < 0 || idx >= OPENFORGE_MAX_BAKE_LIGHTS || !s_env.lights[idx].active)
+		return 0;
+	s_env.lights[idx].pos[0] = x;
+	s_env.lights[idx].pos[1] = y;
+	s_env.lights[idx].pos[2] = z;
+	s_env_ui.sel_light = idx;
+	return 1;
+}
+
+int openforge_env_adjust_bake_light(int idx, float d_radius, float d_intensity, float d_cone, float const *opt_dir)
+{
+	struct openforge_bake_light *lt;
+	ev_ensure_init();
+	if (idx < 0 || idx >= OPENFORGE_MAX_BAKE_LIGHTS || !s_env.lights[idx].active)
+		return 0;
+	lt = &s_env.lights[idx];
+	lt->radius += d_radius;
+	if (lt->radius < 1.0f) lt->radius = 1.0f;
+	if (lt->radius > 40.0f) lt->radius = 40.0f;
+	lt->intensity += d_intensity;
+	if (lt->intensity < 0.1f) lt->intensity = 0.1f;
+	if (lt->intensity > 8.0f) lt->intensity = 8.0f;
+	if (d_cone != 0.0f)
+	{
+		lt->cone_cos += d_cone;
+		if (lt->cone_cos < 0.25f) lt->cone_cos = 0.25f;
+		if (lt->cone_cos > 0.96f) lt->cone_cos = 0.96f;
+	}
+	if (opt_dir)
+	{
+		lt->dir[0] = opt_dir[0]; lt->dir[1] = opt_dir[1]; lt->dir[2] = opt_dir[2];
+	}
+	return 1;
+}
+
+int openforge_env_bake_light_info(int idx, float out_pos[3], float *out_radius, float *out_intensity, int *out_is_spot)
+{
+	struct openforge_bake_light const *lt;
+	ev_ensure_init();
+	if (idx < 0 || idx >= OPENFORGE_MAX_BAKE_LIGHTS || !s_env.lights[idx].active)
+		return 0;
+	lt = &s_env.lights[idx];
+	if (out_pos) { out_pos[0] = lt->pos[0]; out_pos[1] = lt->pos[1]; out_pos[2] = lt->pos[2]; }
+	if (out_radius) *out_radius = lt->radius;
+	if (out_intensity) *out_intensity = lt->intensity;
+	if (out_is_spot) *out_is_spot = (lt->type == OPENFORGE_LIGHT_SPOT);
+	return 1;
 }

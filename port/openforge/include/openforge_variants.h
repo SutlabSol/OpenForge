@@ -40,6 +40,25 @@ struct openforge_variant_entry
 	int16_t respawn_seconds;
 	uint8_t color_perm;
 	uint8_t physics_mode;
+
+	/* v1.9.0 Sandbox Weapon / Vehicle / Physics / Biped / Light Tuner Fields */
+	char projectile_path[128];
+	float fire_rate_mult;
+	float mag_mult;
+	float ammo_mult;
+	float spread_mult;
+	int16_t zoom_levels;
+	float zoom_min;
+	float zoom_max;
+	uint8_t pack_a_punch_linked;
+	char turret_weapon_path[128];
+	float accel_mult;
+	float gravity_mult;
+	uint8_t seats_mode; /* 0=Normal, 1=Driver Only, 2=Lock Gunner */
+	float player_speed_mult;
+	float jump_mult;
+	float light_intensity_mult;
+	float tint_rgb[3];
 };
 
 void openforge_variants_clear(void);

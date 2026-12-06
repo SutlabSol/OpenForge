@@ -38,7 +38,8 @@
 #undef realloc
 #undef free
 
-#define OF_CE_TAG_BASE 0x40440000UL
+extern uint32_t openforge_cb_active_tag_base(void);
+#define OF_CE_TAG_BASE openforge_cb_active_tag_base()
 #define HS_MAX_NODES   19001
 #define HS_MAX_SCRIPTS 512
 #define HS_MAX_GLOBALS 581
@@ -59,6 +60,7 @@ struct forge_byte_buf
 
 /* Helpers from openforge_cache_builder.c */
 extern uint32_t openforge_cb_buf_alloc(struct forge_byte_buf *buf, uint32_t size, uint32_t align);
+extern int openforge_cb_active_is_mcc(void);
 extern void openforge_cb_replace_block_array(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,
@@ -88,17 +90,6 @@ int32_t openforge_hs_estimated_node_count(void)
 
 /* ---------- little-endian helpers */
 
-static uint16_t hs_r16(void const *p)
-{
-	uint8_t const *b = (uint8_t const *)p;
-	return (uint16_t)(b[0] | ((uint16_t)b[1] << 8));
-}
-
-static int16_t hs_rs16(void const *p)
-{
-	return (int16_t)hs_r16(p);
-}
-
 static uint32_t hs_r32(void const *p)
 {
 	uint8_t const *b = (uint8_t const *)p;
@@ -110,11 +101,10 @@ static int32_t hs_rs32(void const *p)
 	return (int32_t)hs_r32(p);
 }
 
-static void hs_w16(void *p, uint16_t v)
+static int16_t hs_rs16(void const *p)
 {
-	uint8_t *b = (uint8_t *)p;
-	b[0] = (uint8_t)(v & 0xFFu);
-	b[1] = (uint8_t)((v >> 8) & 0xFFu);
+	uint8_t const *b = (uint8_t const *)p;
+	return (int16_t)((uint16_t)b[0] | ((uint16_t)b[1] << 8));
 }
 
 static void hs_w32(void *p, uint32_t v)
@@ -195,11 +185,13 @@ static char const *const s_denied_globals[] = {
 	NULL
 };
 
-static int is_denied_func_name(char const *tok)
+static int is_denied_func_name(char const *tok, int allow_map_name)
 {
 	int i;
 	if (!tok || !tok[0])
 		return 1;
+	if (allow_map_name && _stricmp(tok, "map_name") == 0)
+		return 0;
 	for (i = 0; s_denied_funcs[i]; i++)
 	{
 		if (_stricmp(tok, s_denied_funcs[i]) == 0)
@@ -213,6 +205,8 @@ static int is_denied_func_name(char const *tok)
 	}
 	return 0;
 }
+
+static int16_t hc_find_type_by_name(char const *name);
 
 static int is_denied_name(char const *tok, char const *const *list)
 {
@@ -445,12 +439,28 @@ static int emit_action(
 		hsa_printf(a, "  (ai_conversation \"%s\")\n", act->arg1);
 		break;
 	case OF_ACT_PLAY_CUTSCENE:
-		hsa_printf(a, "  (wake of_cut_%d)\n", atoi(act->arg1));
+	{
+		int cid = atoi(act->arg1);
+		int k, has_cut = 0;
+		if (cid >= 0 && cid < 32)
+		{
+			for (k = 0; k < OPENFORGE_MAX_CAM_POINTS; k++)
+			{
+				if (ms->cam_points[k].active && ms->cam_points[k].cutscene_id == cid)
+				{
+					has_cut = 1;
+					break;
+				}
+			}
+		}
+		if (has_cut)
+			hsa_printf(a, "  (wake of_cut_%d)\n", cid);
 		break;
+	}
 	case OF_ACT_LAUNCH_DROPSHIP:
 	{
 		int ri = atoi(act->arg1);
-		if (ri >= 0 && ri < OPENFORGE_MAX_DROPSHIP_ROUTES && ms->routes[ri].active)
+		if (ri >= 0 && ri < OPENFORGE_MAX_DROPSHIP_ROUTES && ms->routes[ri].active && ms->routes[ri].waypoint_count >= 2)
 			hsa_printf(a, "  (wake of_drop_%d)\n", ri);
 		break;
 	}
@@ -1260,6 +1270,72 @@ size_t openforge_hs_generate_source(
 				hsa_printf(&a, "  )\n");
 				hsa_printf(&a, ")\n");
 			}
+			else if (st->kind == OF_ZST_PACK_A_PUNCH)
+			{
+				int cost = (st->cost > 0) ? st->cost : 5000;
+				int rk, baked_cnt = 0;
+				for (rk = 0; rk < OPENFORGE_MAX_PAP_RECIPES; rk++)
+				{
+					if (ms->pap_recipes[rk].active && ms->pap_baked[rk] &&
+						ms->pap_recipes[rk].base_weapon_path[0])
+						baked_cnt++;
+				}
+				hsa_printf(&a, "(script continuous z_pap_%d\n", i);
+				hsa_printf(&a, "  (sleep 5)\n");
+				hsa_printf(&a, "  (if (>= (device_get_position z_pap%d_ctrl) 0.5)\n", i);
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (device_set_position_immediate z_pap%d_ctrl 0.0)\n", i);
+				hsa_printf(&a, "      (if (= z_power 0)\n");
+				hsa_printf(&a, "        (begin (hud_set_help_text hmt_need_power) (sleep 45) (of_z_refresh_pts))\n");
+				if (baked_cnt > 0)
+				{
+					int branches = 0;
+					for (rk = 0; rk < OPENFORGE_MAX_PAP_RECIPES; rk++)
+					{
+						struct openforge_pap_recipe const *rc = &ms->pap_recipes[rk];
+						int rcost;
+						if (!rc->active || !ms->pap_baked[rk] || !rc->base_weapon_path[0])
+							continue;
+						rcost = (rc->cost > 0) ? rc->cost : cost;
+						hsa_printf(&a, "        (if (or (unit_has_weapon_readied (unit (list_get (players) 0)) ");
+						hsa_emit_quoted(&a, rc->base_weapon_path);
+						hsa_printf(&a, ") (unit_has_weapon (unit (list_get (players) 0)) ");
+						hsa_emit_quoted(&a, rc->base_weapon_path);
+						hsa_printf(&a, "))\n");
+						hsa_printf(&a, "          (if (>= z_points %d.0)\n", rcost);
+						hsa_printf(&a, "            (begin\n");
+						hsa_printf(&a, "              (set z_points (- z_points %d.0))\n", rcost);
+						hsa_printf(&a, "              (object_create_anew z_pap%d_r%d)\n", i, rk);
+						hsa_printf(&a, "              (hud_set_help_text hmt_pap_r%d)\n", rk);
+						hsa_printf(&a, "              (sleep 45)\n");
+						hsa_printf(&a, "              (of_z_refresh_pts)\n");
+						hsa_printf(&a, "            )\n");
+						hsa_printf(&a, "            (begin (hud_set_help_text hmt_no_points) (sleep 45) (of_z_refresh_pts))\n");
+						hsa_printf(&a, "          )\n");
+						branches++;
+					}
+					hsa_printf(&a, "          (begin (hud_set_help_text hmt_pap_need_weap) (sleep 45) (of_z_refresh_pts))\n");
+					for (rk = 0; rk < branches; rk++)
+						hsa_printf(&a, "        )\n");
+				}
+				else
+				{
+					hsa_printf(&a, "        (if (>= z_points %d.0)\n", cost);
+					hsa_printf(&a, "          (begin\n");
+					hsa_printf(&a, "            (set z_points (- z_points %d.0))\n", cost);
+					hsa_printf(&a, "            (object_create_anew z_pap%d_weap)\n", i);
+					hsa_printf(&a, "            (hud_set_help_text hmt_wallbuy)\n");
+					hsa_printf(&a, "            (sleep 45)\n");
+					hsa_printf(&a, "            (of_z_refresh_pts)\n");
+					hsa_printf(&a, "          )\n");
+					hsa_printf(&a, "          (begin (hud_set_help_text hmt_no_points) (sleep 45) (of_z_refresh_pts))\n");
+					hsa_printf(&a, "        )\n");
+				}
+				hsa_printf(&a, "      )\n");
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+				hsa_printf(&a, ")\n");
+			}
 		}
 
 		/* Continuous escalating Zombie wave loop */
@@ -1389,6 +1465,68 @@ size_t openforge_hs_generate_source(
 			}
 		}
 	}
+	else if (ms->map_mode != OF_MODE_ZOMBIES)
+	{
+		/* Non-Zombies maps placing a Pack-a-Punch station also get functional PaP upgrade matrix scripts */
+		int has_pap = 0;
+		for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+			if (ms->z_stations[i].active && ms->z_stations[i].kind == OF_ZST_PACK_A_PUNCH) { has_pap = 1; break; }
+		if (has_pap)
+		{
+			hsa_printf(&a, "\n; --- OpenForge Pack-a-Punch Matrix (Hybrid / Sandbox Mode) ---\n");
+			hsa_printf(&a, "(global real z_points 10000.0)\n");
+			hsa_printf(&a, "(script static void of_z_refresh_pts (show_hud_help_text false))\n");
+			for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS; i++)
+			{
+				struct openforge_zombie_station const *st = &ms->z_stations[i];
+				int rk, baked_cnt = 0;
+				int cost = (st->cost > 0) ? st->cost : 5000;
+				if (!st->active || st->kind != OF_ZST_PACK_A_PUNCH) continue;
+				for (rk = 0; rk < OPENFORGE_MAX_PAP_RECIPES; rk++)
+					if (ms->pap_recipes[rk].active && ms->pap_baked[rk] && ms->pap_recipes[rk].base_weapon_path[0]) baked_cnt++;
+				hsa_printf(&a, "(script continuous z_pap_%d\n", i);
+				hsa_printf(&a, "  (sleep 5)\n");
+				hsa_printf(&a, "  (if (>= (device_get_position z_pap%d_ctrl) 0.5)\n", i);
+				hsa_printf(&a, "    (begin\n");
+				hsa_printf(&a, "      (device_set_position_immediate z_pap%d_ctrl 0.0)\n", i);
+				if (baked_cnt > 0)
+				{
+					int branches = 0;
+					for (rk = 0; rk < OPENFORGE_MAX_PAP_RECIPES; rk++)
+					{
+						struct openforge_pap_recipe const *rc = &ms->pap_recipes[rk];
+						int rcost;
+						if (!rc->active || !ms->pap_baked[rk] || !rc->base_weapon_path[0])
+							continue;
+						rcost = (rc->cost > 0) ? rc->cost : cost;
+						hsa_printf(&a, "      (if (or (unit_has_weapon_readied (unit (list_get (players) 0)) ");
+						hsa_emit_quoted(&a, rc->base_weapon_path);
+						hsa_printf(&a, ") (unit_has_weapon (unit (list_get (players) 0)) ");
+						hsa_emit_quoted(&a, rc->base_weapon_path);
+						hsa_printf(&a, "))\n");
+						hsa_printf(&a, "        (if (>= z_points %d.0)\n", rcost);
+						hsa_printf(&a, "          (begin (set z_points (- z_points %d.0)) (object_create_anew z_pap%d_r%d) (hud_set_help_text hmt_pap_r%d) (sleep 45) (of_z_refresh_pts))\n", rcost, i, rk, rk);
+						hsa_printf(&a, "          (begin (hud_set_help_text hmt_no_points) (sleep 45) (of_z_refresh_pts))\n");
+						hsa_printf(&a, "        )\n");
+						branches++;
+					}
+					hsa_printf(&a, "        (begin (hud_set_help_text hmt_pap_need_weap) (sleep 45) (of_z_refresh_pts))\n");
+					for (rk = 0; rk < branches; rk++)
+						hsa_printf(&a, "      )\n");
+				}
+				else
+				{
+					hsa_printf(&a, "      (if (>= z_points %d.0)\n", cost);
+					hsa_printf(&a, "        (begin (set z_points (- z_points %d.0)) (object_create_anew z_pap%d_weap) (hud_set_help_text hmt_wallbuy) (sleep 45) (of_z_refresh_pts))\n", cost, i);
+					hsa_printf(&a, "        (begin (hud_set_help_text hmt_no_points) (sleep 45) (of_z_refresh_pts))\n");
+					hsa_printf(&a, "      )\n");
+				}
+				hsa_printf(&a, "    )\n");
+				hsa_printf(&a, "  )\n");
+				hsa_printf(&a, ")\n");
+			}
+		}
+	}
 
 	/* 7. Optional custom user .hsc snippet append */
 	if (ms->append_custom_hsc && ms->custom_hsc_path[0])
@@ -1493,9 +1631,17 @@ static int tokenize_hsc(char const *src, struct hs_token **out_toks, int *out_cn
 	{
 		if (cnt + 2 >= cap)
 		{
-			cap *= 2;
-			toks = (struct hs_token *)realloc(toks, (size_t)cap * sizeof(*toks));
-			if (!toks) return 0;
+			int new_cap = cap * 2;
+			struct hs_token *ntoks = (struct hs_token *)realloc(toks, (size_t)new_cap * sizeof(*toks));
+			if (!ntoks)
+			{
+				int k;
+				for (k = 0; k < cnt; k++) free(toks[k].text);
+				free(toks);
+				return 0;
+			}
+			toks = ntoks;
+			cap = new_cap;
 		}
 		if (*p == ' ' || *p == '\t' || *p == '\r')
 		{
@@ -1552,8 +1698,9 @@ static int tokenize_hsc(char const *src, struct hs_token **out_toks, int *out_cn
 			if (*p == '"') p++;
 			else
 			{
+				int k;
 				if (err_buf) snprintf(err_buf, err_sz, "line %d: unterminated string", line);
-				for (int k = 0; k < cnt; k++) free(toks[k].text);
+				for (k = 0; k < cnt; k++) free(toks[k].text);
 				free(toks);
 				return 0;
 			}
@@ -1644,7 +1791,8 @@ static int parse_all_forms(char const *src, struct hs_sexpr ***out_forms, int *o
 	forms = (struct hs_sexpr **)calloc((size_t)cap, sizeof(*forms));
 	if (!forms)
 	{
-		for (int i = 0; i < tok_cnt; i++) free(toks[i].text);
+		int i;
+		for (i = 0; i < tok_cnt; i++) free(toks[i].text);
 		free(toks);
 		return 0;
 	}
@@ -1662,8 +1810,20 @@ static int parse_all_forms(char const *src, struct hs_sexpr ***out_forms, int *o
 		}
 		if (fcnt >= cap)
 		{
-			cap *= 2;
-			forms = (struct hs_sexpr **)realloc(forms, (size_t)cap * sizeof(*forms));
+			int new_cap = cap * 2;
+			struct hs_sexpr **nforms = (struct hs_sexpr **)realloc(forms, (size_t)new_cap * sizeof(*forms));
+			if (!nforms)
+			{
+				int k;
+				sexpr_free(f);
+				for (k = 0; k < fcnt; k++) sexpr_free(forms[k]);
+				free(forms);
+				for (k = 0; k < tok_cnt; k++) free(toks[k].text);
+				free(toks);
+				return 0;
+			}
+			forms = nforms;
+			cap = new_cap;
 		}
 		forms[fcnt++] = f;
 	}
@@ -1681,6 +1841,7 @@ static void count_ast_stats(
 	struct hs_sexpr const *e,
 	char const *const *declared_scripts,
 	int declared_script_count,
+	int allow_map_name,
 	int32_t *nodes,
 	int *err_denied,
 	char *err_buf,
@@ -1705,7 +1866,7 @@ static void count_ast_stats(
 						if (declared_scripts[s] && _stricmp(fn, declared_scripts[s]) == 0)
 							known = 1;
 					}
-					if (is_denied_func_name(fn))
+					if (is_denied_func_name(fn, allow_map_name))
 					{
 						*err_denied = 1;
 						if (err_buf)
@@ -1724,7 +1885,7 @@ static void count_ast_stats(
 				}
 				continue;
 			}
-			count_ast_stats(e->children[i], declared_scripts, declared_script_count, nodes, err_denied, err_buf, err_sz);
+			count_ast_stats(e->children[i], declared_scripts, declared_script_count, allow_map_name, nodes, err_denied, err_buf, err_sz);
 		}
 	}
 	else
@@ -1740,8 +1901,9 @@ static void count_ast_stats(
 	}
 }
 
-int openforge_hs_validate_source_safety(
+static int hs_validate_source_safety_ex(
 	char const *hsc_src,
+	int allow_map_name,
 	int32_t *out_est_nodes,
 	int32_t *out_est_scripts,
 	int32_t *out_est_globals,
@@ -1774,13 +1936,7 @@ int openforge_hs_validate_source_safety(
 			int name_idx = 2;
 			if (f->children[1]->atom && _stricmp(f->children[1]->atom, "static") == 0 && f->child_count >= 4)
 			{
-				if (f->children[2]->atom &&
-					(_stricmp(f->children[2]->atom, "void") == 0 ||
-					 _stricmp(f->children[2]->atom, "boolean") == 0 ||
-					 _stricmp(f->children[2]->atom, "short") == 0 ||
-					 _stricmp(f->children[2]->atom, "long") == 0 ||
-					 _stricmp(f->children[2]->atom, "real") == 0 ||
-					 _stricmp(f->children[2]->atom, "string") == 0))
+				if (f->children[2]->atom && hc_find_type_by_name(f->children[2]->atom) >= _hs_type_void)
 				{
 					name_idx = 3;
 				}
@@ -1799,7 +1955,7 @@ int openforge_hs_validate_source_safety(
 			est_globals++;
 		else if (_stricmp(f->children[0]->atom, "script") == 0)
 			est_scripts++;
-		count_ast_stats(f, declared_scripts, declared_script_count, &est_nodes, &denied, s_hs_last_error, sizeof(s_hs_last_error));
+		count_ast_stats(f, declared_scripts, declared_script_count, allow_map_name, &est_nodes, &denied, s_hs_last_error, sizeof(s_hs_last_error));
 	}
 
 	for (i = 0; i < fcnt; i++) sexpr_free(forms[i]);
@@ -1836,6 +1992,17 @@ int openforge_hs_validate_source_safety(
 	return 1;
 }
 
+int openforge_hs_validate_source_safety(
+	char const *hsc_src,
+	int32_t *out_est_nodes,
+	int32_t *out_est_scripts,
+	int32_t *out_est_globals,
+	char *err_buf,
+	size_t err_sz)
+{
+	return hs_validate_source_safety_ex(hsc_src, 0, out_est_nodes, out_est_scripts, out_est_globals, err_buf, err_sz);
+}
+
 /* ---------- Self-Contained Bytecode Compiler into CE v609 Buffer */
 
 struct hs_comp_ctx
@@ -1847,6 +2014,7 @@ struct hs_comp_ctx
 
 	struct hs_syntax_node *nodes;
 	int32_t node_count;
+	int32_t max_nodes;
 	uint16_t next_salt;
 
 	struct hs_script *scripts;
@@ -1862,6 +2030,7 @@ struct hs_comp_ctx
 	uint32_t string_len;
 	uint32_t string_cap;
 
+	int allow_map_name;
 	char err[512];
 };
 
@@ -1898,10 +2067,11 @@ static uint32_t hc_intern_str(struct hs_comp_ctx *c, char const *s)
 static int32_t hc_alloc_node(struct hs_comp_ctx *c, struct hs_syntax_node **out_node)
 {
 	int32_t idx;
+	int32_t lim = (c && c->max_nodes > 0) ? c->max_nodes : HS_MAX_NODES;
 	struct hs_syntax_node *n;
-	if (c->node_count >= HS_MAX_NODES)
+	if (c->node_count >= lim)
 	{
-		snprintf(c->err, sizeof(c->err), "exceeded %d HaloScript syntax nodes", HS_MAX_NODES);
+		snprintf(c->err, sizeof(c->err), "exceeded %ld HaloScript syntax nodes", (long)lim);
 		return NONE;
 	}
 	idx = c->node_count++;
@@ -1997,6 +2167,8 @@ static int32_t hc_find_ai_ref(struct hs_comp_ctx const *c, char const *ai_str)
 	if (enc_cnt <= 0 || enc_addr < OF_CE_TAG_BASE)
 		return NONE;
 	enc_arr = c->tag_data_offset + (enc_addr - OF_CE_TAG_BASE);
+	if ((uint64_t)enc_arr + (uint64_t)(uint32_t)enc_cnt * 0xB0u > (uint64_t)c->out->size)
+		return NONE;
 
 	if (slash)
 	{
@@ -2027,11 +2199,14 @@ static int32_t hc_find_ai_ref(struct hs_comp_ctx const *c, char const *ai_str)
 			{
 				uint32_t sq_arr = c->tag_data_offset + (sq_addr - OF_CE_TAG_BASE);
 				int32_t si;
-				for (si = 0; si < sq_cnt; si++)
+				if ((uint64_t)sq_arr + (uint64_t)(uint32_t)sq_cnt * 0xE8u <= (uint64_t)c->out->size)
 				{
-					char const *snm = (char const *)(c->out->data + sq_arr + (uint32_t)si * 0xE8u);
-					if (_stricmp(snm, sq_target) == 0)
-						return (int32_t)((2u << 30) | (((uint32_t)si & 0xFFu) << 16) | ((uint32_t)ei & 0xFFFFu));
+					for (si = 0; si < sq_cnt; si++)
+					{
+						char const *snm = (char const *)(c->out->data + sq_arr + (uint32_t)si * 0xE8u);
+						if (_stricmp(snm, sq_target) == 0)
+							return (int32_t)((2u << 30) | (((uint32_t)si & 0xFFu) << 16) | ((uint32_t)ei & 0xFFFFu));
+					}
 				}
 			}
 			{
@@ -2041,11 +2216,14 @@ static int32_t hc_find_ai_ref(struct hs_comp_ctx const *c, char const *ai_str)
 				{
 					uint32_t pl_arr = c->tag_data_offset + (pl_addr - OF_CE_TAG_BASE);
 					int32_t pi;
-					for (pi = 0; pi < pl_cnt; pi++)
+					if ((uint64_t)pl_arr + (uint64_t)(uint32_t)pl_cnt * 0xACu <= (uint64_t)c->out->size)
 					{
-						char const *pnm = (char const *)(c->out->data + pl_arr + (uint32_t)pi * 0xACu);
-						if (_stricmp(pnm, sq_target) == 0)
-							return (int32_t)((1u << 30) | (((uint32_t)pi & 0xFFu) << 16) | ((uint32_t)ei & 0xFFFFu));
+						for (pi = 0; pi < pl_cnt; pi++)
+						{
+							char const *pnm = (char const *)(c->out->data + pl_arr + (uint32_t)pi * 0xACu);
+							if (_stricmp(pnm, sq_target) == 0)
+								return (int32_t)((1u << 30) | (((uint32_t)pi & 0xFFu) << 16) | ((uint32_t)ei & 0xFFFFu));
+						}
 					}
 				}
 			}
@@ -2058,15 +2236,42 @@ static int32_t hc_resolve_tag_ref(struct hs_comp_ctx *c, short hs_type, char con
 {
 	uint32_t group = hs_tag_reference_type_group_tags[hs_type - _hs_type_sound];
 	int32_t t_idx;
-	uint32_t inst_off, handle, naddr;
+	uint32_t inst_off, handle, naddr, actual_group;
 	int32_t r;
 
 	if (!path || !path[0] || _stricmp(path, "none") == 0)
 		return NONE;
 	t_idx = openforge_cb_out_find_tag(c->out, c->tag_data_offset, group, path);
+	if (t_idx < 0 && group == 'obje')
+	{
+		uint32_t tc = hs_r32(c->out->data + c->tag_data_offset + 0x0Cu);
+		uint32_t ti;
+		for (ti = 0; ti < tc; ti++)
+		{
+			uint32_t io = c->tag_data_offset + 0x28u + ti * 32u;
+			uint32_t g0, g1, g2, na;
+			if (io + 32u > c->out->size) break;
+			g0 = hs_r32(c->out->data + io + 0x00u);
+			g1 = hs_r32(c->out->data + io + 0x04u);
+			g2 = hs_r32(c->out->data + io + 0x08u);
+			if (g0 != 'obje' && g1 != 'obje' && g2 != 'obje')
+				continue;
+			na = hs_r32(c->out->data + io + 0x10u);
+			if (na >= OF_CE_TAG_BASE)
+			{
+				uint32_t no = c->tag_data_offset + (na - OF_CE_TAG_BASE);
+				if (no < c->out->size && _stricmp((char const *)(c->out->data + no), path) == 0)
+				{
+					t_idx = (int32_t)ti;
+					break;
+				}
+			}
+		}
+	}
 	if (t_idx < 0)
 		return NONE;
 	inst_off = c->tag_data_offset + 0x28u + (uint32_t)t_idx * 32u;
+	actual_group = hs_r32(c->out->data + inst_off + 0x00u);
 	handle = hs_r32(c->out->data + inst_off + 0x0Cu);
 	naddr = hs_r32(c->out->data + inst_off + 0x10u);
 
@@ -2079,7 +2284,7 @@ static int32_t hc_resolve_tag_ref(struct hs_comp_ctx *c, short hs_type, char con
 	{
 		struct hs_reference *hr = &c->refs[c->ref_count++];
 		memset(hr, 0, sizeof(*hr));
-		hr->reference.group_tag = group;
+		hr->reference.group_tag = actual_group;
 		hr->reference.name = (char *)(uintptr_t)naddr;
 		hr->reference.name_length = (long)strlen(path);
 		hr->reference.index = (long)handle;
@@ -2245,6 +2450,12 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 	case _hs_type_cutscene_title:
 	{
 		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, cutscene_chapter_titles), 0x60u, 0x04u, s);
+		if (idx < 0 && s[0] && _stricmp(s, "none") != 0)
+		{
+			n->data = NONE;
+			snprintf(c->err, sizeof(c->err), "line %d: unresolved cutscene title '%s'", e->line, s);
+			return NONE;
+		}
 		n->data = (idx < 0) ? NONE : (long)idx;
 		break;
 	}
@@ -2258,12 +2469,24 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 	case _hs_type_device_group:
 	{
 		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, device_groups), 0x34u, 0x00u, s);
+		if (idx < 0 && s[0] && _stricmp(s, "none") != 0)
+		{
+			n->data = NONE;
+			snprintf(c->err, sizeof(c->err), "line %d: unresolved device group '%s'", e->line, s);
+			return NONE;
+		}
 		n->data = (idx < 0) ? NONE : (long)idx;
 		break;
 	}
 	case _hs_type_hud_message:
 	{
 		int32_t idx = hc_find_hud_message(c, s);
+		if (idx < 0 && s[0] && _stricmp(s, "none") != 0)
+		{
+			n->data = NONE;
+			snprintf(c->err, sizeof(c->err), "line %d: unresolved hud message '%s'", e->line, s);
+			return NONE;
+		}
 		n->data = (idx < 0) ? NONE : (long)idx;
 		break;
 	}
@@ -2282,12 +2505,24 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 	case _hs_type_ai_command_list:
 	{
 		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, ai_command_lists), 0x60u, 0x00u, s);
+		if (idx < 0 && s[0] && _stricmp(s, "none") != 0)
+		{
+			n->data = NONE;
+			snprintf(c->err, sizeof(c->err), "line %d: unresolved AI command list '%s'", e->line, s);
+			return NONE;
+		}
 		n->data = (idx < 0) ? NONE : (long)idx;
 		break;
 	}
 	case _hs_type_conversation:
 	{
 		int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, ai_conversations), 0x74u, 0x00u, s);
+		if (idx < 0 && s[0] && _stricmp(s, "none") != 0)
+		{
+			n->data = NONE;
+			snprintf(c->err, sizeof(c->err), "line %d: unresolved conversation '%s'", e->line, s);
+			return NONE;
+		}
 		n->data = (idx < 0) ? NONE : (long)idx;
 		break;
 	}
@@ -2316,6 +2551,12 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 			else
 			{
 				int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, object_names), 0x24u, 0x00u, s);
+				if (idx < 0 && s[0])
+				{
+					n->data = NONE;
+					snprintf(c->err, sizeof(c->err), "line %d: unresolved object '%s'", e->line, s);
+					return NONE;
+				}
 				n->constant_type = (short)(expected_type + NUMBER_OF_HS_OBJECT_TYPES);
 				n->data = (idx < 0) ? NONE : (long)idx;
 			}
@@ -2323,12 +2564,25 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		else if (HS_TYPE_IS_OBJECT_NAME(expected_type))
 		{
 			int32_t idx = hc_find_scenario_block_name(c, (uint32_t)offsetof(struct scenario, object_names), 0x24u, 0x00u, s);
+			if (idx < 0 && s[0] && _stricmp(s, "none") != 0)
+			{
+				n->data = NONE;
+				snprintf(c->err, sizeof(c->err), "line %d: unresolved object name '%s'", e->line, s);
+				return NONE;
+			}
 			n->constant_type = expected_type;
 			n->data = (idx < 0) ? NONE : (long)idx;
 		}
 		else if (HS_TYPE_IS_TAG_REFERENCE(expected_type))
 		{
-			n->data = hc_resolve_tag_ref(c, expected_type, s);
+			int32_t th = hc_resolve_tag_ref(c, expected_type, s);
+			if (th == NONE && s[0] && _stricmp(s, "none") != 0)
+			{
+				n->data = NONE;
+				snprintf(c->err, sizeof(c->err), "line %d: unresolved tag reference '%s'", e->line, s);
+				return NONE;
+			}
+			n->data = th;
 		}
 		break;
 	}
@@ -2392,7 +2646,7 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		short first_arg_type = _hs_unparsed;
 		int i;
 
-		if (is_denied_func_name(fn))
+		if (is_denied_func_name(fn, c->allow_map_name))
 		{
 			snprintf(c->err, sizeof(c->err), "line %d: function '%s' is denied", e->line, fn);
 			return NONE;
@@ -2412,6 +2666,58 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 				return NONE;
 			}
 			is_script = 1;
+		}
+
+		if (!is_script && fdef)
+		{
+			int nargs = e->child_count - 1;
+			if (fn_idx > _hs_function_debug_string__last)
+			{
+				if (nargs != (int)fdef->parameter_count)
+				{
+					snprintf(c->err, sizeof(c->err), "line %d: function '%s' expects %d args, got %d",
+						e->line, fn, (int)fdef->parameter_count, nargs);
+					return NONE;
+				}
+			}
+			else if (fn_idx == _hs_function_if)
+			{
+				if (nargs != 2 && nargs != 3)
+				{
+					snprintf(c->err, sizeof(c->err), "line %d: 'if' expects 2 or 3 args, got %d", e->line, nargs);
+					return NONE;
+				}
+			}
+			else if (fn_idx == _hs_function_set || fn_idx == _hs_function_divide ||
+				(fn_idx >= _hs_function_equal && fn_idx <= _hs_function_lte))
+			{
+				if (nargs != 2)
+				{
+					snprintf(c->err, sizeof(c->err), "line %d: '%s' expects 2 args, got %d", e->line, fn, nargs);
+					return NONE;
+				}
+			}
+			else if (fn_idx == _hs_function_sleep || fn_idx == _hs_function_sleep_until)
+			{
+				if (nargs < 1 || nargs > 2)
+				{
+					snprintf(c->err, sizeof(c->err), "line %d: '%s' expects 1 or 2 args, got %d", e->line, fn, nargs);
+					return NONE;
+				}
+			}
+			else if (fn_idx == _hs_function_wake || fn_idx == _hs_function_inspect || fn_idx == _hs_function_object_to_unit)
+			{
+				if (nargs != 1)
+				{
+					snprintf(c->err, sizeof(c->err), "line %d: '%s' expects 1 arg, got %d", e->line, fn, nargs);
+					return NONE;
+				}
+			}
+			else if (nargs < 1)
+			{
+				snprintf(c->err, sizeof(c->err), "line %d: '%s' requires at least 1 arg", e->line, fn);
+				return NONE;
+			}
 		}
 
 		call_d = hc_alloc_node(c, &call_n);
@@ -2519,15 +2825,48 @@ int openforge_hs_compile_into_ce(
 	struct hs_sexpr **forms = NULL;
 	int fcnt = 0, i;
 	struct hs_comp_ctx c;
-	uint32_t syn_size = (uint32_t)(sizeof(struct data_array) + HS_MAX_NODES * sizeof(struct hs_syntax_node));
+	int32_t max_nodes = HS_MAX_NODES;
+	uint32_t syn_size;
 	uint32_t syn_foff, str_foff;
 	uint32_t scr_arr_foff = 0, glb_arr_foff = 0, ref_arr_foff = 0;
 	int32_t preserved_scr_cnt = 0;
+	int preserved_syntax_ok = 0;
+	int allow_map_name = 0;
+	int g_start = 0, s_start = 0;
 
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
 	if (!out || !out->data || !hsc_source)
 		return 0;
-	if (!openforge_hs_validate_source_safety(hsc_source, NULL, NULL, NULL, err_buf, err_sz))
+
+	{
+		uint32_t s_foff = tag_data_offset + scnr_off;
+		int16_t scnr_type = (s_foff + (uint32_t)offsetof(struct scenario, type) + 2u <= out->size)
+			? hs_rs16(out->data + s_foff + (uint32_t)offsetof(struct scenario, type))
+			: 1;
+		allow_map_name = (ms != NULL && ms->map_mode == OF_MODE_CAMPAIGN && scnr_type == 0) ? 1 : 0;
+
+		if (openforge_cb_active_is_mcc())
+		{
+			uint32_t ex_syn_sz = hs_r32(out->data + s_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x00u);
+			uint32_t ex_syn_addr = hs_r32(out->data + s_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x0Cu);
+			if (ex_syn_sz >= sizeof(struct data_array) && ex_syn_addr >= OF_CE_TAG_BASE)
+			{
+				uint32_t da_foff = tag_data_offset + (ex_syn_addr - OF_CE_TAG_BASE);
+				if (da_foff + sizeof(struct data_array) <= out->size)
+				{
+					struct data_array const *old_da = (struct data_array const *)(out->data + da_foff);
+					if (old_da->signature == 'd@t@' && old_da->size == 20 &&
+						old_da->maximum_count >= HS_MAX_NODES && old_da->maximum_count <= 32767)
+					{
+						max_nodes = old_da->maximum_count;
+					}
+				}
+			}
+		}
+	}
+	syn_size = (uint32_t)(sizeof(struct data_array) + (uint32_t)max_nodes * sizeof(struct hs_syntax_node));
+
+	if (!hs_validate_source_safety_ex(hsc_source, allow_map_name, NULL, NULL, NULL, err_buf, err_sz))
 		return 0;
 
 	memset(&c, 0, sizeof(c));
@@ -2535,9 +2874,11 @@ int openforge_hs_compile_into_ce(
 	c.tag_data_offset = tag_data_offset;
 	c.scnr_off = scnr_off;
 	c.scnr_foff = tag_data_offset + scnr_off;
+	c.max_nodes = max_nodes;
 	c.next_salt = 0xBABA;
+	c.allow_map_name = allow_map_name;
 
-	c.nodes = (struct hs_syntax_node *)calloc(HS_MAX_NODES, sizeof(struct hs_syntax_node));
+	c.nodes = (struct hs_syntax_node *)calloc((size_t)max_nodes, sizeof(struct hs_syntax_node));
 	c.scripts = (struct hs_script *)calloc(HS_MAX_SCRIPTS, sizeof(struct hs_script));
 	c.globals = (struct hs_global *)calloc(HS_MAX_GLOBALS, sizeof(struct hs_global));
 	c.refs = (struct hs_reference *)calloc(HS_MAX_REFS, sizeof(struct hs_reference));
@@ -2573,8 +2914,15 @@ int openforge_hs_compile_into_ce(
 			{
 				if (copy_len + HS_STR_CONSOLE + 4096u > c.string_cap)
 				{
-					c.string_cap = copy_len + HS_STR_CONSOLE + 8192u;
-					c.strings = (char *)realloc(c.strings, c.string_cap);
+					uint32_t next_cap = copy_len + HS_STR_CONSOLE + 8192u;
+					char *nstrs = (char *)realloc(c.strings, next_cap);
+					if (!nstrs)
+					{
+						free(c.nodes); free(c.scripts); free(c.globals); free(c.refs); free(c.strings);
+						return 0;
+					}
+					c.strings = nstrs;
+					c.string_cap = next_cap;
 				}
 				memcpy(c.strings, out->data + sfo, copy_len);
 				c.string_len = copy_len;
@@ -2587,37 +2935,54 @@ int openforge_hs_compile_into_ce(
 			if (da_foff + syn_size <= out->size)
 			{
 				struct data_array const *old_da = (struct data_array const *)(out->data + da_foff);
-				int32_t old_cnt = old_da->first_free_absolute_index;
-				if (old_cnt > 0 && old_cnt <= HS_MAX_NODES)
+				int32_t old_cnt = old_da->count;
+				if (old_da->signature == 'd@t@' && old_da->size == 20 &&
+					old_cnt >= 0 && old_cnt <= max_nodes)
 				{
-					memcpy(c.nodes, out->data + da_foff + sizeof(struct data_array),
-						(size_t)old_cnt * sizeof(struct hs_syntax_node));
+					preserved_syntax_ok = 1;
+					if (old_cnt > 0)
+					{
+						memcpy(c.nodes, out->data + da_foff + sizeof(struct data_array),
+							(size_t)old_cnt * sizeof(struct hs_syntax_node));
+					}
 					c.node_count = old_cnt;
 					if (old_da->next_identifier != 0 && (uint16_t)old_da->next_identifier != 0xFFFFu)
 						c.next_salt = (uint16_t)old_da->next_identifier;
 				}
 			}
 		}
-		if (ex_scr_cnt > 0 && ex_scr_cnt <= HS_MAX_SCRIPTS && ex_scr_addr >= OF_CE_TAG_BASE)
+		if (preserved_syntax_ok && ex_scr_cnt > 0 && ex_scr_cnt <= HS_MAX_SCRIPTS && ex_scr_addr >= OF_CE_TAG_BASE)
 		{
 			uint32_t afo = tag_data_offset + (ex_scr_addr - OF_CE_TAG_BASE);
-			memcpy(c.scripts, out->data + afo, (size_t)ex_scr_cnt * sizeof(struct hs_script));
-			c.script_count = ex_scr_cnt;
-			preserved_scr_cnt = ex_scr_cnt;
+			if ((uint64_t)afo + (uint64_t)(uint32_t)ex_scr_cnt * sizeof(struct hs_script) <= (uint64_t)out->size)
+			{
+				memcpy(c.scripts, out->data + afo, (size_t)ex_scr_cnt * sizeof(struct hs_script));
+				c.script_count = ex_scr_cnt;
+				preserved_scr_cnt = ex_scr_cnt;
+			}
 		}
-		if (ex_glb_cnt > 0 && ex_glb_cnt <= HS_MAX_GLOBALS && ex_glb_addr >= OF_CE_TAG_BASE)
+		if (preserved_syntax_ok && ex_glb_cnt > 0 && ex_glb_cnt <= HS_MAX_GLOBALS && ex_glb_addr >= OF_CE_TAG_BASE)
 		{
 			uint32_t afo = tag_data_offset + (ex_glb_addr - OF_CE_TAG_BASE);
-			memcpy(c.globals, out->data + afo, (size_t)ex_glb_cnt * sizeof(struct hs_global));
-			c.global_count = ex_glb_cnt;
+			if ((uint64_t)afo + (uint64_t)(uint32_t)ex_glb_cnt * sizeof(struct hs_global) <= (uint64_t)out->size)
+			{
+				memcpy(c.globals, out->data + afo, (size_t)ex_glb_cnt * sizeof(struct hs_global));
+				c.global_count = ex_glb_cnt;
+			}
 		}
-		if (ex_ref_cnt > 0 && ex_ref_cnt <= HS_MAX_REFS && ex_ref_addr >= OF_CE_TAG_BASE)
+		if (preserved_syntax_ok && ex_ref_cnt > 0 && ex_ref_cnt <= HS_MAX_REFS && ex_ref_addr >= OF_CE_TAG_BASE)
 		{
 			uint32_t afo = tag_data_offset + (ex_ref_addr - OF_CE_TAG_BASE);
-			memcpy(c.refs, out->data + afo, (size_t)ex_ref_cnt * sizeof(struct hs_reference));
-			c.ref_count = ex_ref_cnt;
+			if ((uint64_t)afo + (uint64_t)(uint32_t)ex_ref_cnt * sizeof(struct hs_reference) <= (uint64_t)out->size)
+			{
+				memcpy(c.refs, out->data + afo, (size_t)ex_ref_cnt * sizeof(struct hs_reference));
+				c.ref_count = ex_ref_cnt;
+			}
 		}
 	}
+
+	g_start = (ms && ms->script_mode == 1) ? c.global_count : 0;
+	s_start = (ms && ms->script_mode == 1) ? c.script_count : 0;
 
 	if (!parse_all_forms(hsc_source, &forms, &fcnt, c.err, sizeof(c.err)))
 	{
@@ -2672,25 +3037,8 @@ int openforge_hs_compile_into_ce(
 
 	/* Second pass: compile global initializers & script bodies */
 	{
-		int gi = (ms && ms->script_mode == 1) ? 0 : 0;
-		int si = 0;
-		/* Advance past preserved Remix declarations */
-		int g_start = 0, s_start = 0;
-		if (ms && ms->script_mode == 1)
-		{
-			int ng_decl = 0, ns_decl = 0;
-			for (i = 0; i < fcnt; i++)
-			{
-				struct hs_sexpr const *f = forms[i];
-				if (!f->is_list || f->child_count < 2 || !f->children[0]->atom) continue;
-				if (_stricmp(f->children[0]->atom, "global") == 0 && f->child_count >= 4) ng_decl++;
-				else if (_stricmp(f->children[0]->atom, "script") == 0 && f->child_count >= 3) ns_decl++;
-			}
-			g_start = c.global_count - ng_decl;
-			s_start = c.script_count - ns_decl;
-		}
-		gi = g_start;
-		si = s_start;
+		int gi = g_start;
+		int si = s_start;
 
 		for (i = 0; i < fcnt; i++)
 		{
@@ -2701,8 +3049,9 @@ int openforge_hs_compile_into_ce(
 				int32_t root = hc_compile_expr(&c, f->children[3], c.globals[gi].type);
 				if (root == NONE)
 				{
+					int k;
 					if (err_buf) snprintf(err_buf, err_sz, "%s", c.err[0] ? c.err : "global expr compile failed");
-					for (int k = 0; k < fcnt; k++) sexpr_free(forms[k]);
+					for (k = 0; k < fcnt; k++) sexpr_free(forms[k]);
 					free(forms);
 					free(c.nodes); free(c.scripts); free(c.globals); free(c.refs); free(c.strings);
 					return 0;
@@ -2723,8 +3072,9 @@ int openforge_hs_compile_into_ce(
 						f->line);
 					if (root == NONE)
 					{
+						int k;
 						if (err_buf) snprintf(err_buf, err_sz, "%s", c.err[0] ? c.err : "script body compile failed");
-						for (int k = 0; k < fcnt; k++) sexpr_free(forms[k]);
+						for (k = 0; k < fcnt; k++) sexpr_free(forms[k]);
 						free(forms);
 						free(c.nodes); free(c.scripts); free(c.globals); free(c.refs); free(c.strings);
 						return 0;
@@ -2739,29 +3089,30 @@ int openforge_hs_compile_into_ce(
 	for (i = 0; i < fcnt; i++) sexpr_free(forms[i]);
 	free(forms);
 
-	/* Apply non-destructive vanilla script mutes (dormant + single reusable primitive void no-op node) */
+	/* Apply non-destructive vanilla script mutes: each muted script gets its own unique
+	 * primitive void no-op node so hs_node_link never crosses two scripts' expressions. */
 	if (ms && ms->script_mode == 1 && preserved_scr_cnt > 0 && openforge_stock_mission_has_disabled_scripts())
 	{
-		struct hs_syntax_node *noop_n = NULL;
-		int32_t noop_d = hc_alloc_node(&c, &noop_n);
-		if (noop_d != NONE && noop_n)
+		int si;
+		for (si = 0; si < preserved_scr_cnt && si < c.script_count; si++)
 		{
-			int si;
+			struct hs_syntax_node *noop_n = NULL;
+			int32_t noop_d;
+			if (!openforge_stock_mission_script_disabled(si))
+				continue;
+			if (c.scripts[si].script_type == _hs_script_static ||
+				c.scripts[si].script_type == _hs_script_stub)
+				continue;
+			noop_d = hc_alloc_node(&c, &noop_n);
+			if (noop_d == NONE || !noop_n)
+				break;
 			noop_n->constant_type = _hs_type_void;
 			noop_n->type = _hs_type_void;
 			noop_n->flags = (short)(HS_FLAG_PRIMITIVE | HS_FLAG_PERMANENT);
 			noop_n->data = 0;
 			noop_n->string_offset = 0;
-			for (si = 0; si < preserved_scr_cnt && si < c.script_count; si++)
-			{
-				if (!openforge_stock_mission_script_disabled(si))
-					continue;
-				if (c.scripts[si].script_type == _hs_script_static ||
-					c.scripts[si].script_type == _hs_script_stub)
-					continue;
-				c.scripts[si].script_type = _hs_script_dormant;
-				c.scripts[si].root_expression_index = noop_d;
-			}
+			c.scripts[si].script_type = _hs_script_dormant;
+			c.scripts[si].root_expression_index = noop_d;
 		}
 	}
 
@@ -2813,7 +3164,7 @@ int openforge_hs_compile_into_ce(
 		struct data_array *da = (struct data_array *)(out->data + syn_foff);
 		memset(da, 0, sizeof(*da));
 		snprintf(da->name, sizeof(da->name), "script node");
-		da->maximum_count = HS_MAX_NODES;
+		da->maximum_count = (short)max_nodes;
 		da->size = (short)sizeof(struct hs_syntax_node);
 		da->valid = TRUE;
 		da->identifier_zero_invalid = FALSE;
@@ -2833,6 +3184,13 @@ int openforge_hs_compile_into_ce(
 			hs_w32(out->data + f_off + 0x08u, 0u);
 			hs_w32(out->data + f_off + 0x0Cu, OF_CE_TAG_BASE + (syn_foff - tag_data_offset));
 		}
+	}
+
+	/* Clear hs_source_files so hs_scenario_postprocess never attempts stale source recompilation */
+	{
+		uint32_t sf_off = c.scnr_foff + (uint32_t)offsetof(struct scenario, hs_source_files);
+		hs_w32(out->data + sf_off + 0x00u, 0u);
+		hs_w32(out->data + sf_off + 0x04u, 0u);
 	}
 
 	/* Write scenario->hs_scripts, hs_globals, hs_references */

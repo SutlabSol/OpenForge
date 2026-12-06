@@ -37,7 +37,8 @@
 #undef realloc
 #undef free
 
-#define OF_CE_TAG_BASE 0x40440000UL
+extern uint32_t openforge_cb_active_tag_base(void);
+#define OF_CE_TAG_BASE openforge_cb_active_tag_base()
 #define HS_MAX_NODES   19001
 
 struct forge_byte_buf
@@ -56,11 +57,12 @@ extern int32_t openforge_cb_import_donor_tag_ex(
 	char const *tag_path,
 	char const *donor_map_path_or_null,
 	uint32_t reserve_flags);
-extern int16_t openforge_cb_ensure_palette(
+extern int16_t openforge_cb_ensure_palette_ex(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,
 	uint32_t scnr_foff,
 	uint32_t pal_off,
+	uint32_t elem_size,
 	int32_t tag_idx);
 extern uint32_t openforge_cb_buf_alloc(struct forge_byte_buf *buf, uint32_t size, uint32_t align);
 extern void openforge_draw_world_line(float const from[3], float const to[3], int color_id, float thickness);
@@ -2198,9 +2200,10 @@ int openforge_stock_mission_bake_into_ce(
 				scnr_foff = tag_data_offset + scnr_off;
 				if (actv_idx >= 0)
 				{
-					new_pal = openforge_cb_ensure_palette(
+					new_pal = openforge_cb_ensure_palette_ex(
 						out, tag_data_offset, scnr_foff,
 						(uint32_t)offsetof(struct scenario, ai_actor_palette),
+						16u,
 						actv_idx);
 				}
 			}

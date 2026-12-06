@@ -23,6 +23,10 @@
 #include <string.h>
 #include <xtl.h>
 
+#ifdef _WIN32
+__declspec(dllimport) BOOL WINAPI FindClose(HANDLE hFindFile);
+#endif
+
 #undef fopen
 #undef fread
 #undef fwrite
@@ -129,12 +133,14 @@ void openforge_preflight_run(
 		uint32_t ver = pf_r32(ce_buf + 0x04u);
 		if (ver == 609u && flg1 == 0u)
 			pf_add_check(out, OF_CHECK_PASS, "CONTAINER FORMAT", "Self-Contained CE v609 (zero FLG1 trailer)");
+		else if (ver == 13u && flg1 == 0u)
+			pf_add_check(out, OF_CHECK_PASS, "CONTAINER FORMAT", "Native MCC v13 package (zero FLG1 trailer)");
 		else
 			pf_add_check(out, OF_CHECK_FAIL, "CONTAINER FORMAT", "Unexpected version or non-zero FLG1 trailer");
 	}
 	else
 	{
-		pf_add_check(out, OF_CHECK_PASS, "CONTAINER FORMAT", "Targets Self-Contained CE v609 (zero FLG1)");
+		pf_add_check(out, OF_CHECK_PASS, "CONTAINER FORMAT", "Targets clean CE v609 or MCC v13 (zero FLG1)");
 	}
 
 	/* 2. Tag Cache Window */
@@ -193,6 +199,43 @@ void openforge_preflight_run(
 		pf_add_check(out, OF_CHECK_WARN, "DROPSHIP ROUTES", "Route missing vehicle_object_name");
 	else
 		pf_add_check(out, OF_CHECK_PASS, "DROPSHIP ROUTES", "All active routes valid + auto-registered");
+
+	/* 8. Android/Web Custom Sound Cap (4 MiB per clip) */
+	{
+		uint32_t max_clip = 0u;
+		char det[128];
+		for (i = 0; i < OPENFORGE_MAX_AUDIO_CLIPS; i++)
+		{
+			struct openforge_audio_clip const *ac = openforge_audio_get(i);
+			if (ac && ac->active && !ac->is_stock_tag && ac->adpcm_bytes > max_clip)
+				max_clip = ac->adpcm_bytes;
+		}
+		snprintf(det, sizeof(det), "Largest custom clip %.2f MB (4.00 MB limit)", (double)max_clip / (1024.0 * 1024.0));
+		pf_add_check(out, max_clip > 4u * 1024u * 1024u ? OF_CHECK_WARN : OF_CHECK_PASS, "ANDROID/WEB SOUND CAP", det);
+	}
+
+	/* 9. Vanilla Map-Share Safety */
+	if (ce_buf && ce_size >= 0x800u)
+	{
+		uint32_t ver = pf_r32(ce_buf + 0x04u);
+		uint32_t flg1 = pf_r32(ce_buf + 0x1FCu);
+		char map_nm[32];
+		uint32_t max_share = (ver == 13u) ? (256u * 1024u * 1024u) : (128u * 1024u * 1024u);
+		int name_ok;
+		memcpy(map_nm, ce_buf + 0x20u, 32u);
+		map_nm[31] = '\0';
+		name_ok = (map_nm[0] != '\0') && (memchr(ce_buf + 0x20u, 0, 32u) != NULL) && (ver != 13u || strlen(map_nm) <= 26u);
+		if (flg1 != 0u || !name_ok)
+			pf_add_check(out, OF_CHECK_FAIL, "MAP SHARE SAFETY", "Header name or trailer unsafe for vanilla share");
+		else if (ce_size > max_share)
+			pf_add_check(out, OF_CHECK_WARN, "MAP SHARE SAFETY", "Baked map exceeds recommended map-share size");
+		else
+			pf_add_check(out, OF_CHECK_PASS, "MAP SHARE SAFETY", "Clean name + zero FLG1, ready for map share");
+	}
+	else
+	{
+		pf_add_check(out, OF_CHECK_PASS, "MAP SHARE SAFETY", "Ready for vanilla OpenCE CE/MCC map sharing");
+	}
 }
 
 /* ---------- Pure-C Deflate ZIP Writer */
@@ -215,7 +258,7 @@ static int pf_zip_add_mem(
 	uint32_t raw_sz)
 {
 	uint8_t lfh[30];
-	uint16_t nlen = (uint16_t)strlen(arc_name);
+	uint16_t nlen;
 	uint8_t *comp = NULL;
 	uint32_t comp_sz = raw_sz;
 	uint16_t method = 0; /* store fallback if raw_sz == 0 */
@@ -223,6 +266,7 @@ static int pf_zip_add_mem(
 
 	memset(rec, 0, sizeof(*rec));
 	snprintf(rec->name, sizeof(rec->name), "%s", arc_name);
+	nlen = (uint16_t)strlen(rec->name);
 	rec->crc = raw_sz > 0 ? pf_crc32(raw, raw_sz) : 0u;
 	rec->raw_sz = raw_sz;
 	rec->local_off = (uint32_t)ftell(zf);
@@ -270,7 +314,7 @@ static int pf_zip_add_mem(
 	pf_w32(lfh + 22, raw_sz);
 	pf_w16(lfh + 26, nlen);
 	fwrite(lfh, 1, sizeof(lfh), zf);
-	fwrite(arc_name, 1, nlen, zf);
+	fwrite(rec->name, 1, nlen, zf);
 	if (comp_sz > 0)
 		fwrite(comp ? comp : raw, 1, comp_sz, zf);
 	free(comp);
@@ -312,19 +356,33 @@ int openforge_preflight_package_campaign_zip(
 	char *err_buf,
 	size_t err_sz)
 {
-	char const *bname = (bundle_name_opt && bundle_name_opt[0]) ? bundle_name_opt : "OpenForge_Campaign";
+	char const *raw_bname = (bundle_name_opt && bundle_name_opt[0]) ? bundle_name_opt : "OpenForge_Campaign";
+	char bname[128];
 	char zip_path[540], tmp_path[560];
 	char auto_maps[16][512];
 	char const *maps[16];
 	int map_cnt = 0;
+	int maps_written = 0;
 	struct zip_entry_rec recs[64];
 	int rec_cnt = 0;
 	FILE *zf;
 	uint32_t cd_off, cd_sz;
 	int i;
+	size_t bi = 0, bo = 0;
 	char readme_txt[1024];
 
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
+	while (raw_bname[bi] && bo + 1 < sizeof(bname))
+	{
+		unsigned char ch = (unsigned char)raw_bname[bi++];
+		if (ch == '/' || ch == '\\' || ch == ':' || ch < 0x20u)
+			bname[bo++] = '_';
+		else
+			bname[bo++] = (char)ch;
+	}
+	bname[bo] = '\0';
+	if (!bname[0] || strstr(bname, "..") != NULL)
+		snprintf(bname, sizeof(bname), "OpenForge_Campaign");
 	CreateDirectoryA("OpenForge", NULL);
 	CreateDirectoryA("OpenForge\\exports", NULL);
 	snprintf(zip_path, sizeof(zip_path), "OpenForge\\exports\\%s.zip", bname);
@@ -353,7 +411,7 @@ int openforge_preflight_package_campaign_zip(
 					map_cnt++;
 				}
 			} while (FindNextFileA(h, &fd));
-			CloseHandle(h);
+			FindClose(h);
 		}
 	}
 
@@ -377,12 +435,13 @@ int openforge_preflight_package_campaign_zip(
 		char const *slash = strrchr(maps[i], '\\');
 		char const *slash2 = strrchr(maps[i], '/');
 		char const *base = (slash && slash2) ? ((slash > slash2) ? slash + 1 : slash2 + 1) : (slash ? slash + 1 : (slash2 ? slash2 + 1 : maps[i]));
-		char arc[200], side[540], stem[128], *dot;
+		char arc[200], side[540], stem[512], *dot;
 
 		if (!pf_read_all(maps[i], &mdata, &msz)) continue;
 		snprintf(arc, sizeof(arc), "custom_maps/%s", base);
 		pf_zip_add_mem(zf, &recs[rec_cnt++], arc, mdata, msz);
 		free(mdata);
+		maps_written++;
 
 		snprintf(stem, sizeof(stem), "%s", maps[i]);
 		dot = strrchr(stem, '.');
@@ -408,6 +467,14 @@ int openforge_preflight_package_campaign_zip(
 			pf_zip_add_mem(zf, &recs[rec_cnt++], arc, mdata, msz);
 			free(mdata);
 		}
+	}
+
+	if (maps_written == 0)
+	{
+		fclose(zf);
+		remove(tmp_path);
+		if (err_buf) snprintf(err_buf, err_sz, "no readable .map files written to campaign zip");
+		return 0;
 	}
 
 	if (include_ui_map && rec_cnt < 64)

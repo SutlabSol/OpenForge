@@ -16,6 +16,8 @@ map transcoder and strict OpenCE validator.
 #include "scenario/scenario_definitions.h"
 #include "interface/unit_hud_interface_definition.h"
 #include "cache_file_formats.h"
+#include "mcc_cache_format.h"
+#include "memory/data.h"
 #include "custom_edition_cache.h"
 #include "tag_schema.h"
 #include "zlib.h"
@@ -2084,9 +2086,12 @@ static void of_bsp_relocate_schema(
 				}
 				else if (field->type == _tag_schema_reference)
 				{
-					uint32_t h = r_u32(bsp + f_off + 12);
-					w_u32(bsp + f_off + 4, of_resolve_name_va(ctx, h));
-					w_s32(bsp + f_off + 8, 0);
+					uint32_t ref_grp = r_u32(bsp + f_off + 0u);
+					uint32_t h = r_u32(bsp + f_off + 12u);
+					if (ref_grp == 'mode')
+						w_u32(bsp + f_off + 0u, 'mod2');
+					w_u32(bsp + f_off + 4u, of_resolve_name_va(ctx, h));
+					w_s32(bsp + f_off + 8u, 0);
 				}
 			}
 		}
@@ -2632,7 +2637,10 @@ static int of_repack_schema(
 				}
 				else if (field->type == _tag_schema_reference)
 				{
+					uint32_t ref_grp = r_u32(ctx->xb + sf + 0u);
 					uint32_t h = r_u32(ctx->xb + sf + 12u);
+					if (ref_grp == 'mode')
+						w_u32(ctx->tag_buf.data + df + 0u, 'mod2');
 					w_u32(ctx->tag_buf.data + df + 4u, of_resolve_name_va(ctx, h));
 					w_s32(ctx->tag_buf.data + df + 8u, 0);
 				}
@@ -2808,7 +2816,7 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 	for (i = 0; i < tag_count; i++)
 	{
 		uint8_t const *src_inst = ctx.xb + ctx.xb_inst_off + (uint32_t)i * 32u;
-		uint8_t *dst_inst = ctx.tag_buf.data + 0x28u + (uint32_t)i * 32u;
+		uint8_t *dst_inst;
 		uint32_t grp = r_u32(src_inst + 0x00u);
 		uint32_t h = r_u32(src_inst + 0x0Cu);
 		uint32_t name_va = r_u32(src_inst + 0x10u);
@@ -2830,6 +2838,7 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 		dst_nm_off = of_buf_alloc(&ctx.tag_buf, slen, 1u);
 		if (dst_nm_off == 0xFFFFFFFFu)
 			goto cleanup;
+		dst_inst = ctx.tag_buf.data + 0x28u + (uint32_t)i * 32u;
 		memcpy(ctx.tag_buf.data + dst_nm_off, nm, slen);
 		ctx.ce_name_va[i] = OF_CE_TAG_BASE + dst_nm_off;
 
@@ -3198,6 +3207,11 @@ int openforge_validate_ce_map_buffer_ex(
 		snprintf(err_buf, err_buf_sz, "empty CE map buffer");
 		return 0;
 	}
+	if (require_self_contained && r_u32(ce_buf + 0x1FCu) == 0x464C4731u)
+	{
+		snprintf(err_buf, err_buf_sz, "CE map carries FLG1 trailer");
+		return 0;
+	}
 
 	mctx.data = ce_buf;
 	mctx.size = ce_size;
@@ -3226,9 +3240,9 @@ int openforge_validate_ce_map_buffer_ex(
 	if (res_types != 0)
 	{
 		static char const *const res_names[NUMBER_OF_RESOURCE_MAP_TYPES] = {
-			"bitmaps.map", "sounds.map", "loc.map"
+			NULL, "bitmaps.map", "sounds.map", "loc.map"
 		};
-		for (rtype = 0; rtype < NUMBER_OF_RESOURCE_MAP_TYPES; rtype++)
+		for (rtype = 1; rtype < NUMBER_OF_RESOURCE_MAP_TYPES; rtype++)
 		{
 			if ((res_types & (1u << rtype)) != 0)
 			{
@@ -3289,6 +3303,35 @@ int openforge_validate_ce_map_buffer_ex(
 		goto cleanup;
 	}
 
+	/* Validate scenario.hs_syntax_data integrity unconditionally */
+	{
+		uint32_t loaded_sz = load_rep.tag_data_bytes + load_rep.resource_tag_bytes;
+		uint32_t scnr_va = r_u32(tag_cache + 0x28u + (uint32_t)load_rep.scenario_tag_index * 32u + 0x14u);
+		if (scnr_va < CUSTOM_EDITION_TAG_CACHE_ADDRESS ||
+			scnr_va - CUSTOM_EDITION_TAG_CACHE_ADDRESS + sizeof(struct scenario) > loaded_sz)
+		{
+			snprintf(err_buf, err_buf_sz, "scenario tag offset out of bounds");
+			goto cleanup;
+		}
+		else
+		{
+			uint32_t scnr_off = scnr_va - CUSTOM_EDITION_TAG_CACHE_ADDRESS;
+			uint32_t syn_sz = r_u32(tag_cache + scnr_off + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x00u);
+			uint32_t syn_va = r_u32(tag_cache + scnr_off + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x0Cu);
+			if (syn_sz > 0)
+			{
+				uint32_t syn_off = (syn_va >= CUSTOM_EDITION_TAG_CACHE_ADDRESS) ? (syn_va - CUSTOM_EDITION_TAG_CACHE_ADDRESS) : loaded_sz;
+				if (syn_sz < 0x38u || ((syn_sz - 0x38u) % 20u) != 0 ||
+					(uint64_t)syn_off + (uint64_t)syn_sz > (uint64_t)loaded_sz ||
+					r_u32(tag_cache + syn_off + (uint32_t)offsetof(struct data_array, signature)) != 'd@t@')
+				{
+					snprintf(err_buf, err_buf_sz, "invalid scenario.hs_syntax_data (size=%lu)", (unsigned long)syn_sz);
+					goto cleanup;
+				}
+			}
+		}
+	}
+
 	/* Full pointer/schema validation when CE tag window 0x40440000 was mapped */
 	if (used_valloc)
 	{
@@ -3317,6 +3360,12 @@ int openforge_validate_ce_map_buffer_ex(
 		if (bsp_cnt > 0 && bsp_va >= CUSTOM_EDITION_TAG_CACHE_ADDRESS)
 		{
 			uint32_t bref_off = bsp_va - CUSTOM_EDITION_TAG_CACHE_ADDRESS;
+			int32_t checked_cnt = (bsp_cnt < 32) ? bsp_cnt : 32;
+			if ((uint64_t)bref_off + (uint64_t)(uint32_t)checked_cnt * 32u > (uint64_t)loaded_sz)
+			{
+				snprintf(err_buf, err_buf_sz, "BSP descriptor table out of bounds");
+				goto cleanup;
+			}
 			for (bi = 0; bi < bsp_cnt && bi < 32; bi++)
 			{
 				uint8_t const *bref = tag_cache + bref_off + (uint32_t)bi * 32u;
@@ -3324,13 +3373,20 @@ int openforge_validate_ce_map_buffer_ex(
 				uint32_t bsz = r_u32(bref + 0x04u);
 				uint32_t baddr = r_u32(bref + 0x08u);
 				uint32_t bhandle = r_u32(bref + 0x1Cu);
-				uint32_t dst_off = baddr - CUSTOM_EDITION_TAG_CACHE_ADDRESS;
+				uint32_t dst_off;
+				if (baddr < CUSTOM_EDITION_TAG_CACHE_ADDRESS ||
+					(uint64_t)(baddr - CUSTOM_EDITION_TAG_CACHE_ADDRESS) + (uint64_t)bsz > (uint64_t)CUSTOM_EDITION_TAG_CACHE_BYTES)
+				{
+					snprintf(err_buf, err_buf_sz, "BSP %ld address/size out of bounds", (long)bi);
+					goto cleanup;
+				}
+				dst_off = baddr - CUSTOM_EDITION_TAG_CACHE_ADDRESS;
 				if (!of_mem_read(&mctx, foff, bsz, tag_cache + dst_off))
 				{
 					snprintf(err_buf, err_buf_sz, "BSP %ld read failed", (long)bi);
 					goto cleanup;
 				}
-				if (!tag_validate_structure_bsp((long)(bhandle & 0xFFFFu), tag_cache + dst_off, (long)bsz))
+				if (!tag_validate_structure_bsp((long)bhandle, tag_cache + dst_off, (long)bsz))
 				{
 					snprintf(err_buf, err_buf_sz, "tag_validate_structure_bsp refused BSP %ld", (long)bi);
 					goto cleanup;
@@ -3414,4 +3470,55 @@ int openforge_validate_ce_map_file(
 	ok = openforge_validate_ce_map_buffer(buf, (uint32_t)sz, map_path, err_buf, err_buf_sz);
 	free(buf);
 	return ok;
+}
+
+int openforge_validate_mcc_map_buffer(
+	uint8_t const *mcc_buf,
+	uint32_t mcc_size,
+	char const *label,
+	struct mcc_cache_report *out_report,
+	char *err_buf,
+	size_t err_buf_sz)
+{
+	struct of_mem_ctx mctx;
+	struct mcc_cache_source src;
+	struct mcc_cache_report rep;
+	enum mcc_cache_status st;
+
+	(void)label;
+	if (err_buf && err_buf_sz > 0)
+		err_buf[0] = '\0';
+	if (out_report)
+		memset(out_report, 0, sizeof(*out_report));
+	if (!mcc_buf || mcc_size < MCC_CACHE_HEADER_BYTES)
+	{
+		if (err_buf && err_buf_sz > 0)
+			snprintf(err_buf, err_buf_sz, "empty MCC map buffer (%s)", label ? label : "mcc");
+		return 0;
+	}
+	if (r_u32(mcc_buf + 0x1FCu) == 0x464C4731u)
+	{
+		if (err_buf && err_buf_sz > 0)
+			snprintf(err_buf, err_buf_sz, "MCC map carries FLG1 trailer (%s)", label ? label : "mcc");
+		return 0;
+	}
+	mctx.data = mcc_buf;
+	mctx.size = mcc_size;
+	src.context = &mctx;
+	src.read = of_mem_read;
+	src.size = mcc_size;
+	memset(&rep, 0, sizeof(rep));
+	st = mcc_cache_inspect(&src, &rep);
+	if (out_report)
+		*out_report = rep;
+	if (st != MCC_CACHE_OK)
+	{
+		if (err_buf && err_buf_sz > 0)
+		{
+			snprintf(err_buf, err_buf_sz, "%s (%s: %s)",
+				mcc_cache_status_string(st), rep.problem_path, rep.problem_detail);
+		}
+		return 0;
+	}
+	return 1;
 }

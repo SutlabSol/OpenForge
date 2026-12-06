@@ -155,14 +155,6 @@ void of_panel_compute_layout(
 		}
 		y_cur += tab_h + 4;
 	}
-	else if (out->tab_count == 1)
-	{
-		out->tab_rects[0].x0 = (short)(px0 + pad_x);
-		out->tab_rects[0].y0 = (short)y_cur;
-		out->tab_rects[0].x1 = (short)(px1 - pad_x);
-		out->tab_rects[0].y1 = (short)(y_cur + 20);
-		y_cur += 24;
-	}
 
 	if (out->has_subbar)
 	{
@@ -310,22 +302,24 @@ int of_panel_verify_layout(
 {
 	int i;
 
+#define OF_PANEL_ERR(...) do { if (err && err_cap > 0) snprintf(err, err_cap, __VA_ARGS__); } while (0)
+
 	if (err && err_cap > 0) err[0] = '\0';
 	if (!lay)
 	{
-		snprintf(err, err_cap, "null layout");
+		OF_PANEL_ERR("null layout");
 		return 0;
 	}
 	if (!rect_valid(&lay->panel_rect, win_x0, win_y0, win_x1, win_y1))
 	{
-		snprintf(err, err_cap, "panel_rect (%d,%d,%d,%d) out of window (%d,%d,%d,%d)",
+		OF_PANEL_ERR("panel_rect (%d,%d,%d,%d) out of window (%d,%d,%d,%d)",
 			lay->panel_rect.x0, lay->panel_rect.y0, lay->panel_rect.x1, lay->panel_rect.y1,
 			win_x0, win_y0, win_x1, win_y1);
 		return 0;
 	}
 	if (!rect_valid(&lay->header_rect, lay->panel_rect.x0, lay->panel_rect.y0, lay->panel_rect.x1, lay->panel_rect.y1))
 	{
-		snprintf(err, err_cap, "header_rect out of panel");
+		OF_PANEL_ERR("header_rect out of panel");
 		return 0;
 	}
 	if (lay->tab_count > 1)
@@ -334,17 +328,17 @@ int of_panel_verify_layout(
 		{
 			if (!rect_valid(&lay->tab_rects[i], lay->panel_rect.x0, lay->panel_rect.y0, lay->panel_rect.x1, lay->panel_rect.y1))
 			{
-				snprintf(err, err_cap, "tab_rect[%d] out of bounds", i);
+				OF_PANEL_ERR("tab_rect[%d] out of bounds", i);
 				return 0;
 			}
 			if (lay->tab_rects[i].y0 < lay->header_rect.y1)
 			{
-				snprintf(err, err_cap, "tab_rect[%d] overlaps header", i);
+				OF_PANEL_ERR("tab_rect[%d] overlaps header", i);
 				return 0;
 			}
 			if (i + 1 < lay->tab_count && lay->tab_rects[i].x1 + 2 > lay->tab_rects[i + 1].x0)
 			{
-				snprintf(err, err_cap, "tab_rect[%d] collides with tab[%d]", i, i + 1);
+				OF_PANEL_ERR("tab_rect[%d] collides with tab[%d]", i, i + 1);
 				return 0;
 			}
 		}
@@ -353,12 +347,12 @@ int of_panel_verify_layout(
 	{
 		if (!rect_valid(&lay->subbar_rect, lay->panel_rect.x0, lay->panel_rect.y0, lay->panel_rect.x1, lay->panel_rect.y1))
 		{
-			snprintf(err, err_cap, "subbar_rect out of panel");
+			OF_PANEL_ERR("subbar_rect out of panel");
 			return 0;
 		}
 		if (lay->tab_count > 0 && lay->subbar_rect.y0 < lay->tab_rects[0].y1)
 		{
-			snprintf(err, err_cap, "subbar_rect overlaps tabs");
+			OF_PANEL_ERR("subbar_rect overlaps tabs");
 			return 0;
 		}
 	}
@@ -366,14 +360,14 @@ int of_panel_verify_layout(
 		!rect_valid(&lay->status_rect, lay->panel_rect.x0, lay->panel_rect.y0, lay->panel_rect.x1, lay->panel_rect.y1) ||
 		!rect_valid(&lay->footer_rect, lay->panel_rect.x0, lay->panel_rect.y0, lay->panel_rect.x1, lay->panel_rect.y1))
 	{
-		snprintf(err, err_cap, "body/status/footer rect out of panel");
+		OF_PANEL_ERR("body/status/footer rect out of panel");
 		return 0;
 	}
 	if (lay->body_rect.y0 <= lay->divider_y ||
 		lay->status_rect.y0 < lay->body_rect.y1 ||
 		lay->footer_rect.y0 < lay->status_rect.y1)
 	{
-		snprintf(err, err_cap, "vertical band overlap between body(%d..%d) status(%d..%d) footer(%d..%d)",
+		OF_PANEL_ERR("vertical band overlap between body(%d..%d) status(%d..%d) footer(%d..%d)",
 			lay->body_rect.y0, lay->body_rect.y1,
 			lay->status_rect.y0, lay->status_rect.y1,
 			lay->footer_rect.y0, lay->footer_rect.y1);
@@ -383,32 +377,33 @@ int of_panel_verify_layout(
 	{
 		if (lay->list_rect.x1 + 8 > lay->preview_rect.x0)
 		{
-			snprintf(err, err_cap, "list_rect collides with preview_rect");
+			OF_PANEL_ERR("list_rect collides with preview_rect");
 			return 0;
 		}
 		if (!rect_valid(&lay->preview_img_rect, lay->preview_rect.x0, lay->preview_rect.y0, lay->preview_rect.x1, lay->preview_rect.y1))
 		{
-			snprintf(err, err_cap, "preview_img_rect out of preview_rect");
+			OF_PANEL_ERR("preview_img_rect out of preview_rect");
 			return 0;
 		}
 	}
 	if (lay->label_x1 + 8 > lay->value_x0 || lay->value_x1 >= lay->scrollbar_rect.x0)
 	{
-		snprintf(err, err_cap, "label/value/scrollbar column overlap (%d..%d | %d..%d | sb=%d)",
+		OF_PANEL_ERR("label/value/scrollbar column overlap (%d..%d | %d..%d | sb=%d)",
 			lay->label_x0, lay->label_x1, lay->value_x0, lay->value_x1, lay->scrollbar_rect.x0);
 		return 0;
 	}
 	if (lay->max_visible_rows < 3 || lay->max_visible_rows > OF_PANEL_MAX_VISIBLE_ROWS)
 	{
-		snprintf(err, err_cap, "max_visible_rows %d outside [3..%d]", lay->max_visible_rows, OF_PANEL_MAX_VISIBLE_ROWS);
+		OF_PANEL_ERR("max_visible_rows %d outside [3..%d]", lay->max_visible_rows, OF_PANEL_MAX_VISIBLE_ROWS);
 		return 0;
 	}
 	if (lay->style == OF_PANEL_LEFT_INSPECTOR && lay->panel_rect.y0 < lay->banner_rect.y1 + 6)
 	{
-		snprintf(err, err_cap, "left inspector y0 (%d) overlaps top-left banner y1 (%d)",
+		OF_PANEL_ERR("left inspector y0 (%d) overlaps top-left banner y1 (%d)",
 			lay->panel_rect.y0, lay->banner_rect.y1);
 		return 0;
 	}
+#undef OF_PANEL_ERR
 	return 1;
 }
 
@@ -562,8 +557,13 @@ int openforge_ui_clearance_run_self_test(void)
 		{ "Center Studio (7-tab Mission)", OF_PANEL_CENTER_BROWSER, 7, 0, 0 },
 		{ "Left Inspector (8-tab Mission + Subbar)", OF_PANEL_LEFT_INSPECTOR, 8, 0, 1 },
 		{ "Center Studio (8-tab Mission + Subbar)", OF_PANEL_CENTER_BROWSER, 8, 0, 1 },
-		{ "Center Tag Browser (8-tab Map Tags + Preview)", OF_PANEL_CENTER_BROWSER, 8, 1, 1 },
+		{ "Center Tag Browser (9-tab Map Tags + Orph + Preview)", OF_PANEL_CENTER_BROWSER, 9, 1, 1 },
 		{ "Left Inspector (7-tab Env Studio + Subbar)", OF_PANEL_LEFT_INSPECTOR, 7, 0, 1 },
+		{ "Left Inspector (Transform & Group + Subbar)", OF_PANEL_LEFT_INSPECTOR, 1, 0, 1 },
+		{ "Center Scene Outliner (5-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 5, 0, 1 },
+		{ "Center Autosave Recovery (1-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 1, 0, 1 },
+		{ "Left Inspector (5-tab Variant Tuner + Subbar)", OF_PANEL_LEFT_INSPECTOR, 5, 0, 1 },
+		{ "Center Co-Op & Wiring (5-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 5, 0, 1 },
 		{ "Center Pack Vault (3-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 3, 0, 1 },
 		{ "Center Script Profiles (3-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 3, 0, 1 },
 		{ "Center Map Optimizer (4-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 4, 0, 1 },

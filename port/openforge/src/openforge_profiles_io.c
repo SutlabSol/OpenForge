@@ -515,11 +515,11 @@ int of_prof_io_parse_catalog_json(
 		return 0;
 	p++;
 
-	while (*p)
+	while (p && *p)
 	{
 		char top_key[64] = "";
 		p = pio_json_skip_ws(p);
-		if (*p == '}')
+		if (!p || *p == '}')
 			break;
 		if (*p == ',') { p++; continue; }
 		if (*p != '"')
@@ -527,43 +527,47 @@ int of_prof_io_parse_catalog_json(
 		p = pio_json_read_string(p, top_key, sizeof(top_key));
 		if (!p) break;
 		p = pio_json_skip_ws(p);
-		if (*p != ':') break;
+		if (!p || *p != ':') break;
 		p = pio_json_skip_ws(p + 1);
+		if (!p) break;
 
 		if (strcmp(top_key, "repo") == 0 && *p == '"')
 		{
 			p = pio_json_read_string(p, out_repo, repo_sz);
+			if (!p) break;
 		}
 		else if (strcmp(top_key, "entries") == 0 && *p == '[')
 		{
 			p++;
-			while (*p)
+			while (p && *p)
 			{
 				struct openforge_profile_catalog_entry ce;
 				p = pio_json_skip_ws(p);
-				if (*p == ']') { p++; break; }
+				if (!p || *p == ']') { if (p) p++; break; }
 				if (*p == ',') { p++; continue; }
 				if (*p != '{') break;
 				memset(&ce, 0, sizeof(ce));
 				ce.verified_vanilla = 1;
 				p++;
-				while (*p)
+				while (p && *p)
 				{
 					char k[64] = "";
 					p = pio_json_skip_ws(p);
-					if (*p == '}') { p++; break; }
+					if (!p || *p == '}') { if (p) p++; break; }
 					if (*p == ',') { p++; continue; }
 					if (*p != '"') break;
 					p = pio_json_read_string(p, k, sizeof(k));
 					if (!p) break;
 					p = pio_json_skip_ws(p);
-					if (*p != ':') break;
+					if (!p || *p != ':') break;
 					p = pio_json_skip_ws(p + 1);
+					if (!p) break;
 
 					if (*p == '"')
 					{
 						char v[320] = "";
 						p = pio_json_read_string(p, v, sizeof(v));
+						if (!p) break;
 						if (strcmp(k, "id") == 0) pio_copy_str(ce.id, sizeof(ce.id), v);
 						else if (strcmp(k, "name") == 0) pio_copy_str(ce.name, sizeof(ce.name), v);
 						else if (strcmp(k, "author") == 0) pio_copy_str(ce.author, sizeof(ce.author), v);

@@ -28,6 +28,10 @@
 #include <string.h>
 #include <xtl.h>
 
+#ifdef _WIN32
+__declspec(dllimport) BOOL WINAPI FindClose(HANDLE hFindFile);
+#endif
+
 #undef fopen
 #undef fread
 #undef fwrite
@@ -95,6 +99,8 @@ static struct
 	int ui_scroll[3];
 	int export_cat_idx;
 	char last_export_path[260];
+	char last_export_id[64];
+	char last_export_name[64];
 	struct openforge_profile_preflight last_preflight;
 	char status[192];
 } s_pr;
@@ -374,7 +380,7 @@ static void pr_scan_dir(char const *dir_path, int is_custom_dir)
 		}
 		s_pr.installed[s_pr.installed_count++] = p;
 	} while (FindNextFileA(h, &fd));
-	CloseHandle(h);
+	FindClose(h);
 }
 
 void openforge_profiles_init(void)
@@ -768,8 +774,18 @@ int openforge_profiles_apply_starter_kit(void)
 		}
 		else if (_stricmp(st->kind, "zombie_station") == 0)
 		{
-			if (openforge_mission_add_zombie_station_here(st->param_int % OF_ZST_KIND_COUNT, 750, 2, 0))
+			int zkind = (st->param_int >= 0) ? (st->param_int % OF_ZST_KIND_COUNT) : 0;
+			int zidx = openforge_mission_add_zombie_station_here(zkind, 750, 2, 0);
+			if (zidx >= 0 && zidx < OPENFORGE_MAX_ZOMBIE_STATIONS)
+			{
+				struct openforge_zombie_station *zs = &openforge_mission_get_mut()->z_stations[zidx];
+				zs->pos[0] = wx;
+				zs->pos[1] = wy;
+				zs->pos[2] = wz;
+				if (st->name[0])
+					snprintf(zs->name, sizeof(zs->name), "%s", st->name);
 				applied++;
+			}
 		}
 	}
 
@@ -1135,6 +1151,8 @@ int openforge_profiles_export_current(
 		snprintf(clean_name, sizeof(clean_name), "%s Mode", (mn && mn[0]) ? mn : "OpenForge Custom");
 	}
 	pr_sanitize_id((id && id[0]) ? id : clean_name, clean_id, sizeof(clean_id));
+	snprintf(s_pr.last_export_id, sizeof(s_pr.last_export_id), "%s", clean_id);
+	snprintf(s_pr.last_export_name, sizeof(s_pr.last_export_name), "%s", clean_name);
 	snprintf(cat, sizeof(cat), "%s", (category && category[0]) ? category : "arcade");
 	for (i = 0; cat[i]; i++) cat[i] = (char)tolower((unsigned char)cat[i]);
 
@@ -1335,8 +1353,12 @@ int openforge_profiles_download_catalog_entry(int cat_idx, char *err, size_t err
 	}
 	c = &s_pr.catalog[cat_idx];
 	pr_ensure_dirs();
-	snprintf(tmp_path, sizeof(tmp_path), "OpenForge\\profiles\\hub\\_dl_%s.tmp", c->id);
-	snprintf(dst_path, sizeof(dst_path), "OpenForge\\profiles\\hub\\%s.ofprofile", c->id);
+	{
+		char clean_id[64];
+		pr_sanitize_id(c->id, clean_id, sizeof(clean_id));
+		snprintf(tmp_path, sizeof(tmp_path), "OpenForge\\profiles\\hub\\_dl_%s.tmp", clean_id);
+		snprintf(dst_path, sizeof(dst_path), "OpenForge\\profiles\\hub\\%s.ofprofile", clean_id);
+	}
 
 	if (!of_prof_io_https_get_to_file(c->download_url, tmp_path, 256u * 1024u, err, err_sz))
 	{
@@ -1355,18 +1377,52 @@ int openforge_profiles_download_catalog_entry(int cat_idx, char *err, size_t err
 		return 0;
 	}
 	remove(dst_path);
-	rename(tmp_path, dst_path);
+	if (rename(tmp_path, dst_path) != 0)
+	{
+		remove(tmp_path);
+		if (err) snprintf(err, err_sz, "cannot install profile to %s", dst_path);
+		return 0;
+	}
 	openforge_profiles_scan(1);
 	return 1;
 }
 
+static void pr_url_encode(char const *src, char *dst, size_t cap)
+{
+	static char const hex[] = "0123456789ABCDEF";
+	size_t i = 0, o = 0;
+	if (!dst || cap == 0) return;
+	dst[0] = '\0';
+	if (!src) return;
+	while (src[i] && o + 1 < cap)
+	{
+		unsigned char ch = (unsigned char)src[i++];
+		if (isalnum(ch) || ch == '-' || ch == '_' || ch == '.' || ch == '~')
+		{
+			dst[o++] = (char)ch;
+		}
+		else if (o + 3 < cap)
+		{
+			dst[o++] = '%';
+			dst[o++] = hex[(ch >> 4) & 0xFu];
+			dst[o++] = hex[ch & 0xFu];
+		}
+		else
+		{
+			break;
+		}
+	}
+	dst[o] = '\0';
+}
+
 int openforge_profiles_open_github_pr_link(char const *profile_name, char const *profile_id)
 {
-	char url[512], clean_id[64], author[48];
+	char url[512], clean_id[64], author[48], enc_author[144];
 	pr_sanitize_id(profile_id ? profile_id : profile_name, clean_id, sizeof(clean_id));
 	openforge_profiles_get_active_author(author, sizeof(author));
+	pr_url_encode(author, enc_author, sizeof(enc_author));
 	snprintf(url, sizeof(url), "%s?filename=profiles/%s.ofprofile&message=Add%%20%s%%20by%%20%s",
-		OF_HUB_PR_NEW_URL, clean_id, clean_id, author);
+		OF_HUB_PR_NEW_URL, clean_id, clean_id, enc_author);
 	return openforge_host_open_url(url);
 }
 
@@ -1420,6 +1476,11 @@ void openforge_profiles_exit(void)
 int openforge_profiles_active(void)
 {
 	return s_pr.ui_active;
+}
+
+int openforge_profiles_is_in_game(void)
+{
+	return s_pr.ui_in_game;
 }
 
 void openforge_profiles_set_tab(int tab)
@@ -1528,7 +1589,11 @@ void openforge_profiles_input(
 			{
 				snprintf(s_pr.status, sizeof(s_pr.status), "%s | %s", outp, s_pr.last_preflight.summary);
 				if (r == 4 && s_pr.last_preflight.passed)
-					openforge_profiles_open_github_pr_link(forge_get_active_map_name(), forge_get_active_map_name());
+				{
+					char const *pname = s_pr.last_export_name[0] ? s_pr.last_export_name : forge_get_active_map_name();
+					char const *pid = s_pr.last_export_id[0] ? s_pr.last_export_id : pname;
+					openforge_profiles_open_github_pr_link(pname, pid);
+				}
 			}
 			else
 			{

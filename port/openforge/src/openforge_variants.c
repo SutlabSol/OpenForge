@@ -105,6 +105,26 @@ int openforge_variants_create_from_source(
 	v->color_perm = 0;
 	v->physics_mode = _openforge_phys_normal;
 
+	v->projectile_path[0] = '\0';
+	v->fire_rate_mult = 1.0f;
+	v->mag_mult = 1.0f;
+	v->ammo_mult = 1.0f;
+	v->spread_mult = 1.0f;
+	v->zoom_levels = -1;
+	v->zoom_min = 2.0f;
+	v->zoom_max = 8.0f;
+	v->pack_a_punch_linked = 0;
+	v->turret_weapon_path[0] = '\0';
+	v->accel_mult = 1.0f;
+	v->gravity_mult = 1.0f;
+	v->seats_mode = 0;
+	v->player_speed_mult = 1.0f;
+	v->jump_mult = 1.0f;
+	v->light_intensity_mult = 1.0f;
+	v->tint_rgb[0] = 1.0f;
+	v->tint_rgb[1] = 1.0f;
+	v->tint_rgb[2] = 1.0f;
+
 	if (out_index)
 		*out_index = s_variant_count;
 	s_variant_count++;
@@ -143,6 +163,24 @@ void openforge_variants_cycle_trait(int index, int trait_id, int dir)
 	case 3: v->speed_mult = step_clamped_mult(v->speed_mult, dir, 0.25f, 0.5f, 2.5f); break;
 	case 4: v->damage_mult = step_clamped_mult(v->damage_mult, dir, 0.25f, 0.5f, 4.0f); break;
 	case 5: v->physics_mode = (uint8_t)((v->physics_mode + (dir > 0 ? 1 : 2)) % 3); break;
+	case 6: v->fire_rate_mult = step_clamped_mult(v->fire_rate_mult, dir, 0.25f, 0.25f, 5.0f); break;
+	case 7: v->mag_mult = step_clamped_mult(v->mag_mult, dir, 0.25f, 0.5f, 5.0f); break;
+	case 8: v->ammo_mult = step_clamped_mult(v->ammo_mult, dir, 0.5f, 0.5f, 10.0f); break;
+	case 9: v->spread_mult = step_clamped_mult(v->spread_mult, dir, 0.25f, 0.0f, 4.0f); break;
+	case 10:
+		v->zoom_levels = (int16_t)(v->zoom_levels + dir);
+		if (v->zoom_levels < -1) v->zoom_levels = 4;
+		if (v->zoom_levels > 4) v->zoom_levels = -1;
+		break;
+	case 11: v->zoom_min = step_clamped_mult(v->zoom_min, dir, 0.5f, 1.0f, 12.0f); break;
+	case 12: v->zoom_max = step_clamped_mult(v->zoom_max, dir, 1.0f, 1.0f, 24.0f); break;
+	case 13: v->pack_a_punch_linked = !v->pack_a_punch_linked; break;
+	case 14: v->accel_mult = step_clamped_mult(v->accel_mult, dir, 0.25f, 0.25f, 4.0f); break;
+	case 15: v->gravity_mult = step_clamped_mult(v->gravity_mult, dir, 0.25f, 0.1f, 3.0f); break;
+	case 16: v->seats_mode = (uint8_t)((v->seats_mode + (dir > 0 ? 1 : 2)) % 3); break;
+	case 17: v->player_speed_mult = step_clamped_mult(v->player_speed_mult, dir, 0.1f, 0.5f, 2.5f); break;
+	case 18: v->jump_mult = step_clamped_mult(v->jump_mult, dir, 0.1f, 0.5f, 3.0f); break;
+	case 19: v->light_intensity_mult = step_clamped_mult(v->light_intensity_mult, dir, 0.25f, 0.1f, 4.0f); break;
 	default: break;
 	}
 }

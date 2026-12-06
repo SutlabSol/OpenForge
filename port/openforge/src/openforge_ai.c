@@ -4,7 +4,7 @@
  * Spawns native Halo: Combat Evolved NPC actors & bipeds (Marines, Elites,
  * Grunts, Jackals, Hunters, Flood, Sentinels) assigned to Friendly or Enemy
  * combat teams.
- * Strictly modular inside FORGE CODE/ with zero modifications to source/ or port/.
+ * Strictly modular inside port/openforge/ with zero modifications to source/.
  */
 
 #include "cseries.h"
@@ -19,6 +19,8 @@
 #include "game/game_allegiance.h"
 #include "tag_files/tag_groups.h"
 #include "tag_files/tag_files.h"
+
+extern unsigned long tag_get_group_tag(long tag_index);
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
 #include "units/units.h"
@@ -1049,11 +1051,13 @@ static struct forge_ai_goal_slot s_goals[FORGE_AI_MAX_ADDED_ENCOUNTERS];
 static int s_goal_count;
 static short s_goal_of_encounter[FORGE_AI_ENGINE_ENCOUNTERS];
 
-/* (the level's goals gone, with what it built) */
+/* the level's goals and per-actor walk tracking gone, with what it built */
+static void forge_ai_actor_tracking_reset(void);
 static void forge_ai_goals_reset(void)
 {
 	s_goal_count = 0;
 	memset(s_goal_of_encounter, 0xFF, sizeof(s_goal_of_encounter));
+	forge_ai_actor_tracking_reset();
 }
 
 struct forge_ai_ground
@@ -2939,16 +2943,18 @@ static struct
 	{ "TELEPORT", FORGE_AI_EFFECT_TELEPORT, NULL },
 	{ "CLOAK", NULL, NULL },
 	{ "PLASMA BLAST", "weapons\\plasma grenade\\effects\\explosion", NULL },
-	{ "FLOOD BURST", SKULLS_OUTBREAK_BURST_TAG, "c20" },
 };
 
 int forge_ai_spawn_effect_wanted(char const *name)
 {
 	int i;
 
+	if (!name || !name[0])
+		return 0;
 	for (i = 0; i < (int)NUMBEROF(s_ai_spawn_effects); i++)
 	{
-		if (s_ai_spawn_effects[i].map && !_stricmp(s_ai_spawn_effects[i].path, name))
+		if (s_ai_spawn_effects[i].map && s_ai_spawn_effects[i].path &&
+			!_stricmp(s_ai_spawn_effects[i].path, name))
 			return 1;
 	}
 	return 0;
@@ -3010,6 +3016,14 @@ static struct forge_ai_grid_layout *s_ai_grid_layouts;
 /* the next unit of each spawn to start: a spawn starts them all again each time
 the AI does, so this goes round */
 static short s_ai_grid_next[FORGE_MAX_AI_SPAWNS];
+
+static void forge_ai_actor_tracking_reset(void)
+{
+	memset(s_route_walks, 0, sizeof(s_route_walks));
+	memset(s_unit_last_at, 0, sizeof(s_unit_last_at));
+	memset(s_unit_stuck, 0, sizeof(s_unit_stuck));
+	memset(s_ai_grid_next, 0, sizeof(s_ai_grid_next));
+}
 /* the effect of the unit being placed, and its spawn (-1: none of Forge's) */
 static int s_ai_placing_effect;
 static int s_ai_placing_entry = -1;
@@ -4605,7 +4619,9 @@ void forge_ai_saved_tags_collect(void)
 			}
 		}
 		if (edits->ai_spawns[i].spawn_effect < NUMBEROF(s_ai_spawn_effects) &&
-			s_ai_spawn_effects[edits->ai_spawns[i].spawn_effect].map)
+			s_ai_spawn_effects[edits->ai_spawns[i].spawn_effect].map &&
+			s_ai_spawn_effects[edits->ai_spawns[i].spawn_effect].path &&
+			s_ai_spawn_effects[edits->ai_spawns[i].spawn_effect].path[0])
 		{
 			forge_ai_saved_tag_add('effe', s_ai_spawn_effects[edits->ai_spawns[i].spawn_effect].path,
 				s_ai_spawn_effects[edits->ai_spawns[i].spawn_effect].map);

@@ -49,7 +49,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.8.0"
+    return "1.11.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -67,6 +67,35 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.11.0:\n"
+        "- Vanilla OpenCE Compatibility Overhaul for CE v609 Bakes: fixed tag name relocation, palette strides (ai_actor_palette 16B), zero-initialized tag references, Xbox/CE donor shader types, lightmap bitmap header offsets, unswizzled bitmap flags, netgame flags, and HaloScript node compilation/Remix/named_objects/Pack-a-Punch/loose 'blam' ('mode'->'mod2', shader types, vertex/node clamping) so baked CE maps pass vanilla OpenCE loading and strict schema validation without warnings\n"
+        "- Tag GC Vanilla Safety: added tagc/devc schemas, object_names index compaction on object removal, hs_syntax_data dependency scanning & handle remapping, matg critical UI/player root protection, and Tier 3 internal bitmap/sound pool rebasing\n"
+        "- Native MCC v13 Baking & Package Export: parameterized the baker for MCC's native header tag_base_addr and 64 MiB window, producing self-contained zero-FLG1 mcc_maps/<name>/<name>.map packages with companion non-_shared resource maps that vanilla OpenCE loads and map-shares natively\n"
+        "- Hardened Validation Gate & [F10] Preflight Audit: fixed CE validator resource-map indexing and salted BSP handle checks, added openforge_validate_mcc_map_buffer and --openforge-mcc-bake-test, and updated Preflight for native MCC v13 containers, 4 MiB audio caps, and vanilla map-share safety\n\n"
+        "New in v1.10.1:\n"
+        "- Fixed Loose 'blam' Media Splicing, Geometry Strips & Cycle Safety: fixed gbxmodel strip headers, 32-byte compressed vertex unpacking with node clamping, little-endian PCM sound baking, CE shader types, mode/mod2 lookup fallback, splice OOM handling, and 32-level recursion guards\n"
+        "- Fixed Tag GC Closure, Wildcard Protection & Report Export ([F9]): protected roots stay pinned through batch deletes, slash/glob wildcards work consistently, CSV export escapes quotes cleanly with zero 24-item truncation, and [K] refreshes pending deletes\n"
+        "- Polished 3D Gizmo Picking, Snaps, Hotkeys & Panel Layout: added behind-camera/origin deadzone guards, separate hover/lock colors, unified [Shift+R] rotation snapping, fixed [R]/[G]/[V] chord conflicts and local align masking, and eliminated dead single-tab chrome\n"
+        "- Hardened Co-Op Grab Leases, NACK Rollbacks & Live Badges ([F11]): fixed Host/Client owner collisions, enforced locks and leases across property/transform/delete packets with !FNACK resync and client rollback, added disconnect/exit/20s TTL cleanup, and added [HELD #N] / [HOST] HUD badges (protocol 0x4F460005)\n"
+        "- Fixed Pack-a-Punch Weapon Matrix, Energy/Explosive Upgrades & Zombies Scripts: energy weapons reduce heat per round, multi-trigger and explosive rocket effect damage scale cleanly without breaking shader permutations, Zombies stops emitting duplicate scripts, .ofproj persists PAP_CLEAR cleanly, and [F11] Tab 4 scrolls all 16 slots\n\n"
+        "New in v1.10.0:\n"
+        "- Full-Tree Loose 'blam' Baking & Stock Deduplication: importing multi-tag loose 'blam' hierarchies now pre-allocates & splices loose sound/bitmap media chunks, expands compressed 32-byte gbxmodel vertices with trailing pointer fixup, guards cycles up to 32 levels deep, and reuses existing stock tags instead of duplicating them\n"
+        "- Tag GC Budget Visualizer, Protected Allowlist & Export ([F9]): protect tags or wildcards (`[K]`, persisted in `.ofproj`), view live stacked cache/BSP/reclaimable budget bars, and export dry-run GC dependency & reclaim reports to JSON and CSV (`[X]`)\n"
+        "- Interactive 3D Gizmo Ray Picking, Rotation Snaps & Alignment Guides: hover and click RGB gizmo axes directly in the viewport to lock axes, toggle `[Shift+R]` rotation snap presets (`OFF / 15 / 45 / 90`), and snap against live neighbor alignment guide rails\n"
+        "- Co-Op Grab-Lease Arbitration & Deterministic Stress Harness ([F11]): active grab ownership leases (`!FG:`) and host conflict rejections (`!FNACK:`) prevent concurrent peer edits on locked or held objects cleanly (protocol `0x4F460004`)\n"
+        "- Per-Map Pack-a-Punch Weapon Upgrade Matrix ([F11] -> PAP MATRIX): customize up to 16 weapon upgrade recipes per map with non-destructive cloned weapon/projectile/damage-effect baking and compiled multi-branch HaloScript station triggers\n\n"
+        "New in v1.9.0:\n"
+        "- Safe Tag Deletion, GC Inspector & Orphan Sweeper ([F9]): deleting any weapon, vehicle, or prop deletes only its exclusive tags while keeping shared models, bitmaps, sounds, and effects safe; press [TAB] to preview shared vs. exclusive dependencies before pruning, [P] to purge unreferenced orphan tags, and [F] to safely swap starting weapons to the Pistol fallback\n"
+        "- .ocetags & Loose HEK 'blam' Tag Auto-Import: drop extracted .ocetags folders or HEK tags\\ directories under OpenForge\\tags\\ to browse ([F9] View 4) and inject them live into Forge or bake directly into CE v609 maps; offline pack compiler adds 'openforge_pack.py compile-tags'\n"
+        "- Precision Transform, Undo & Outliner: 3D RGB Axis Gizmo ([1-3] X/Y/Z axis lock, [V] World/Local, [Shift+G] Grid Snap 0.1–1.0U), 64-step grouped Undo/Redo including Undo-Delete ([Ctrl+Z]/[Ctrl+Y]), Multi-Select group move/duplicate + cyan AABB ([T]), Prefab Ghost wireframe preview, Camera Bookmarks ([Ctrl+1..9]/[1..9]), Scene Outliner ([O]) with object Locking, and rolling 5-minute Autosave with crash recovery\n"
+        "- Sandbox Variant Tuner & 3D Bake Lights: tune weapon fire rate, magazine/ammo size, spread, zoom, projectiles, vehicle speed/accel/seats, physics gravity, biped speed/jump, and light radius/tint in-game ([Alt+V]), and grab/move/aim 3D spotlight cones & point light rings directly in the viewport\n"
+        "- Co-Op Forge Permissions, Sync Parity & Mission Wiring ([F11]): host-enforceable per-machine permissions (Full, Build+Move, View-Only), host-only delete/bake guard, live lock (!FL:) & sun/fog (!FEV:) network sync (protocol 0x4F460003), 1-click Switch->Door and Trigger->Squad wiring, and Pack-a-Punch Zombies stations\n\n"
+        "New in v1.8.1:\n"
+        "- Fixed 3D Forge holstered-weapon pickup assertions, hover preview leaks into main menu / [F6] Test Mode, and camera pitch domain edge cases\n"
+        "- Fixed CE v609 baking tag-group mismatches ('mode' -> 'mod2'), baked HUD bitmap/meter normalization, schema fixed-array handling, and atomic scenario file saves\n"
+        "- Fixed Lightmap Studio UV dilation & BSP vertex strides, Environment Studio camera/sky/reverb bounds, and Mission Studio script compilation & UI bounds checks\n"
+        "- Hardened Co-Op Forge networking against spoofed monitor packets, out-of-range/NaN coordinates, unapproved remote session activation, and flood spam (bumped protocol version to 0x4F460002)\n"
+        "- Hardened Asset Pack (.ofpack) path validation, bounds checks, campaign packager header reads, and compiler GUI safety\n\n"
         "New in v1.8.0:\n"
         "- Synced Engine Base to OpenCE main (c6855d9c, build-435): integrated upstream MCC unlightmapped BSP lights & owned-surface rendering (#820), tag_validate CE group-inference UB fix (#817), structure BSP switch rollback & cluster/flare reset fixes (#722/#782), CE player_effect_set_max_vibrate & script suffix preservation (#743), stale static geometry cleanup on map load (#564), audio channel pool & >32-permutation overhaul (#707), IPv6 internet play (#789), public host text chat (#786/#827), Windows fullscreen menu cursor fix (#800), and Custom Edition pause/Choose Team UI support (#681/#825)\n"
         "- Protocol & Audio Parity Alignment: updated openforge_net_override to enforce HALO_PORT_NETWORK_VERSION_PLAYS isolation (keeping Co-Op Forge isolated while matching OpenCE versions 43-44 in [F6] Test Mode) and aligned stb_vorbis with upstream's single shared compilation unit (#806)\n\n"

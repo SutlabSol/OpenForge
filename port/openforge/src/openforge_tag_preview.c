@@ -103,7 +103,6 @@ static struct of_pv_mesh s_mesh;
 static enum of_pv_kind s_pv_kind = OF_PV_NONE;
 static float s_fx_col[3] = { 0.45f, 0.78f, 1.0f };
 static float s_fx_col2[3] = { 0.25f, 0.55f, 0.95f };
-static float s_fx_radius = 1.0f;
 static int s_fx_weather_mode = 0; /* 0=rain, 1=fog, 2=wind */
 static float s_centre[3] = { 0.0f, 0.0f, 0.0f };
 static float s_radius = 1.0f;
@@ -365,7 +364,7 @@ static void pv_load_bitmap_index_into_tex(
 	int32_t bi, struct tag_import_donor *donor, struct mcc_runtime *mcc_rt, struct of_pv_tex *out_tex)
 {
 	uint8_t const *bmi;
-	uint32_t bda, bna, b_addr, po, ps;
+	uint32_t bda, bna, b_addr, po, ps, min_bytes = 0;
 	char const *bname;
 	int32_t b_cnt;
 	uint8_t const *bd;
@@ -375,6 +374,8 @@ static void pv_load_bitmap_index_into_tex(
 	int ok_t = 0;
 
 	if (bi < 0 || bi >= tag_count || !out_tex)
+		return;
+	if ((uint64_t)inst_off + (uint64_t)(uint32_t)bi * 32u + 32u > tag_sz)
 		return;
 	bmi = tag_buf + inst_off + (uint32_t)bi * 32u;
 	if (pv_r32(bmi) != 'bitm')
@@ -397,7 +398,17 @@ static void pv_load_bitmap_index_into_tex(
 	ps = pv_r32(bd + 28u);
 	if (w <= 0 || w > 512 || h <= 0 || h > 512 || ps == 0 || ps > 2u * 1024u * 1024u)
 		return;
-	if (fmt != 14 && fmt != 15 && fmt != 16 && fmt != 10 && fmt != 11 && fmt != 6)
+	if (fmt == 14)
+		min_bytes = (uint32_t)(((w + 3) / 4) * ((h + 3) / 4) * 8);
+	else if (fmt == 15 || fmt == 16)
+		min_bytes = (uint32_t)(((w + 3) / 4) * ((h + 3) / 4) * 16);
+	else if (fmt == 6)
+		min_bytes = (uint32_t)(w * h * 2);
+	else if (fmt == 10 || fmt == 11)
+		min_bytes = (uint32_t)(w * h * 4);
+	else
+		return;
+	if (ps < min_bytes)
 		return;
 	px = (uint8_t *)malloc(ps);
 	if (!px)
@@ -475,13 +486,11 @@ static int try_setup_non_model_preview(
 {
 	uint32_t doff = daddr - tag_base;
 	infer_fx_colors_from_path(target_path, s_fx_col, s_fx_col2);
-	s_fx_radius = 1.0f;
 
 	if (grp == 'ligh')
 	{
 		if (doff + 0x60u <= tag_sz)
 		{
-			float rad = pv_rf32(tag_buf + doff + 0x04u);
 			float r1 = pv_rf32(tag_buf + doff + 0x3Cu);
 			float g1 = pv_rf32(tag_buf + doff + 0x40u);
 			float b1 = pv_rf32(tag_buf + doff + 0x44u);
@@ -490,7 +499,6 @@ static int try_setup_non_model_preview(
 			float b2 = pv_rf32(tag_buf + doff + 0x54u);
 			float mag1 = r1 + g1 + b1;
 			float mag2 = r2 + g2 + b2;
-			if (rad > 0.05f && rad < 200.0f) s_fx_radius = rad;
 			if (mag2 > 0.08f && r2 <= 2.0f && g2 <= 2.0f && b2 <= 2.0f)
 			{
 				s_fx_col[0] = fminf(1.0f, fmaxf(0.05f, r2));
@@ -640,7 +648,7 @@ static int extract_mesh_from_raw_tagbuf(
 	{
 		int32_t unit_h = pv_rs32(tag_buf + (daddr - tag_base) + 0x14u + 12u);
 		int32_t ui = (unit_h != -1) ? (unit_h & 0xFFFF) : -1;
-		if (ui >= 0 && ui < tag_count)
+		if (ui >= 0 && ui < tag_count && (uint64_t)inst_off + (uint64_t)(uint32_t)ui * 32u + 32u <= tag_sz)
 		{
 			uint32_t uda = pv_r32(tag_buf + inst_off + (uint32_t)ui * 32u + 0x14u);
 			if (uda >= tag_base && (uda - tag_base) + 0x40u <= tag_sz)
@@ -655,7 +663,7 @@ static int extract_mesh_from_raw_tagbuf(
 		if (mh != -1) mod_idx = mh & 0xFFFF;
 	}
 
-	if (mod_idx < 0 || mod_idx >= tag_count)
+	if (mod_idx < 0 || mod_idx >= tag_count || (uint64_t)inst_off + (uint64_t)(uint32_t)mod_idx * 32u + 32u > tag_sz)
 		return 0;
 
 	inst = tag_buf + inst_off + (uint32_t)mod_idx * 32u;
@@ -758,7 +766,8 @@ static int extract_mesh_from_raw_tagbuf(
 				if (poff + part_stride > tag_sz) break;
 				tc = pv_rs32(tag_buf + poff + 0x48u);
 				vc = pv_rs32(tag_buf + poff + 0x58u);
-				if (tc > 0 && vc >= 3 && total_v + vc <= OF_PV_MAX_VERTS && total_t + tc * 2 <= OF_PV_MAX_TRIS)
+				if (tc > 0 && tc <= (OF_PV_MAX_TRIS / 2) && vc >= 3 && vc <= OF_PV_MAX_VERTS &&
+					total_v + vc <= OF_PV_MAX_VERTS && total_t + tc * 2 <= OF_PV_MAX_TRIS)
 				{
 					total_v += vc;
 					total_t += tc;
@@ -799,7 +808,8 @@ static int extract_mesh_from_raw_tagbuf(
 				tri_cnt = pv_rs32(part0 + 0x48u);
 				vtx_cnt = pv_rs32(part0 + 0x58u);
 				shdr_idx = pv_rs16(part0 + 0x04u);
-				if (tri_cnt <= 0 || vtx_cnt < 3 || s_mesh.vtx_count + vtx_cnt > total_v)
+				if (tri_cnt <= 0 || tri_cnt > (OF_PV_MAX_TRIS / 2) || vtx_cnt < 3 || vtx_cnt > OF_PV_MAX_VERTS ||
+					s_mesh.vtx_count + vtx_cnt > total_v || s_mesh.tri_count + tri_cnt * 2 > total_t * 2)
 					continue;
 				ic = (uint32_t)tri_cnt + 2u;
 				vtype = pv_rs16(part0 + 0x54u);
@@ -920,7 +930,7 @@ static int extract_mesh_from_raw_tagbuf(
 			if (sb_off + 32u > tag_sz) continue;
 			sh_h = pv_rs32(tag_buf + sb_off + 12u);
 			sh_idx = (sh_h != -1) ? (sh_h & 0xFFFF) : -1;
-			if (sh_idx >= 0 && sh_idx < tag_count)
+			if (sh_idx >= 0 && sh_idx < tag_count && (uint64_t)inst_off + (uint64_t)(uint32_t)sh_idx * 32u + 32u <= tag_sz)
 			{
 				uint8_t const *si = tag_buf + inst_off + (uint32_t)sh_idx * 32u;
 				uint32_t sg = pv_r32(si);
@@ -1575,7 +1585,14 @@ struct bitmap_data *openforge_tag_preview_picture(void)
 	{
 		s_pv_bmp = bitmap_2d_new(OF_TAG_PREVIEW_SIZE, OF_TAG_PREVIEW_SIZE, 7, 11);
 		if (!s_pv_bmp || !s_pv_bmp->base_address)
+		{
+			if (s_pv_bmp)
+			{
+				bitmap_delete(s_pv_bmp);
+				s_pv_bmp = NULL;
+			}
 			return NULL;
+		}
 		s_pv_last_upload_ms = 0;
 	}
 	now_ms = (unsigned long)GetTickCount();

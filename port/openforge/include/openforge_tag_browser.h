@@ -17,6 +17,7 @@ void openforge_tag_browser_enter(void);
 void openforge_tag_browser_open_modal(void);
 void openforge_tag_browser_close(void);
 int openforge_tag_browser_active(void);
+int openforge_tag_browser_is_main_menu(void);
 
 void openforge_tag_browser_update(float dt);
 void openforge_tag_browser_poll_and_dispatch(void);

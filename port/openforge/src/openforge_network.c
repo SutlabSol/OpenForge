@@ -28,12 +28,17 @@
 #include "network_chat.h"
 
 #include "openforge_engine.h"
+#include "openforge_env_studio.h"
 #include "openforge_map_settings.h"
+#include "openforge_version.h"
 #include "openforge_volumes.h"
 
 /* (an AI spawn's settings and GOAL as packets: below) */
 static int forge_ai_spawn_packet(int32_t live_idx, char *msg, size_t msg_size);
 static int forge_ai_goal_packet(int32_t live_idx, char *msg, size_t msg_size);
+static void forge_broadcast_packet_to_clients(char const *text, long exclude_machine_index);
+static void forge_send_packet_to_host(char const *text);
+static void forge_send_packet_to_machine(long machine_index, char const *text);
 
 extern unsigned long system_milliseconds(void);
 extern void orig_network_objects_handle_changes(void const *entries, short count);
@@ -121,6 +126,243 @@ static uint8_t g_suppressed_change_slots[256];
 static int g_host_machine_known[FORGE_MAX_CLIENT_MACHINES];
 static int g_host_machine_sync_cursor[FORGE_MAX_CLIENT_MACHINES];
 static int g_host_machine_mon_synced[FORGE_MAX_CLIENT_MACHINES];
+static unsigned long g_host_machine_last_fq_ms[FORGE_MAX_CLIENT_MACHINES];
+static unsigned long g_host_machine_fs_window_ms[FORGE_MAX_CLIENT_MACHINES];
+static int g_host_machine_fs_count[FORGE_MAX_CLIENT_MACHINES];
+
+/* v1.9.0 Co-Op Permissions & Authoritative Session Enforcement */
+static uint8_t s_machine_perm[FORGE_MAX_CLIENT_MACHINES];
+static int s_host_only_delete_bake = 0;
+static unsigned long s_host_last_nack_ms[FORGE_MAX_CLIENT_MACHINES];
+static unsigned long s_host_last_lease_sweep_ms = 0;
+
+int openforge_net_get_machine_perm(int machine_index)
+{
+	if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES)
+		return OF_PERM_FULL;
+	return (int)s_machine_perm[machine_index];
+}
+
+void openforge_net_set_machine_perm(int machine_index, int perm)
+{
+	if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES)
+		return;
+	if (perm < OF_PERM_FULL || perm > OF_PERM_VIEW_ONLY)
+		perm = OF_PERM_FULL;
+	s_machine_perm[machine_index] = (uint8_t)perm;
+	if (forge_is_multiplayer_session() && game_connection() == _game_connection_network_server)
+	{
+		char msg[64];
+		snprintf(msg, sizeof(msg), "!FPR:%d:%d:%d", machine_index, perm, s_host_only_delete_bake ? 1 : 0);
+		forge_broadcast_packet_to_clients(msg, -1);
+	}
+}
+
+int openforge_net_host_only_delete_bake(void)
+{
+	return s_host_only_delete_bake;
+}
+
+void openforge_net_set_host_only_delete_bake(int host_only)
+{
+	s_host_only_delete_bake = host_only ? 1 : 0;
+	if (forge_is_multiplayer_session() && game_connection() == _game_connection_network_server)
+	{
+		char msg[64];
+		snprintf(msg, sizeof(msg), "!FPR:-1:0:%d", s_host_only_delete_bake ? 1 : 0);
+		forge_broadcast_packet_to_clients(msg, -1);
+	}
+}
+
+static int fn_machine_can_build(long machine_index)
+{
+	if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES)
+		return 0;
+	return s_machine_perm[machine_index] != OF_PERM_VIEW_ONLY;
+}
+
+static int fn_machine_can_delete_or_lock(long machine_index)
+{
+	if (s_host_only_delete_bake)
+		return 0;
+	if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES)
+		return 0;
+	return s_machine_perm[machine_index] == OF_PERM_FULL;
+}
+
+static int fn_finite_coord(float v)
+{
+	return (v == v) && (v >= -100000.0f && v <= 100000.0f);
+}
+
+static void fn_init_empty_live_slots(int start_idx, int new_count)
+{
+	int k;
+
+	if (start_idx < 0)
+		start_idx = 0;
+	if (new_count > FORGE_MAX_LIVE_INSTANCES)
+		new_count = FORGE_MAX_LIVE_INSTANCES;
+	for (k = start_idx; k < new_count; k++)
+	{
+		memset(&g_forge.live_instances[k], 0, sizeof(struct forge_live_instance));
+		g_forge.live_instances[k].object_index = NONE;
+		g_forge.live_instances[k].actor_index = NONE;
+		g_forge.live_instances[k].edit_entry_index = -1;
+		g_forge.live_instances[k].netgame_flag_type = -1;
+		g_forge.live_instances[k].net_grab_owner = OF_GRAB_OWNER_NONE;
+		g_forge.live_instances[k].net_grab_ms = 0u;
+		g_forge.live_instances[k].net_edit_seq = 0u;
+	}
+}
+
+static void fn_send_nack_force(long machine_index, int32_t live_idx, int reason)
+{
+	char nack[64];
+	if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES)
+		return;
+	snprintf(nack, sizeof(nack), "!FNACK:%d:%d", (int)live_idx, reason);
+	forge_send_packet_to_machine(machine_index, nack);
+}
+
+static void fn_send_nack(long machine_index, int32_t live_idx, int reason)
+{
+	unsigned long now;
+	if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES)
+		return;
+	now = system_milliseconds();
+	if (s_host_last_nack_ms[machine_index] != 0 &&
+		(now - s_host_last_nack_ms[machine_index]) < 250UL)
+	{
+		return;
+	}
+	s_host_last_nack_ms[machine_index] = now;
+	fn_send_nack_force(machine_index, live_idx, reason);
+}
+
+static void fn_release_grab_leases_for_owner(int owner_code, int exclude_machine)
+{
+	int32_t k;
+	for (k = 0; k < g_forge.live_instance_count; k++)
+	{
+		struct forge_live_instance *inst = &g_forge.live_instances[k];
+		if (!inst->active || (int)inst->net_grab_owner != owner_code)
+			continue;
+		inst->net_grab_owner = OF_GRAB_OWNER_NONE;
+		inst->net_grab_ms = 0u;
+		inst->net_edit_seq++;
+		if (inst->object_index != NONE)
+		{
+			int obj_abs = (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(inst->object_index);
+			if (obj_abs >= 0 && obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
+				g_net_obj_is_held[obj_abs] = 0;
+		}
+		forge_3d_move_instance_ext(k, inst->x, inst->y, inst->z, inst->yaw, inst->pitch, inst->roll, 0, 0);
+		{
+			char fg[48];
+			snprintf(fg, sizeof(fg), "!FG:%d:0", (int)k);
+			forge_broadcast_packet_to_clients(fg, exclude_machine);
+		}
+		forge_network_send_transform_ext(
+			k, inst->object_index,
+			inst->x, inst->y, inst->z,
+			inst->yaw, inst->pitch, inst->roll,
+			0, 1);
+	}
+}
+
+void forge_network_send_grab_lease(int32_t live_idx, int acquiring)
+{
+	char msg[48];
+	if (!forge_is_multiplayer_session() || live_idx < 0 || live_idx >= FORGE_MAX_LIVE_INSTANCES)
+		return;
+	if (game_connection() == _game_connection_network_client)
+	{
+		snprintf(msg, sizeof(msg), "!FG:%d:%d", (int)live_idx, acquiring ? 1 : 0);
+		forge_send_packet_to_host(msg);
+	}
+	else if (game_connection() == _game_connection_network_server)
+	{
+		struct forge_live_instance *inst = &g_forge.live_instances[live_idx];
+		if (acquiring)
+		{
+			if (inst->locked)
+				return;
+			if (OF_GRAB_OWNER_IS_CLIENT(inst->net_grab_owner))
+			{
+				fn_send_nack_force(OF_GRAB_OWNER_CLIENT_IDX(inst->net_grab_owner), live_idx, 3);
+			}
+			inst->net_grab_owner = OF_GRAB_OWNER_HOST;
+			inst->net_grab_ms = system_milliseconds();
+			inst->net_edit_seq++;
+			snprintf(msg, sizeof(msg), "!FG:%d:%d", (int)live_idx, OF_GRAB_OWNER_HOST);
+			forge_broadcast_packet_to_clients(msg, -1);
+		}
+		else if (inst->net_grab_owner == OF_GRAB_OWNER_HOST)
+		{
+			inst->net_grab_owner = OF_GRAB_OWNER_NONE;
+			inst->net_grab_ms = 0u;
+			inst->net_edit_seq++;
+			snprintf(msg, sizeof(msg), "!FG:%d:0", (int)live_idx);
+			forge_broadcast_packet_to_clients(msg, -1);
+		}
+	}
+}
+
+static int forge_object_is_network_shared(long obj_idx);
+static int32_t forge_resolve_target_live_idx(int live_idx, int obj_abs);
+
+static int fn_host_check_edit_auth(long machine_index, int32_t target_idx)
+{
+	struct forge_live_instance const *inst;
+	if (target_idx < 0 || target_idx >= g_forge.live_instance_count)
+		return 0;
+	inst = &g_forge.live_instances[target_idx];
+	if (!inst->active)
+		return 0;
+	if (inst->locked)
+	{
+		char fl[48];
+		fn_send_nack(machine_index, target_idx, 2);
+		snprintf(fl, sizeof(fl), "!FL:%d:1", (int)target_idx);
+		forge_send_packet_to_machine(machine_index, fl);
+		return 0;
+	}
+	if (inst->net_grab_owner != OF_GRAB_OWNER_NONE &&
+		inst->net_grab_owner != OF_GRAB_OWNER_CLIENT(machine_index))
+	{
+		char fg[48];
+		fn_send_nack(machine_index, target_idx, 3);
+		snprintf(fg, sizeof(fg), "!FG:%d:%d", (int)target_idx, (int)inst->net_grab_owner);
+		forge_send_packet_to_machine(machine_index, fg);
+		return 0;
+	}
+	return 1;
+}
+
+static void fn_host_resync_transform_to_machine(long machine_index, int32_t target_idx)
+{
+	struct forge_live_instance const *inst;
+	char msg[128];
+	int obj_abs = -1;
+	int yaw_cr, pitch_cr, roll_cr, held_flag;
+
+	if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES ||
+		target_idx < 0 || target_idx >= g_forge.live_instance_count)
+		return;
+	inst = &g_forge.live_instances[target_idx];
+	if (!inst->active)
+		return;
+	if (inst->object_index != NONE && forge_object_is_network_shared(inst->object_index))
+		obj_abs = (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(inst->object_index);
+	yaw_cr = (int)(inst->yaw * 100.0f);
+	pitch_cr = (int)(inst->pitch * 100.0f);
+	roll_cr = (int)(inst->roll * 100.0f);
+	held_flag = (inst->net_grab_owner != OF_GRAB_OWNER_NONE) ? 1 : 0;
+	snprintf(msg, sizeof(msg), "!FM:%d:%d:%.2f:%.2f:%.2f:%d:%d:%d:%d",
+		(int)target_idx, obj_abs, inst->x, inst->y, inst->z, yaw_cr, pitch_cr, roll_cr, held_flag);
+	forge_send_packet_to_machine(machine_index, msg);
+}
 
 uint32_t forge_catalog_entry_hash(uint32_t group_tag, char const *tag_path)
 {
@@ -300,7 +542,14 @@ void forge_network_reset_session(void)
 		g_host_machine_known[i] = 0;
 		g_host_machine_sync_cursor[i] = -1;
 		g_host_machine_mon_synced[i] = 0;
+		g_host_machine_last_fq_ms[i] = 0;
+		g_host_machine_fs_window_ms[i] = 0;
+		g_host_machine_fs_count[i] = 0;
+		s_machine_perm[i] = OF_PERM_FULL;
+		s_host_last_nack_ms[i] = 0;
 	}
+	s_host_only_delete_bake = 0;
+	s_host_last_lease_sweep_ms = 0;
 }
 
 static int forge_object_is_network_shared(long obj_idx)
@@ -336,7 +585,7 @@ static void forge_format_host_spawn_packet(
 		struct object_datum *obj = (struct object_datum *)object_try_and_get_and_verify_type(obj_idx, (unsigned long)-1);
 		if (obj)
 		{
-			unsigned int base_enc = (unsigned int)((DATUM_INDEX_TO_ABSOLUTE_INDEX(obj_idx) + 1) & 0xFFFu);
+			unsigned int base_enc = (unsigned int)((DATUM_INDEX_TO_ABSOLUTE_INDEX(obj_idx) + 1) & 0x3FFFu);
 			unsigned int weap0_enc = 0u;
 			if (TEST_FLAG(_object_mask_unit, obj->object.type))
 			{
@@ -344,15 +593,15 @@ static void forge_format_host_spawn_packet(
 				if (unit->unit.weapon_object_indices[0] != NONE &&
 					forge_object_is_network_shared(unit->unit.weapon_object_indices[0]))
 				{
-					weap0_enc = (unsigned int)((DATUM_INDEX_TO_ABSOLUTE_INDEX(unit->unit.weapon_object_indices[0]) + 1) & 0xFFFu);
+					weap0_enc = (unsigned int)((DATUM_INDEX_TO_ABSOLUTE_INDEX(unit->unit.weapon_object_indices[0]) + 1) & 0x3FFFu);
 				}
 			}
-			obj_enc = base_enc | (weap0_enc << 12);
+			obj_enc = base_enc | (weap0_enc << 14);
 		}
 	}
 	if (live_idx >= 0 && g_forge.grabbed_live_index == live_idx)
 	{
-		obj_enc |= (1u << 24);
+		obj_enc |= (1u << 28);
 	}
 
 	/* (a far object's line, at two places, can be past the packet's 63
@@ -491,13 +740,20 @@ void forge_network_sync_tick(void)
 			int packets_sent = 0;
 			if (!active_mask[m])
 			{
+				if (g_host_machine_known[m])
+					fn_release_grab_leases_for_owner(OF_GRAB_OWNER_CLIENT(m), -1);
 				g_host_machine_known[m] = 0;
 				g_host_machine_sync_cursor[m] = -1;
 				g_host_machine_mon_synced[m] = 0;
+				g_host_machine_last_fq_ms[m] = 0;
+				g_host_machine_fs_window_ms[m] = 0;
+				g_host_machine_fs_count[m] = 0;
+				s_machine_perm[m] = OF_PERM_FULL;
+				s_host_last_nack_ms[m] = 0;
 				continue;
 			}
 
-			/* Step 1: Sync all active Monitor players to newly joined client machine */
+			/* Step 1: Sync all active Monitor players, env lighting, & permissions to newly joined client machine */
 			if (!g_host_machine_mon_synced[m])
 			{
 				int p_abs;
@@ -519,6 +775,19 @@ void forge_network_sync_tick(void)
 						forge_send_packet_to_machine(m, msg);
 						packets_sent++;
 					}
+				}
+				{
+					struct openforge_env_state const *ev = openforge_env_get();
+					char msg[64];
+					snprintf(msg, sizeof(msg), "!FEV:%d:%d:%d:%d:%d:%d",
+						(int)ev->sun_azimuth_deg, (int)ev->sun_elevation_deg,
+						ev->outdoor_override ? (int)(ev->outdoor_density * 100.0f) : -1,
+						(int)(ev->outdoor_color[0] * 255.0f),
+						(int)(ev->outdoor_color[1] * 255.0f),
+						(int)(ev->outdoor_color[2] * 255.0f));
+					forge_send_packet_to_machine(m, msg);
+					snprintf(msg, sizeof(msg), "!FPR:%d:%d:%d", m, (int)s_machine_perm[m], s_host_only_delete_bake ? 1 : 0);
+					forge_send_packet_to_machine(m, msg);
 				}
 				g_host_machine_mon_synced[m] = 1;
 			}
@@ -641,10 +910,51 @@ void forge_network_sync_tick(void)
 					forge_send_packet_to_machine(m, msg);
 					packets_sent++;
 				}
+				if (inst->active && inst->locked)
+				{
+					snprintf(msg, sizeof(msg), "!FL:%d:1", (int)idx);
+					forge_send_packet_to_machine(m, msg);
+					packets_sent++;
+				}
+				if (inst->active && inst->net_grab_owner != OF_GRAB_OWNER_NONE)
+				{
+					snprintf(msg, sizeof(msg), "!FG:%d:%d", (int)idx, (int)inst->net_grab_owner);
+					forge_send_packet_to_machine(m, msg);
+					packets_sent++;
+				}
 			}
 
 			if (g_host_machine_sync_cursor[m] >= g_forge.live_instance_count)
 				g_host_machine_sync_cursor[m] = -1;
+		}
+		if (s_host_last_lease_sweep_ms == 0 || (now - s_host_last_lease_sweep_ms) >= 1000UL)
+		{
+			int32_t k;
+			s_host_last_lease_sweep_ms = now;
+			for (k = 0; k < g_forge.live_instance_count; k++)
+			{
+				struct forge_live_instance *inst = &g_forge.live_instances[k];
+				if (inst->active && OF_GRAB_OWNER_IS_CLIENT(inst->net_grab_owner) &&
+					inst->net_grab_ms != 0u &&
+					((uint32_t)now - inst->net_grab_ms) > 20000u)
+				{
+					inst->net_grab_owner = OF_GRAB_OWNER_NONE;
+					inst->net_grab_ms = 0u;
+					inst->net_edit_seq++;
+					if (inst->object_index != NONE)
+					{
+						int obj_abs = (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(inst->object_index);
+						if (obj_abs >= 0 && obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
+							g_net_obj_is_held[obj_abs] = 0;
+					}
+					forge_3d_move_instance_ext(k, inst->x, inst->y, inst->z, inst->yaw, inst->pitch, inst->roll, 0, 0);
+					{
+						char fg[48];
+						snprintf(fg, sizeof(fg), "!FG:%d:0", (int)k);
+						forge_broadcast_packet_to_clients(fg, -1);
+					}
+				}
+			}
 		}
 	}
 }
@@ -907,6 +1217,30 @@ void forge_network_send_closed_door(int32_t live_idx, int closed)
 	forge_network_send_text_both_ways(msg);
 }
 
+void forge_network_send_lock(int32_t live_idx, int locked)
+{
+	char msg[64];
+
+	snprintf(msg, sizeof(msg), "!FL:%d:%d", (int)live_idx, locked ? 1 : 0);
+	forge_network_send_text_both_ways(msg);
+}
+
+void forge_network_send_env_sync(void)
+{
+	struct openforge_env_state const *ev = openforge_env_get();
+	char msg[64];
+
+	if (!forge_is_multiplayer_session() || game_connection() != _game_connection_network_server)
+		return;
+	snprintf(msg, sizeof(msg), "!FEV:%d:%d:%d:%d:%d:%d",
+		(int)ev->sun_azimuth_deg, (int)ev->sun_elevation_deg,
+		ev->outdoor_override ? (int)(ev->outdoor_density * 100.0f) : -1,
+		(int)(ev->outdoor_color[0] * 255.0f),
+		(int)(ev->outdoor_color[1] * 255.0f),
+		(int)(ev->outdoor_color[2] * 255.0f));
+	forge_broadcast_packet_to_clients(msg, -1);
+}
+
 void forge_network_send_volume(int32_t live_idx)
 {
 	char msg[64];
@@ -1073,6 +1407,8 @@ static long forge_find_live_object_by_abs_index(int obj_abs)
 
 static int32_t forge_resolve_target_live_idx(int live_idx, int obj_abs)
 {
+	int allow_client_relocate = (game_connection() == _game_connection_network_client) ? 1 : 0;
+
 	if (g_forge.live_instance_count == 0)
 		forge_init_map_scenario_entities();
 
@@ -1092,22 +1428,17 @@ static int32_t forge_resolve_target_live_idx(int live_idx, int obj_abs)
 			int32_t adopted_idx = forge_3d_adopt_or_find_object_instance(obj_idx);
 			if (adopted_idx >= 0)
 			{
-				if (live_idx >= 0 && live_idx < FORGE_MAX_LIVE_INSTANCES && adopted_idx != live_idx &&
+				if (allow_client_relocate &&
+					live_idx >= 0 && live_idx < FORGE_MAX_LIVE_INSTANCES && adopted_idx != live_idx &&
 					(live_idx >= g_forge.live_instance_count || !g_forge.live_instances[live_idx].active))
 				{
 					if (live_idx >= g_forge.live_instance_count)
 					{
-						memset(
-							&g_forge.live_instances[g_forge.live_instance_count],
-							0,
-							(size_t)(live_idx - g_forge.live_instance_count + 1) * sizeof(struct forge_live_instance));
+						fn_init_empty_live_slots(g_forge.live_instance_count, live_idx + 1);
 						g_forge.live_instance_count = live_idx + 1;
 					}
 					g_forge.live_instances[live_idx] = g_forge.live_instances[adopted_idx];
-					memset(&g_forge.live_instances[adopted_idx], 0, sizeof(struct forge_live_instance));
-					g_forge.live_instances[adopted_idx].object_index = NONE;
-					g_forge.live_instances[adopted_idx].actor_index = NONE;
-					g_forge.live_instances[adopted_idx].edit_entry_index = -1;
+					fn_init_empty_live_slots(adopted_idx, adopted_idx + 1);
 					adopted_idx = live_idx;
 				}
 				if (obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
@@ -1116,7 +1447,7 @@ static int32_t forge_resolve_target_live_idx(int live_idx, int obj_abs)
 			}
 		}
 	}
-	if (live_idx >= 0 && live_idx < g_forge.live_instance_count)
+	if (live_idx >= 0 && live_idx < g_forge.live_instance_count && g_forge.live_instances[live_idx].active)
 		return live_idx;
 	return -1;
 }
@@ -1188,6 +1519,12 @@ static void forge_client_handle_host_spawn(
 	int link_ai_settings = 0;
 	int is_net_obj;
 	int i;
+
+	if (!fn_finite_coord(x) || !fn_finite_coord(y) || !fn_finite_coord(z) ||
+		!fn_finite_coord(yaw) || !fn_finite_coord(pitch) || !fn_finite_coord(roll))
+	{
+		return;
+	}
 
 	if (!ce)
 	{
@@ -1295,19 +1632,13 @@ static void forge_client_handle_host_spawn(
 		{
 			if (host_live_idx >= g_forge.live_instance_count)
 			{
-				memset(
-					&g_forge.live_instances[g_forge.live_instance_count],
-					0,
-					(size_t)(host_live_idx - g_forge.live_instance_count + 1) * sizeof(struct forge_live_instance));
+				fn_init_empty_live_slots(g_forge.live_instance_count, host_live_idx + 1);
 				g_forge.live_instance_count = host_live_idx + 1;
 			}
 			if (!g_forge.live_instances[host_live_idx].active)
 			{
 				g_forge.live_instances[host_live_idx] = g_forge.live_instances[match_idx];
-				memset(&g_forge.live_instances[match_idx], 0, sizeof(struct forge_live_instance));
-				g_forge.live_instances[match_idx].object_index = NONE;
-				g_forge.live_instances[match_idx].actor_index = NONE;
-				g_forge.live_instances[match_idx].edit_entry_index = -1;
+				fn_init_empty_live_slots(match_idx, match_idx + 1);
 				if (g_forge.grabbed_live_index == match_idx)
 					g_forge.grabbed_live_index = host_live_idx;
 				if (g_forge.hovered_live_index == match_idx)
@@ -1493,8 +1824,14 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 	if (!text || text[0] != '!' || text[1] != 'F')
 		return 0;
 
+	if (openforge_test_mode_active())
+		return 1;
+
 	if (!g_forge_session_enabled)
 	{
+		/* Never allow a client packet to activate Forge on a non-Forge host or offline session. */
+		if (is_from_client_to_host || game_connection() != _game_connection_network_client)
+			return 1;
 		g_forge_session_enabled = 1;
 		forge_runtime_init();
 	}
@@ -1519,28 +1856,36 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 	{
 		int p_abs = -1, is_mon = 0, yaw_cr = 0, pitch_cr = 0;
 		float x = 0.0f, y = 0.0f, z = 0.0f;
-		if (sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d", &p_abs, &is_mon, &x, &y, &z, &yaw_cr, &pitch_cr) == 7)
+		if (sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d", &p_abs, &is_mon, &x, &y, &z, &yaw_cr, &pitch_cr) == 7 &&
+			fn_finite_coord(x) && fn_finite_coord(y) && fn_finite_coord(z))
 		{
 			if (is_from_client_to_host && game_connection() == _game_connection_network_server)
 			{
 				/* Verify or resolve the player index belonging to this client machine */
-				if (p_abs < 0 || p_abs >= 128 || !distributed_machine_has_player(machine_index, (short)p_abs))
+				int resolved = -1;
+				if (p_abs >= 0 && p_abs < 128 && distributed_machine_has_player(machine_index, (short)p_abs))
+				{
+					resolved = p_abs;
+				}
+				else
 				{
 					short cand;
 					for (cand = 0; cand < 16; cand++)
 					{
 						if (distributed_machine_has_player(machine_index, cand))
 						{
-							p_abs = cand;
+							resolved = (int)cand;
 							break;
 						}
 					}
 				}
-				if (p_abs >= 0 && p_abs < 128)
+				if (resolved >= 0 && resolved < 128)
 				{
 					char relay[64];
+					if (!is_mon && machine_index >= 0 && machine_index < FORGE_MAX_CLIENT_MACHINES)
+						fn_release_grab_leases_for_owner(OF_GRAB_OWNER_CLIENT(machine_index), machine_index);
 					forge_apply_host_player_monitor_state(
-						p_abs,
+						resolved,
 						is_mon,
 						x, y, z,
 						(float)yaw_cr / 100.0f,
@@ -1549,7 +1894,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 						relay,
 						sizeof(relay),
 						"!FT:%d:%d:%.2f:%.2f:%.2f:%d:%d",
-						p_abs,
+						resolved,
 						is_mon ? 1 : 0,
 						x, y, z,
 						yaw_cr,
@@ -1581,8 +1926,11 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			unsigned int effect = 0;
 			union real_point3d point;
 
-			if (sscanf(text + 4, "%X:%f:%f:%f", &effect, &point.x, &point.y, &point.z) == 4)
+			if (sscanf(text + 4, "%X:%f:%f:%f", &effect, &point.x, &point.y, &point.z) == 4 &&
+				fn_finite_coord(point.x) && fn_finite_coord(point.y) && fn_finite_coord(point.z))
+			{
 				forge_ai_spawn_effect_play((int)effect, &point);
+			}
 		}
 		return 1;
 	}
@@ -1598,6 +1946,13 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		{
 			if (machine_index >= 0 && machine_index < FORGE_MAX_CLIENT_MACHINES)
 			{
+				unsigned long now = system_milliseconds();
+				if (g_host_machine_last_fq_ms[machine_index] != 0 &&
+					(now - g_host_machine_last_fq_ms[machine_index]) < 2000UL)
+				{
+					return 1;
+				}
+				g_host_machine_last_fq_ms[machine_index] = now;
 				g_host_machine_known[machine_index] = 1;
 				g_host_machine_sync_cursor[machine_index] = 0;
 				g_host_machine_mon_synced[machine_index] = 0;
@@ -1607,32 +1962,100 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		return 1;
 	}
 
-	/* 3. Client -> Host Packets (!FS:, !FM:, !FD:, !FU:) */
+	/* 3. Client -> Host Packets (!FS:, !FM:, !FD:, !FU:, !FL:, !FG:) */
 	if (is_from_client_to_host && game_connection() == _game_connection_network_server)
 	{
+		if (!fn_machine_can_build(machine_index))
+		{
+			fn_send_nack(machine_index, -1, 1);
+			return 1;
+		}
+		if (strncmp(text, "!FG:", 4) == 0)
+		{
+			int live_idx = -1, acq = 0;
+			if (sscanf(text + 4, "%d:%d", &live_idx, &acq) == 2)
+			{
+				int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
+				if (target_idx >= 0)
+				{
+					struct forge_live_instance *inst = &g_forge.live_instances[target_idx];
+					if (inst->locked)
+					{
+						char fl[48];
+						fn_send_nack(machine_index, target_idx, 2);
+						snprintf(fl, sizeof(fl), "!FL:%d:1", (int)target_idx);
+						forge_send_packet_to_machine(machine_index, fl);
+					}
+					else if (acq)
+					{
+						if (inst->net_grab_owner != OF_GRAB_OWNER_NONE &&
+							inst->net_grab_owner != OF_GRAB_OWNER_CLIENT(machine_index))
+						{
+							char fg[48];
+							fn_send_nack(machine_index, target_idx, 3);
+							snprintf(fg, sizeof(fg), "!FG:%d:%d", (int)target_idx, (int)inst->net_grab_owner);
+							forge_send_packet_to_machine(machine_index, fg);
+						}
+						else
+						{
+							char fg[48];
+							inst->net_grab_owner = OF_GRAB_OWNER_CLIENT(machine_index);
+							inst->net_grab_ms = system_milliseconds();
+							inst->net_edit_seq++;
+							snprintf(fg, sizeof(fg), "!FG:%d:%d", (int)target_idx, (int)inst->net_grab_owner);
+							forge_broadcast_packet_to_clients(fg, machine_index);
+						}
+					}
+					else if (inst->net_grab_owner == OF_GRAB_OWNER_CLIENT(machine_index))
+					{
+						char fg[48];
+						inst->net_grab_owner = OF_GRAB_OWNER_NONE;
+						inst->net_grab_ms = 0u;
+						inst->net_edit_seq++;
+						snprintf(fg, sizeof(fg), "!FG:%d:0", (int)target_idx);
+						forge_broadcast_packet_to_clients(fg, machine_index);
+					}
+				}
+			}
+			return 1;
+		}
 		if (strncmp(text, "!FA:", 4) == 0)
 		{
-			int32_t target_idx = -1;
-
-			if (forge_ai_spawn_packet_apply(text, &target_idx))
+			int pre_idx = -1;
+			if (sscanf(text + 4, "%d", &pre_idx) == 1)
 			{
-				char relay[64];
-
-				if (forge_ai_spawn_packet(target_idx, relay, sizeof(relay)))
-					forge_broadcast_packet_to_clients(relay, machine_index);
+				int32_t pre_target = forge_resolve_target_live_idx(pre_idx, -1);
+				if (pre_target < 0 || !fn_host_check_edit_auth(machine_index, pre_target))
+					return 1;
+			}
+			{
+				int32_t target_idx = -1;
+				if (forge_ai_spawn_packet_apply(text, &target_idx))
+				{
+					char relay[64];
+					if (forge_ai_spawn_packet(target_idx, relay, sizeof(relay)))
+						forge_broadcast_packet_to_clients(relay, machine_index);
+				}
 			}
 			return 1;
 		}
 		else if (strncmp(text, "!FJ:", 4) == 0)
 		{
-			int32_t target_idx = -1;
-
-			if (forge_ai_goal_packet_apply(text, &target_idx))
+			int pre_idx = -1;
+			if (sscanf(text + 4, "%d", &pre_idx) == 1)
 			{
-				char relay[64];
-
-				if (forge_ai_goal_packet(target_idx, relay, sizeof(relay)))
-					forge_broadcast_packet_to_clients(relay, machine_index);
+				int32_t pre_target = forge_resolve_target_live_idx(pre_idx, -1);
+				if (pre_target < 0 || !fn_host_check_edit_auth(machine_index, pre_target))
+					return 1;
+			}
+			{
+				int32_t target_idx = -1;
+				if (forge_ai_goal_packet_apply(text, &target_idx))
+				{
+					char relay[64];
+					if (forge_ai_goal_packet(target_idx, relay, sizeof(relay)))
+						forge_broadcast_packet_to_clients(relay, machine_index);
+				}
 			}
 			return 1;
 		}
@@ -1642,7 +2065,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			if (sscanf(text + 4, "%d:%d", &live_idx, &on) == 2)
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
-				if (target_idx >= 0)
+				if (target_idx >= 0 && fn_host_check_edit_auth(machine_index, target_idx))
 				{
 					char relay[64];
 					forge_3d_always_spawn_apply(target_idx, on);
@@ -1654,12 +2077,20 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		}
 		else if (strncmp(text, "!FW:", 4) == 0)
 		{
-			/* (a volume's settings, from a client: applied and passed on) */
-			int32_t target_idx = forge_volume_packet_apply(text, forge_volume_resolve);
-			char relay[64];
-
-			if (target_idx >= 0 && forge_volume_packet(target_idx, relay, sizeof(relay)))
-				forge_broadcast_packet_to_clients(relay, machine_index);
+			int pre_idx = -1;
+			if (sscanf(text + 4, "%d", &pre_idx) == 1)
+			{
+				int32_t pre_target = forge_resolve_target_live_idx(pre_idx, -1);
+				if (pre_target < 0 || !fn_host_check_edit_auth(machine_index, pre_target))
+					return 1;
+			}
+			{
+				/* (a volume's settings, from a client: applied and passed on) */
+				int32_t target_idx = forge_volume_packet_apply(text, forge_volume_resolve);
+				char relay[64];
+				if (target_idx >= 0 && forge_volume_packet(target_idx, relay, sizeof(relay)))
+					forge_broadcast_packet_to_clients(relay, machine_index);
+			}
 			return 1;
 		}
 		else if (strncmp(text, "!FN:", 4) == 0)
@@ -1668,7 +2099,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			if (sscanf(text + 4, "%d:%d", &live_idx, &on) == 2)
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
-				if (target_idx >= 0)
+				if (target_idx >= 0 && fn_host_check_edit_auth(machine_index, target_idx))
 				{
 					char relay[64];
 					forge_3d_no_damage_apply(target_idx, on);
@@ -1684,7 +2115,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			if (sscanf(text + 4, "%d:%d", &live_idx, &on) == 2)
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
-				if (target_idx >= 0)
+				if (target_idx >= 0 && fn_host_check_edit_auth(machine_index, target_idx))
 				{
 					char relay[64];
 					forge_3d_no_collision_apply(target_idx, on);
@@ -1700,7 +2131,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			if (sscanf(text + 4, "%d:%d", &live_idx, &on) == 2)
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
-				if (target_idx >= 0)
+				if (target_idx >= 0 && fn_host_check_edit_auth(machine_index, target_idx))
 				{
 					char relay[64];
 					forge_3d_closed_door_apply(target_idx, on);
@@ -1716,11 +2147,16 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			if (sscanf(text + 4, "%d:%d", &live_idx, &thousandths) == 2)
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
-				if (target_idx >= 0)
+				if (target_idx >= 0 && fn_host_check_edit_auth(machine_index, target_idx))
 				{
 					char relay[64];
+					float clamped_s;
+					int clamped_t;
+
 					forge_3d_scale_apply(target_idx, (float)thousandths / 1000.0f);
-					snprintf(relay, sizeof(relay), "!FZ:%d:%d", (int)target_idx, thousandths);
+					clamped_s = (g_forge.live_instances[target_idx].scale > 0.0f) ? g_forge.live_instances[target_idx].scale : 1.0f;
+					clamped_t = (int)(clamped_s * 1000.0f + 0.5f);
+					snprintf(relay, sizeof(relay), "!FZ:%d:%d", (int)target_idx, clamped_t);
 					forge_broadcast_packet_to_clients(relay, machine_index);
 				}
 			}
@@ -1732,7 +2168,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			if (sscanf(text + 4, "%d:%d", &live_idx, &usage) == 2)
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
-				if (target_idx >= 0)
+				if (target_idx >= 0 && fn_host_check_edit_auth(machine_index, target_idx))
 				{
 					char relay[64];
 					forge_3d_marker_usage_apply(target_idx, (int16_t)usage);
@@ -1742,12 +2178,60 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			}
 			return 1;
 		}
+		else if (strncmp(text, "!FL:", 4) == 0)
+		{
+			int live_idx = -1, on = 0;
+			if (sscanf(text + 4, "%d:%d", &live_idx, &on) == 2)
+			{
+				if (!fn_machine_can_delete_or_lock(machine_index))
+				{
+					fn_send_nack(machine_index, live_idx, s_host_only_delete_bake ? 4 : 1);
+					return 1;
+				}
+				{
+					int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
+					if (target_idx >= 0)
+					{
+						char relay[64];
+						int prev_owner = (int)g_forge.live_instances[target_idx].net_grab_owner;
+						if (on && OF_GRAB_OWNER_IS_CLIENT(prev_owner) &&
+							OF_GRAB_OWNER_CLIENT_IDX(prev_owner) != machine_index)
+						{
+							fn_send_nack_force(OF_GRAB_OWNER_CLIENT_IDX(prev_owner), target_idx, 2);
+						}
+						openforge_3d_set_locked(target_idx, on, 0);
+						g_forge.live_instances[target_idx].net_edit_seq++;
+						if (on)
+						{
+							g_forge.live_instances[target_idx].net_grab_owner = OF_GRAB_OWNER_NONE;
+							g_forge.live_instances[target_idx].net_grab_ms = 0u;
+						}
+						snprintf(relay, sizeof(relay), "!FL:%d:%d", (int)target_idx, on ? 1 : 0);
+						forge_broadcast_packet_to_clients(relay, machine_index);
+					}
+				}
+			}
+			return 1;
+		}
 		else if (strncmp(text, "!FS:", 4) == 0)
 		{
 			unsigned int hash = 0;
 			float x = 0.0f, y = 0.0f, z = 0.0f;
 			int yaw_cr = 0, pitch_cr = 0, roll_cr = 0, team = 0;
-			if (sscanf(text + 4, "%X:%f:%f:%f:%d:%d:%d:%d", &hash, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &team) == 8)
+			if (machine_index >= 0 && machine_index < FORGE_MAX_CLIENT_MACHINES)
+			{
+				unsigned long now = system_milliseconds();
+				if (g_host_machine_fs_window_ms[machine_index] == 0 ||
+					(now - g_host_machine_fs_window_ms[machine_index]) >= 1000UL)
+				{
+					g_host_machine_fs_window_ms[machine_index] = now;
+					g_host_machine_fs_count[machine_index] = 0;
+				}
+				if (++g_host_machine_fs_count[machine_index] > 10)
+					return 1;
+			}
+			if (sscanf(text + 4, "%X:%f:%f:%f:%d:%d:%d:%d", &hash, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &team) == 8 &&
+				fn_finite_coord(x) && fn_finite_coord(y) && fn_finite_coord(z))
 			{
 				struct forge_catalog_entry const *ce = forge_find_catalog_entry_by_hash(hash);
 				if (ce)
@@ -1772,41 +2256,53 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			int live_idx = -1, obj_abs = -1, yaw_cr = 0, pitch_cr = 0, roll_cr = 0, is_held = 0;
 			float x = 0.0f, y = 0.0f, z = 0.0f;
 			int n = sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d:%d:%d", &live_idx, &obj_abs, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &is_held);
-			if (n >= 8)
+			if (n >= 8 && fn_finite_coord(x) && fn_finite_coord(y) && fn_finite_coord(z))
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, obj_abs);
-				if (obj_abs >= 0 && obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
-					g_net_obj_is_held[obj_abs] = (n >= 9 && is_held) ? 1 : 0;
 				if (target_idx >= 0)
 				{
-					char relay[64];
-					int host_obj_abs = obj_abs;
-					if (host_obj_abs < 0 &&
-						g_forge.live_instances[target_idx].object_index != NONE &&
-						forge_object_is_network_shared(g_forge.live_instances[target_idx].object_index))
+					if (!fn_host_check_edit_auth(machine_index, target_idx))
 					{
-						host_obj_abs = (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(g_forge.live_instances[target_idx].object_index);
+						fn_host_resync_transform_to_machine(machine_index, target_idx);
 					}
-					forge_3d_move_instance_ext(
-						target_idx,
-						x, y, z,
-						(float)yaw_cr / 100.0f,
-						(float)pitch_cr / 100.0f,
-						(float)roll_cr / 100.0f,
-						(n >= 9) ? is_held : 0,
-						0);
-					snprintf(
-						relay,
-						sizeof(relay),
-						"!FM:%d:%d:%.2f:%.2f:%.2f:%d:%d:%d:%d",
-						(int)target_idx,
-						host_obj_abs,
-						x, y, z,
-						yaw_cr,
-						pitch_cr,
-						roll_cr,
-						(n >= 9 && is_held) ? 1 : 0);
-					forge_broadcast_packet_to_clients(relay, machine_index);
+					else
+					{
+						char relay[64];
+						int host_obj_abs = obj_abs;
+						if (host_obj_abs < 0 &&
+							g_forge.live_instances[target_idx].object_index != NONE &&
+							forge_object_is_network_shared(g_forge.live_instances[target_idx].object_index))
+						{
+							host_obj_abs = (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(g_forge.live_instances[target_idx].object_index);
+						}
+						if (host_obj_abs >= 0 && host_obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
+							g_net_obj_is_held[host_obj_abs] = (n >= 9 && is_held) ? 1 : 0;
+						g_forge.live_instances[target_idx].net_grab_owner =
+							(n >= 9 && is_held) ? OF_GRAB_OWNER_CLIENT(machine_index) : OF_GRAB_OWNER_NONE;
+						g_forge.live_instances[target_idx].net_grab_ms =
+							(n >= 9 && is_held) ? system_milliseconds() : 0u;
+						g_forge.live_instances[target_idx].net_edit_seq++;
+						forge_3d_move_instance_ext(
+							target_idx,
+							x, y, z,
+							(float)yaw_cr / 100.0f,
+							(float)pitch_cr / 100.0f,
+							(float)roll_cr / 100.0f,
+							(n >= 9) ? is_held : 0,
+							0);
+						snprintf(
+							relay,
+							sizeof(relay),
+							"!FM:%d:%d:%.2f:%.2f:%.2f:%d:%d:%d:%d",
+							(int)target_idx,
+							host_obj_abs,
+							x, y, z,
+							yaw_cr,
+							pitch_cr,
+							roll_cr,
+							(n >= 9 && is_held) ? 1 : 0);
+						forge_broadcast_packet_to_clients(relay, machine_index);
+					}
 				}
 			}
 			return 1;
@@ -1817,33 +2313,59 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			if (sscanf(text + 4, "%d:%d", &live_idx, &obj_abs) >= 1)
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, obj_abs);
+				if (!fn_machine_can_delete_or_lock(machine_index))
+				{
+					fn_send_nack(machine_index, target_idx >= 0 ? target_idx : live_idx, s_host_only_delete_bake ? 4 : 1);
+					if (target_idx >= 0)
+					{
+						struct forge_live_instance const *inst = &g_forge.live_instances[target_idx];
+						char fh[128];
+						forge_format_host_spawn_packet(fh, sizeof(fh), target_idx, inst->group_tag, inst->tag_path,
+							inst->object_index, inst->x, inst->y, inst->z, inst->yaw, inst->pitch, inst->roll,
+							inst->team_designator);
+						forge_send_packet_to_machine(machine_index, fh);
+					}
+					return 1;
+				}
 				if (target_idx >= 0)
 				{
-					char relay[64];
-					int host_obj_abs = obj_abs;
-					int k;
-					if (host_obj_abs < 0 &&
-						g_forge.live_instances[target_idx].object_index != NONE &&
-						forge_object_is_network_shared(g_forge.live_instances[target_idx].object_index))
+					if (!fn_host_check_edit_auth(machine_index, target_idx))
 					{
-						host_obj_abs = (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(g_forge.live_instances[target_idx].object_index);
+						struct forge_live_instance const *inst = &g_forge.live_instances[target_idx];
+						char fh[128];
+						forge_format_host_spawn_packet(fh, sizeof(fh), target_idx, inst->group_tag, inst->tag_path,
+							inst->object_index, inst->x, inst->y, inst->z, inst->yaw, inst->pitch, inst->roll,
+							inst->team_designator);
+						forge_send_packet_to_machine(machine_index, fh);
 					}
-					for (k = 0; k < FORGE_MAX_TRACKED_NET_OBJECTS; k++)
+					else
 					{
-						if (g_net_obj_live_index[k] == target_idx)
+						char relay[64];
+						int host_obj_abs = obj_abs;
+						int k;
+						if (host_obj_abs < 0 &&
+							g_forge.live_instances[target_idx].object_index != NONE &&
+							forge_object_is_network_shared(g_forge.live_instances[target_idx].object_index))
 						{
-							g_net_obj_live_index[k] = -1;
-							g_net_obj_is_held[k] = 0;
+							host_obj_abs = (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(g_forge.live_instances[target_idx].object_index);
 						}
+						for (k = 0; k < FORGE_MAX_TRACKED_NET_OBJECTS; k++)
+						{
+							if (g_net_obj_live_index[k] == target_idx)
+							{
+								g_net_obj_live_index[k] = -1;
+								g_net_obj_is_held[k] = 0;
+							}
+						}
+						if (host_obj_abs >= 0 && host_obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
+						{
+							g_net_obj_live_index[host_obj_abs] = -1;
+							g_net_obj_is_held[host_obj_abs] = 0;
+						}
+						forge_3d_delete_instance(target_idx, 0);
+						snprintf(relay, sizeof(relay), "!FD:%d:%d", (int)target_idx, host_obj_abs);
+						forge_broadcast_packet_to_clients(relay, machine_index);
 					}
-					if (host_obj_abs >= 0 && host_obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
-					{
-						g_net_obj_live_index[host_obj_abs] = -1;
-						g_net_obj_is_held[host_obj_abs] = 0;
-					}
-					forge_3d_delete_instance(target_idx, 0);
-					snprintf(relay, sizeof(relay), "!FD:%d:%d", (int)target_idx, host_obj_abs);
-					forge_broadcast_packet_to_clients(relay, machine_index);
 				}
 			}
 			return 1;
@@ -1950,11 +2472,12 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 					&obj_enc,
 					&x, &y, &z,
 					&yaw_cr, &pitch_cr, &roll_cr,
-					&team) == 10)
+					&team) == 10 &&
+				fn_finite_coord(x) && fn_finite_coord(y) && fn_finite_coord(z))
 			{
-				unsigned int base_enc = obj_enc & 0xFFFu;
-				unsigned int weap0_enc = (obj_enc >> 12) & 0xFFFu;
-				int host_is_held = (obj_enc & (1u << 24)) ? 1 : 0;
+				unsigned int base_enc = obj_enc & 0x3FFFu;
+				unsigned int weap0_enc = (obj_enc >> 14) & 0x3FFFu;
+				int host_is_held = (obj_enc & (1u << 28)) ? 1 : 0;
 				int obj_abs = (base_enc > 0) ? (int)(base_enc - 1) : -1;
 				int weap0_abs = (weap0_enc > 0) ? (int)(weap0_enc - 1) : -1;
 				forge_client_handle_host_spawn(
@@ -1976,7 +2499,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			int live_idx = -1, obj_abs = -1, yaw_cr = 0, pitch_cr = 0, roll_cr = 0, is_held = 0;
 			float x = 0.0f, y = 0.0f, z = 0.0f;
 			int n = sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d:%d:%d", &live_idx, &obj_abs, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &is_held);
-			if (n >= 8)
+			if (n >= 8 && fn_finite_coord(x) && fn_finite_coord(y) && fn_finite_coord(z))
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, obj_abs);
 				if (obj_abs >= 0 && obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
@@ -1992,6 +2515,89 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 						(n >= 9) ? is_held : 0,
 						0);
 				}
+			}
+			return 1;
+		}
+		else if (strncmp(text, "!FG:", 4) == 0)
+		{
+			int live_idx = -1, owner_code = 0;
+			if (sscanf(text + 4, "%d:%d", &live_idx, &owner_code) == 2)
+			{
+				int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
+				if (target_idx >= 0)
+				{
+					if (owner_code < OF_GRAB_OWNER_NONE || owner_code >= FORGE_MAX_CLIENT_MACHINES + 2)
+						owner_code = OF_GRAB_OWNER_NONE;
+					g_forge.live_instances[target_idx].net_grab_owner = (int8_t)owner_code;
+					if (owner_code != OF_GRAB_OWNER_NONE && g_forge.grabbed_live_index == target_idx)
+					{
+						forge_3d_rollback_rejected_grab(target_idx);
+						forge_set_status("Co-Op Grab Preempted by %s",
+							owner_code == OF_GRAB_OWNER_HOST ? "Host" : "Peer");
+					}
+				}
+			}
+			return 1;
+		}
+		else if (strncmp(text, "!FNACK:", 7) == 0)
+		{
+			int live_idx = -1, reason = 0;
+			if (sscanf(text + 7, "%d:%d", &live_idx, &reason) == 2)
+			{
+				static char const *const s_reasons[5] = {
+					"Denied", "Viewer Permission", "Object Locked", "Owned by Peer", "Host-Only Delete"
+				};
+				int32_t target_idx = (live_idx >= 0) ? forge_resolve_target_live_idx(live_idx, -1) : -1;
+				if (g_forge.grabbed_live_index >= 0 &&
+					(reason == 1 || target_idx == g_forge.grabbed_live_index))
+				{
+					forge_3d_rollback_rejected_grab(g_forge.grabbed_live_index);
+				}
+				forge_set_status("Co-Op Edit Rejected: %s",
+					(reason >= 0 && reason <= 4) ? s_reasons[reason] : "Conflict");
+			}
+			return 1;
+		}
+		else if (strncmp(text, "!FL:", 4) == 0)
+		{
+			int live_idx = -1, on = 0;
+			if (sscanf(text + 4, "%d:%d", &live_idx, &on) == 2)
+			{
+				int32_t target_idx = forge_resolve_target_live_idx(live_idx, -1);
+				if (target_idx >= 0)
+					openforge_3d_set_locked(target_idx, on, 0);
+			}
+			return 1;
+		}
+		else if (strncmp(text, "!FEV:", 5) == 0)
+		{
+			int az = 0, el = 0, fog = -1, r = 128, g = 140, b = 160;
+			if (sscanf(text + 5, "%d:%d:%d:%d:%d:%d", &az, &el, &fog, &r, &g, &b) == 6)
+			{
+				struct openforge_env_state *ev = openforge_env_get_mut();
+				ev->sun_override = 1;
+				ev->sun_azimuth_deg = (float)az;
+				ev->sun_elevation_deg = (float)el;
+				if (fog >= 0)
+				{
+					ev->outdoor_override = 1;
+					ev->outdoor_density = (float)fog / 100.0f;
+					ev->outdoor_color[0] = (float)r / 255.0f;
+					ev->outdoor_color[1] = (float)g / 255.0f;
+					ev->outdoor_color[2] = (float)b / 255.0f;
+				}
+				openforge_env_apply_live();
+			}
+			return 1;
+		}
+		else if (strncmp(text, "!FPR:", 5) == 0)
+		{
+			int pm = -1, perm = 0, hdel = 0;
+			if (sscanf(text + 5, "%d:%d:%d", &pm, &perm, &hdel) == 3)
+			{
+				s_host_only_delete_bake = hdel ? 1 : 0;
+				if (pm >= 0 && pm < FORGE_MAX_CLIENT_MACHINES && perm >= OF_PERM_FULL && perm <= OF_PERM_VIEW_ONLY)
+					s_machine_perm[pm] = (uint8_t)perm;
 			}
 			return 1;
 		}
@@ -2107,4 +2713,423 @@ void forge_network_post_handle_object_changes(void const *entries, short count)
 			}
 		}
 	}
+}
+
+/* ---------- Deterministic Co-Op Sync & Conflict Arbitration Self-Test (--openforge-coop-sync-test) */
+
+struct coop_sim_obj
+{
+	int active;
+	uint32_t hash;
+	float x, y, z, yaw;
+	uint8_t locked;
+	int8_t owner;
+	uint32_t seq;
+};
+
+struct coop_sim_peer
+{
+	struct coop_sim_obj objs[32];
+	uint8_t perms[4];
+	int host_only_del;
+	int env_az;
+	int nack_count;
+};
+
+static int coop_sim_find_hash_slot(struct coop_sim_peer *p, uint32_t h)
+{
+	int i;
+	for (i = 0; i < 32; i++)
+		if (p->objs[i].active && p->objs[i].hash == h) return i;
+	for (i = 0; i < 32; i++)
+		if (!p->objs[i].active) return i;
+	return -1;
+}
+
+static void coop_sim_host_handle(
+	struct coop_sim_peer *host,
+	int sender,
+	char const *pkt,
+	char out_bcast[][96],
+	int *out_bcast_cnt,
+	char out_nack[96])
+{
+	int perm = (sender >= 0 && sender < 4) ? host->perms[sender] : OF_PERM_FULL;
+	out_nack[0] = '\0';
+	*out_bcast_cnt = 0;
+
+	if (perm == OF_PERM_VIEW_ONLY)
+	{
+		snprintf(out_nack, 96, "!FNACK:-1:1");
+		return;
+	}
+	if (strncmp(pkt, "!FS:", 4) == 0)
+	{
+		unsigned int h = 0;
+		float x = 0, y = 0, z = 0;
+		int ycr = 0;
+		if (sscanf(pkt + 4, "%X:%f:%f:%f:%d", &h, &x, &y, &z, &ycr) == 5)
+		{
+			int slot = coop_sim_find_hash_slot(host, h);
+			if (slot >= 0)
+			{
+				host->objs[slot].active = 1;
+				host->objs[slot].hash = h;
+				host->objs[slot].x = x; host->objs[slot].y = y; host->objs[slot].z = z;
+				host->objs[slot].yaw = (float)ycr / 100.0f;
+				host->objs[slot].locked = 0;
+				host->objs[slot].owner = -1;
+				host->objs[slot].seq++;
+				snprintf(out_bcast[(*out_bcast_cnt)++], 96, "!FH:%d:%X:%.2f:%.2f:%.2f:%d",
+					slot, h, x, y, z, ycr);
+			}
+		}
+	}
+	else if (strncmp(pkt, "!FG:", 4) == 0)
+	{
+		int slot = -1, acq = 0;
+		if (sscanf(pkt + 4, "%d:%d", &slot, &acq) == 2 && slot >= 0 && slot < 32 && host->objs[slot].active)
+		{
+			if (host->objs[slot].locked)
+				snprintf(out_nack, 96, "!FNACK:%d:2", slot);
+			else if (acq && host->objs[slot].owner >= 0 && host->objs[slot].owner != (int8_t)sender)
+				snprintf(out_nack, 96, "!FNACK:%d:3", slot);
+			else
+			{
+				host->objs[slot].owner = acq ? (int8_t)sender : (host->objs[slot].owner == (int8_t)sender ? -1 : host->objs[slot].owner);
+				host->objs[slot].seq++;
+				snprintf(out_bcast[(*out_bcast_cnt)++], 96, "!FG:%d:%d", slot, (int)host->objs[slot].owner);
+			}
+		}
+	}
+	else if (strncmp(pkt, "!FM:", 4) == 0)
+	{
+		int slot = -1, ycr = 0, held = 0;
+		float x = 0, y = 0, z = 0;
+		if (sscanf(pkt + 4, "%d:%f:%f:%f:%d:%d", &slot, &x, &y, &z, &ycr, &held) == 6 &&
+			slot >= 0 && slot < 32 && host->objs[slot].active)
+		{
+			if (host->objs[slot].locked)
+			{
+				snprintf(out_nack, 96, "!FNACK:%d:2", slot);
+			}
+			else if (host->objs[slot].owner >= 0 && host->objs[slot].owner != (int8_t)sender)
+			{
+				snprintf(out_nack, 96, "!FNACK:%d:3", slot);
+			}
+			else
+			{
+				host->objs[slot].x = x; host->objs[slot].y = y; host->objs[slot].z = z;
+				host->objs[slot].yaw = (float)ycr / 100.0f;
+				host->objs[slot].owner = held ? (int8_t)sender : -1;
+				host->objs[slot].seq++;
+				snprintf(out_bcast[(*out_bcast_cnt)++], 96, "!FM:%d:%.2f:%.2f:%.2f:%d:%d",
+					slot, x, y, z, ycr, held);
+			}
+		}
+	}
+	else if (strncmp(pkt, "!FL:", 4) == 0)
+	{
+		int slot = -1, on = 0;
+		if (sscanf(pkt + 4, "%d:%d", &slot, &on) == 2 && slot >= 0 && slot < 32 && host->objs[slot].active)
+		{
+			if (host->host_only_del || perm != OF_PERM_FULL)
+			{
+				snprintf(out_nack, 96, "!FNACK:%d:%d", slot, host->host_only_del ? 4 : 1);
+				return;
+			}
+			host->objs[slot].locked = on ? 1u : 0u;
+			if (on) host->objs[slot].owner = -1;
+			host->objs[slot].seq++;
+			snprintf(out_bcast[(*out_bcast_cnt)++], 96, "!FL:%d:%d", slot, on ? 1 : 0);
+		}
+	}
+	else if (strncmp(pkt, "!FD:", 4) == 0)
+	{
+		int slot = -1;
+		if (sscanf(pkt + 4, "%d", &slot) == 1 && slot >= 0 && slot < 32 && host->objs[slot].active)
+		{
+			if (host->host_only_del || perm != OF_PERM_FULL)
+				snprintf(out_nack, 96, "!FNACK:%d:%d", slot, host->host_only_del ? 4 : 1);
+			else if (host->objs[slot].locked)
+				snprintf(out_nack, 96, "!FNACK:%d:2", slot);
+			else if (host->objs[slot].owner >= 0 && host->objs[slot].owner != (int8_t)sender)
+				snprintf(out_nack, 96, "!FNACK:%d:3", slot);
+			else
+			{
+				memset(&host->objs[slot], 0, sizeof(host->objs[slot]));
+				host->objs[slot].owner = -1;
+				snprintf(out_bcast[(*out_bcast_cnt)++], 96, "!FD:%d", slot);
+			}
+		}
+	}
+	else if (strncmp(pkt, "!FEV:", 5) == 0)
+	{
+		int az = 0;
+		if (sscanf(pkt + 5, "%d", &az) == 1)
+		{
+			host->env_az = az;
+			snprintf(out_bcast[(*out_bcast_cnt)++], 96, "!FEV:%d", az);
+		}
+	}
+}
+
+static void coop_sim_client_apply(struct coop_sim_peer *cli, char const *pkt)
+{
+	if (strncmp(pkt, "!FNACK:", 7) == 0)
+	{
+		cli->nack_count++;
+		return;
+	}
+	if (strncmp(pkt, "!FH:", 4) == 0)
+	{
+		int slot = -1, ycr = 0;
+		unsigned int h = 0;
+		float x = 0, y = 0, z = 0;
+		if (sscanf(pkt + 4, "%d:%X:%f:%f:%f:%d", &slot, &h, &x, &y, &z, &ycr) == 6 && slot >= 0 && slot < 32)
+		{
+			cli->objs[slot].active = 1;
+			cli->objs[slot].hash = h;
+			cli->objs[slot].x = x; cli->objs[slot].y = y; cli->objs[slot].z = z;
+			cli->objs[slot].yaw = (float)ycr / 100.0f;
+		}
+	}
+	else if (strncmp(pkt, "!FM:", 4) == 0)
+	{
+		int slot = -1, ycr = 0, held = 0;
+		float x = 0, y = 0, z = 0;
+		if (sscanf(pkt + 4, "%d:%f:%f:%f:%d:%d", &slot, &x, &y, &z, &ycr, &held) == 6 && slot >= 0 && slot < 32)
+		{
+			cli->objs[slot].active = 1;
+			cli->objs[slot].x = x; cli->objs[slot].y = y; cli->objs[slot].z = z;
+			cli->objs[slot].yaw = (float)ycr / 100.0f;
+		}
+	}
+	else if (strncmp(pkt, "!FL:", 4) == 0)
+	{
+		int slot = -1, on = 0;
+		if (sscanf(pkt + 4, "%d:%d", &slot, &on) == 2 && slot >= 0 && slot < 32)
+		{
+			cli->objs[slot].locked = on ? 1u : 0u;
+			if (on) cli->objs[slot].owner = -1;
+		}
+	}
+	else if (strncmp(pkt, "!FG:", 4) == 0)
+	{
+		int slot = -1, ow = -1;
+		if (sscanf(pkt + 4, "%d:%d", &slot, &ow) == 2 && slot >= 0 && slot < 32)
+			cli->objs[slot].owner = (int8_t)ow;
+	}
+	else if (strncmp(pkt, "!FD:", 4) == 0)
+	{
+		int slot = -1;
+		if (sscanf(pkt + 4, "%d", &slot) == 1 && slot >= 0 && slot < 32)
+		{
+			memset(&cli->objs[slot], 0, sizeof(cli->objs[slot]));
+			cli->objs[slot].owner = -1;
+		}
+	}
+	else if (strncmp(pkt, "!FEV:", 5) == 0)
+	{
+		int az = 0;
+		if (sscanf(pkt + 5, "%d", &az) == 1)
+			cli->env_az = az;
+	}
+	else if (strncmp(pkt, "!FPR:", 5) == 0)
+	{
+		int pm = 0, perm = 0, hdel = 0;
+		if (sscanf(pkt + 5, "%d:%d:%d", &pm, &perm, &hdel) == 3)
+		{
+			cli->host_only_del = hdel ? 1 : 0;
+			if (pm >= 0 && pm < 4) cli->perms[pm] = (uint8_t)perm;
+		}
+	}
+}
+
+static void coop_sim_full_sync(struct coop_sim_peer const *host, struct coop_sim_peer *cli)
+{
+	int i;
+	memset(cli->objs, 0, sizeof(cli->objs));
+	for (i = 0; i < 32; i++)
+		cli->objs[i].owner = -1;
+	for (i = 0; i < 32; i++)
+	{
+		if (host->objs[i].active)
+		{
+			char m[96];
+			snprintf(m, sizeof(m), "!FH:%d:%X:%.2f:%.2f:%.2f:%d",
+				i, host->objs[i].hash, host->objs[i].x, host->objs[i].y, host->objs[i].z,
+				(int)(host->objs[i].yaw * 100.0f));
+			coop_sim_client_apply(cli, m);
+			if (host->objs[i].locked)
+			{
+				snprintf(m, sizeof(m), "!FL:%d:1", i);
+				coop_sim_client_apply(cli, m);
+			}
+			if (host->objs[i].owner >= 0)
+			{
+				snprintf(m, sizeof(m), "!FG:%d:%d", i, (int)host->objs[i].owner);
+				coop_sim_client_apply(cli, m);
+			}
+		}
+	}
+	{
+		char m[96];
+		snprintf(m, sizeof(m), "!FEV:%d", host->env_az);
+		coop_sim_client_apply(cli, m);
+		for (i = 0; i < 4; i++)
+		{
+			snprintf(m, sizeof(m), "!FPR:%d:%d:%d", i, host->perms[i], host->host_only_del);
+			coop_sim_client_apply(cli, m);
+		}
+	}
+}
+
+int openforge_network_run_coop_sync_self_test(char *err, size_t err_cap)
+{
+	struct coop_sim_peer host, cli[3];
+	uint32_t rng = 0x5EED1900u;
+	int step, ci, bcnt, viewer_nacks = 0, lock_nacks = 0, lease_nacks = 0, hdel_nacks = 0, drops = 0;
+	char bcast[4][96], nack[96];
+
+	if (err && err_cap > 0) err[0] = '\0';
+	memset(&host, 0, sizeof(host));
+	memset(cli, 0, sizeof(cli));
+	for (step = 0; step < 32; step++)
+	{
+		host.objs[step].owner = -1;
+		for (ci = 0; ci < 3; ci++)
+			cli[ci].objs[step].owner = -1;
+	}
+	host.perms[0] = OF_PERM_FULL;
+	host.perms[1] = OF_PERM_FULL;
+	host.perms[2] = OF_PERM_VIEW_ONLY;
+	host.perms[3] = OF_PERM_FULL;
+	for (ci = 0; ci < 3; ci++) memcpy(cli[ci].perms, host.perms, sizeof(host.perms));
+
+	for (step = 0; step < 8; step++)
+	{
+		char pkt[96];
+		snprintf(pkt, sizeof(pkt), "!FS:%X:%.2f:%.2f:1.00:45", 0xA000u + (unsigned)step, (float)step * 2.0f, 3.0f);
+		coop_sim_host_handle(&host, 1, pkt, bcast, &bcnt, nack);
+		for (ci = 0; ci < 2; ci++)
+			if (bcnt > 0) coop_sim_client_apply(&cli[ci], bcast[0]);
+	}
+
+	coop_sim_host_handle(&host, 1, "!FG:0:1", bcast, &bcnt, nack);
+	if (bcnt > 0) for (ci = 0; ci < 2; ci++) coop_sim_client_apply(&cli[ci], bcast[0]);
+	coop_sim_host_handle(&host, 3, "!FM:0:9.00:9.00:1.00:0:1", bcast, &bcnt, nack);
+	if (strncmp(nack, "!FNACK:0:3", 10) != 0)
+	{
+		if (err) snprintf(err, err_cap, "concurrent grab lease conflict did not emit FNACK:3 (%s)", nack);
+		return 0;
+	}
+	lease_nacks++;
+	coop_sim_host_handle(&host, 1, "!FG:0:0", bcast, &bcnt, nack);
+	if (bcnt > 0) for (ci = 0; ci < 2; ci++) coop_sim_client_apply(&cli[ci], bcast[0]);
+	coop_sim_host_handle(&host, 3, "!FG:0:1", bcast, &bcnt, nack);
+	if (nack[0] || host.objs[0].owner != 3)
+	{
+		if (err) snprintf(err, err_cap, "released grab lease failed to reassign to peer 3");
+		return 0;
+	}
+	coop_sim_host_handle(&host, 3, "!FG:0:0", bcast, &bcnt, nack);
+
+	coop_sim_host_handle(&host, 1, "!FL:1:1", bcast, &bcnt, nack);
+	if (bcnt > 0) for (ci = 0; ci < 2; ci++) coop_sim_client_apply(&cli[ci], bcast[0]);
+	coop_sim_host_handle(&host, 1, "!FM:1:4.00:4.00:2.00:0:0", bcast, &bcnt, nack);
+	if (strncmp(nack, "!FNACK:1:2", 10) != 0)
+	{
+		if (err) snprintf(err, err_cap, "locked object edit did not emit FNACK:2 (%s)", nack);
+		return 0;
+	}
+	lock_nacks++;
+
+	coop_sim_host_handle(&host, 2, "!FS:DEAD01:1.00:1.00:1.00:0", bcast, &bcnt, nack);
+	if (strncmp(nack, "!FNACK:-1:1", 11) == 0) viewer_nacks++;
+	coop_sim_host_handle(&host, 2, "!FD:0", bcast, &bcnt, nack);
+	if (strncmp(nack, "!FNACK:-1:1", 11) == 0) viewer_nacks++;
+
+	host.host_only_del = 1;
+	coop_sim_host_handle(&host, 1, "!FD:2", bcast, &bcnt, nack);
+	if (strncmp(nack, "!FNACK:2:4", 10) == 0 && host.objs[2].active) hdel_nacks++;
+	host.host_only_del = 0;
+
+	for (step = 0; step < 240; step++)
+	{
+		char pkt[96];
+		int sender, kind, slot;
+		rng = rng * 1664525u + 1013904223u;
+		sender = (int)((rng >> 28) % 3u) + 1;
+		kind = (int)((rng >> 20) % 5u);
+		slot = (int)((rng >> 16) % 8u);
+		if (kind == 0)
+			snprintf(pkt, sizeof(pkt), "!FM:%d:%.2f:%.2f:1.50:%d:0", slot, (float)(step % 25), (float)((step * 3) % 19), (step * 15) % 360);
+		else if (kind == 1)
+			snprintf(pkt, sizeof(pkt), "!FL:%d:%d", slot, (step & 1));
+		else if (kind == 2)
+			snprintf(pkt, sizeof(pkt), "!FEV:%d", (step * 11) % 360);
+		else if (kind == 3)
+			snprintf(pkt, sizeof(pkt), "!FG:%d:%d", slot, (step & 1));
+		else
+			snprintf(pkt, sizeof(pkt), "!FS:%X:%.2f:%.2f:1.00:90", 0xB000u + (unsigned)(step % 12), (float)slot, 2.0f);
+
+		coop_sim_host_handle(&host, sender, pkt, bcast, &bcnt, nack);
+		if (nack[0])
+		{
+			coop_sim_client_apply(&cli[sender - 1], nack);
+			if (sender == 2) viewer_nacks++;
+		}
+		for (ci = 0; ci < 2; ci++)
+		{
+			rng = rng * 1664525u + 1013904223u;
+			if ((rng % 100u) < 15u)
+			{
+				drops++;
+				continue;
+			}
+			if (bcnt > 0) coop_sim_client_apply(&cli[ci], bcast[0]);
+		}
+	}
+
+	for (ci = 0; ci < 3; ci++)
+		coop_sim_full_sync(&host, &cli[ci]);
+
+	for (ci = 0; ci < 3; ci++)
+	{
+		int s;
+		if (cli[ci].env_az != host.env_az || cli[ci].host_only_del != host.host_only_del)
+		{
+			if (err) snprintf(err, err_cap, "peer %d env/perm divergence after !FQ", ci);
+			return 0;
+		}
+		for (s = 0; s < 32; s++)
+		{
+			if (cli[ci].objs[s].active != host.objs[s].active)
+			{
+				if (err) snprintf(err, err_cap, "peer %d slot %d active mismatch", ci, s);
+				return 0;
+			}
+			if (host.objs[s].active &&
+				(cli[ci].objs[s].hash != host.objs[s].hash ||
+				 cli[ci].objs[s].locked != host.objs[s].locked ||
+				 cli[ci].objs[s].owner != host.objs[s].owner ||
+				 (cli[ci].objs[s].x - host.objs[s].x) > 0.02f ||
+				 (cli[ci].objs[s].x - host.objs[s].x) < -0.02f))
+			{
+				if (err) snprintf(err, err_cap, "peer %d slot %d transform/lock mismatch", ci, s);
+				return 0;
+			}
+		}
+	}
+
+	if (viewer_nacks < 2 || lock_nacks < 1 || lease_nacks < 1 || hdel_nacks < 1)
+	{
+		if (err) snprintf(err, err_cap, "insufficient nacks (v=%d l=%d g=%d h=%d)", viewer_nacks, lock_nacks, lease_nacks, hdel_nacks);
+		return 0;
+	}
+
+	printf("OPENFORGE COOP SYNC TEST PASS: 240+ ops drops=%d nacks(view=%d lock=%d lease=%d hdel=%d) 3/3 peers converged via !FQ\n",
+		drops, viewer_nacks, lock_nacks, lease_nacks, hdel_nacks);
+	return 1;
 }

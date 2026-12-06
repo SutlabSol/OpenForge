@@ -2,9 +2,9 @@
 OPENFORGE_BAKER.H
 
 Format-preserving vanilla map baker & budget telemetry for OpenForge:
-- Xbox v5 (maps/*.map) -> self-contained CE v609 (zero external resource maps, zero FLG1 trailer)
-- CE v609 (custom_maps/*.map) -> CE v609 (zero FLG1 trailer)
-- MCC v13 (mcc_maps/*.map) -> MCC v13 (64 MB budget preserved)
+- Xbox v5 (maps/<name>.map) -> self-contained CE v609 (zero external resource maps, zero FLG1 trailer)
+- CE v609 (custom_maps/<name>.map) -> CE v609 (zero FLG1 trailer)
+- MCC v13 (mcc_maps/<name>.map) -> MCC v13 (64 MB budget preserved)
 - Duplicate & Rename Variant native tag cloning + atomic .tmp / .bak1..3 swap
 - Companion .ofproj metadata & CLI --openforge-bake-test verifier
 */
@@ -78,6 +78,17 @@ int openforge_baker_write_ofproj_path(
 	struct forge_scenario_edit_state const *edits);
 
 int openforge_baker_load_ofproj_studio_state(char const *proj_path);
+
+/* Rolling 3-slot autosave helpers */
+int openforge_baker_write_autosave_slot(
+	int slot,
+	char const *src_map_path,
+	char const *output_map_name,
+	struct forge_scenario_edit_state const *edits);
+int openforge_baker_load_autosave_slot(int slot, char *out_map_buf, size_t out_map_sz);
+int openforge_baker_autosave_find_latest(char *out_path, size_t out_sz, char *out_map, size_t out_map_sz, int *out_slot);
+void openforge_baker_autosave_set_lock(int active, char const *map_name);
+int openforge_baker_autosave_is_dirty_lock(char *out_map, size_t out_map_sz);
 
 char const *openforge_baker_last_error(void);
 

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   ============================================================================
-  OpenCE Forge - Base Game Halo CE Menu UI Theme & Font Configuration
-  File: OpenCE Forge/ui/openforge_ui.xml
-  Press [F8] in-game at any time to live-reload this file and all PNG images!
+  OpenForge - Base Game Halo CE Menu UI Theme & Font Configuration
+  File: OpenForge/ui/openforge_ui.xml
+  Press [Ctrl+Shift+F8] in-game at any time to live-reload this file and all PNG images!
   ============================================================================
 
   FONT ATTRIBUTES (available on every UI section below):

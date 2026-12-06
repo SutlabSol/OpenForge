@@ -1188,6 +1188,10 @@ static char const *map_settings_row_help(int row)
 	case _map_settings_row_delete_menu: return "Deletes every one of a kind: the map's own too.";
 	case _map_settings_row_undo: return "Puts back your last move, turn, settings or placing.";
 	case _map_settings_row_redo: return "Does again what UNDO put back.";
+	case _map_settings_row_env_studio:
+	case _map_settings_row_mission_studio:
+	case _map_settings_row_map_mode:
+	case _map_settings_row_phase6_tools: return "Enter or A opens it.";
 	default:
 		if (row >= _map_settings_row_delete_first && row <= _map_settings_row_delete_last)
 			return "A, then A again: every one, in any part of the map.";

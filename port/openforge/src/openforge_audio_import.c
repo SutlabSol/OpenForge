@@ -37,7 +37,8 @@ extern void openforge_host_audio_stop(void);
 #undef realloc
 #undef free
 
-#define OF_CE_TAG_BASE 0x40440000UL
+extern uint32_t openforge_cb_active_tag_base(void);
+#define OF_CE_TAG_BASE openforge_cb_active_tag_base()
 #define ADPCM_BLOCK_SAMPLES 64
 #define ADPCM_BLOCK_BYTES 36
 #define ADPCM_STEP_INDEX_MAX 88
@@ -88,6 +89,7 @@ extern int openforge_cb_extract_stock_sound_raw(
 
 #ifdef _WIN32
 #include <xtl.h>
+__declspec(dllimport) BOOL WINAPI FindClose(HANDLE hFindFile);
 #endif
 
 static struct openforge_audio_clip s_clips[OPENFORGE_MAX_AUDIO_CLIPS];
@@ -409,10 +411,16 @@ static int decode_stock_sound_to_pcm(
 		return 0;
 	if (!openforge_cb_extract_stock_sound_raw(map_file, group_tag, tag_path, &raw, &raw_sz, &comp, &rate, &ch))
 		return 0;
+	if (ch < 1 || ch > 8 || rate < 4000 || rate > 192000)
+	{
+		free(raw);
+		return 0;
+	}
 
 	if (comp == 1)
 	{
-		ok = adpcm_decode_xbox(raw, raw_sz, ch, out_pcm, out_frames);
+		if (ch <= 2)
+			ok = adpcm_decode_xbox(raw, raw_sz, ch, out_pcm, out_frames);
 	}
 	else if (comp == 0 && raw_sz >= 2u * (uint32_t)ch)
 	{
@@ -430,12 +438,17 @@ static int decode_stock_sound_to_pcm(
 	{
 		int ogg_ch = ch, ogg_rate = rate;
 		int ogg_frames = stb_vorbis_decode_memory(raw, (int)raw_sz, &ogg_ch, &ogg_rate, out_pcm);
-		if (ogg_frames > 0 && *out_pcm)
+		if (ogg_frames > 0 && *out_pcm && ogg_ch >= 1 && ogg_ch <= 8 && ogg_rate >= 4000 && ogg_rate <= 192000)
 		{
 			*out_frames = (int32_t)ogg_frames;
 			ch = ogg_ch;
 			rate = ogg_rate;
 			ok = 1;
+		}
+		else if (*out_pcm)
+		{
+			free(*out_pcm);
+			*out_pcm = NULL;
 		}
 	}
 
@@ -477,7 +490,9 @@ static int decode_wav_bytes(
 	while (pos + 8 <= file_size)
 	{
 		uint32_t chunk_sz = au_r32(file_data + pos + 4);
-		if (memcmp(file_data + pos, "fmt ", 4) == 0 && chunk_sz >= 16 && pos + 8 + 16 <= file_size)
+		uint64_t avail = (uint64_t)(file_size - (pos + 8));
+		uint64_t step;
+		if (memcmp(file_data + pos, "fmt ", 4) == 0 && chunk_sz >= 16 && avail >= 16)
 		{
 			audio_fmt = au_r16(file_data + pos + 8);
 			channels = au_r16(file_data + pos + 10);
@@ -488,12 +503,13 @@ static int decode_wav_bytes(
 		else if (memcmp(file_data + pos, "data", 4) == 0)
 		{
 			data_off = (uint32_t)(pos + 8);
-			data_sz = chunk_sz;
-			if (data_off + data_sz > file_size)
-				data_sz = (uint32_t)(file_size - data_off);
+			data_sz = ((uint64_t)chunk_sz > avail) ? (uint32_t)avail : chunk_sz;
 			data_found = 1;
 		}
-		pos += 8u + chunk_sz + (chunk_sz & 1u);
+		step = 8u + (uint64_t)chunk_sz + (uint64_t)(chunk_sz & 1u);
+		if (step > (uint64_t)(file_size - pos))
+			break;
+		pos += (size_t)step;
 	}
 
 	if (!fmt_found || !data_found || audio_fmt != 1 || (channels != 1 && channels != 2) ||
@@ -564,7 +580,8 @@ static int16_t *resample_linear(
 	double ratio;
 
 	*out_frames = 0;
-	if (!in_pcm || in_frames <= 0 || in_rate <= 0 || target_rate <= 0)
+	if (!in_pcm || in_frames <= 0 || in_ch <= 0 || in_ch > 8 ||
+		(target_ch != 1 && target_ch != 2) || in_rate <= 0 || target_rate <= 0)
 		return NULL;
 
 	ratio = (double)target_rate / (double)in_rate;
@@ -589,9 +606,16 @@ static int16_t *resample_linear(
 
 		if (target_ch == 1)
 		{
-			double v0 = (in_ch == 2) ? 0.5 * ((double)in_pcm[i0 * 2] + (double)in_pcm[i0 * 2 + 1]) : (double)in_pcm[i0];
-			double v1 = (in_ch == 2) ? 0.5 * ((double)in_pcm[i1 * 2] + (double)in_pcm[i1 * 2 + 1]) : (double)in_pcm[i1];
-			double val = v0 + (v1 - v0) * frac;
+			int c;
+			double v0 = 0.0, v1 = 0.0, val;
+			for (c = 0; c < in_ch; c++)
+			{
+				v0 += (double)in_pcm[i0 * in_ch + c];
+				v1 += (double)in_pcm[i1 * in_ch + c];
+			}
+			v0 /= (double)in_ch;
+			v1 /= (double)in_ch;
+			val = v0 + (v1 - v0) * frac;
 			if (val < -32768.0) val = -32768.0;
 			if (val > 32767.0) val = 32767.0;
 			dst[i] = (int16_t)val;
@@ -601,7 +625,7 @@ static int16_t *resample_linear(
 			int c;
 			for (c = 0; c < 2; c++)
 			{
-				int sc = (in_ch == 2) ? c : 0;
+				int sc = (in_ch >= 2) ? c : 0;
 				double v0 = (double)in_pcm[i0 * in_ch + sc];
 				double v1 = (double)in_pcm[i1 * in_ch + sc];
 				double val = v0 + (v1 - v0) * frac;
@@ -859,8 +883,14 @@ int openforge_audio_import_file(
 		}
 	}
 	free(raw);
+	if (dec_ch < 1 || dec_ch > 8 || dec_rate < 4000 || dec_rate > 192000)
+	{
+		free(dec_pcm);
+		if (err_buf) snprintf(err_buf, err_sz, "unsupported audio channels or sample rate (%dch @ %d Hz)", dec_ch, dec_rate);
+		return 0;
+	}
 
-	target_ch = is_looping_music ? ((dec_ch == 2) ? 2 : 1) : 1;
+	target_ch = is_looping_music ? ((dec_ch >= 2) ? 2 : 1) : 1;
 	target_rate = (is_looping_music && dec_rate >= 32000) ? 44100 : 22050;
 	res_pcm = resample_linear(dec_pcm, dec_frames, dec_ch, dec_rate, target_ch, target_rate, &res_frames);
 	free(dec_pcm);
@@ -975,7 +1005,7 @@ int openforge_audio_add_stock_tag(
 		s_clips[slot].pcm_frames = (uint32_t)frames;
 		s_clips[slot].preview_rate = rate;
 		s_clips[slot].preview_channels = ch;
-		s_clips[slot].duration_ms = (int32_t)(((double)frames * 1000.0) / (double)rate);
+		s_clips[slot].duration_ms = (rate > 0) ? (int32_t)(((double)frames * 1000.0) / (double)rate) : 2000;
 	}
 	else
 	{
@@ -1034,7 +1064,7 @@ int openforge_audio_scan_import_folder(char out_paths[][512], int max_paths)
 						OPENFORGE_AUDIO_IMPORT_DIR, fd.cFileName);
 				}
 			} while (count < max_paths && FindNextFileA(h, &fd));
-			CloseHandle(h);
+			FindClose(h);
 		}
 	}
 #else

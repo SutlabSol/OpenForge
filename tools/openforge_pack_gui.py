@@ -38,6 +38,7 @@ class OpenForgePackCompilerApp(tk.Tk):
         self.configure(bg=BG_DARK)
 
         self.reader: ofp.HaloMapReader | None = None
+        self.loaded_map_path: Path | None = None
         self.visible_tags: list[dict] = []
 
         self.var_map_path = tk.StringVar()
@@ -139,7 +140,7 @@ class OpenForgePackCompilerApp(tk.Tk):
         e_search.bind("<KeyRelease>", lambda _e: self._refresh_tag_listbox())
 
         cb_grp = ttk.Combobox(filt, textvariable=self.var_group, state="readonly", width=10,
-                              values=["ALL", "scen", "vehi", "weap", "eqip", "bipd", "mach", "ctrl", "lifi", "effe", "snd!", "sky "])
+                              values=["ALL", *sorted(ofp.INDEXABLE_GROUPS)])
         cb_grp.pack(side="left", padx=(0, 6))
         cb_grp.bind("<<ComboboxSelected>>", lambda _e: self._refresh_tag_listbox())
         ttk.Button(filt, text="Select All", command=self._select_all_visible).pack(side="left", padx=2)
@@ -187,10 +188,11 @@ class OpenForgePackCompilerApp(tk.Tk):
         c_box = ttk.Frame(right, style="Card.TFrame")
         c_box.grid(row=c_row, column=1, sticky="ew", pady=4)
         ttk.Combobox(c_box, textvariable=self.var_codec, values=["zstd", "zlib"], state="readonly", width=8).pack(side="left", padx=(0, 8))
-        tk.Spinbox(c_box, from_=1, to=22, textvariable=self.var_level, width=5, bg=BG_INPUT, fg=TEXT_MAIN, relief="flat").pack(side="left")
+        tk.Spinbox(c_box, from_=1, to=19, textvariable=self.var_level, width=5, bg=BG_INPUT, fg=TEXT_MAIN, relief="flat").pack(side="left")
 
         btn_row = c_row + 1
-        ttk.Button(right, text="Compile .ofpack Archive...", style="Accent.TButton", command=self._compile_clicked).grid(
+        self.btn_compile = ttk.Button(right, text="Compile .ofpack Archive...", style="Accent.TButton", command=self._compile_clicked)
+        self.btn_compile.grid(
             row=btn_row, column=0, columnspan=2, sticky="ew", pady=(10, 6)
         )
 
@@ -238,6 +240,7 @@ class OpenForgePackCompilerApp(tk.Tk):
         except Exception as exc:
             messagebox.showerror("Open Map Error", str(exc))
             return
+        self.loaded_map_path = mp
         self.var_id.set(f"{self.reader.map_name}_pack".lower().replace(" ", "_"))
         self.var_name.set(f"{self.reader.map_name} Asset Pack")
         self._refresh_tag_listbox()
@@ -278,17 +281,34 @@ class OpenForgePackCompilerApp(tk.Tk):
         sel = len(self.listbox.curselection())
         self.lbl_tag_cnt.configure(text=f"{sel} / {len(self.visible_tags)} selected")
 
+    def _safe_after(self, callback) -> None:
+        try:
+            self.after(0, callback)
+        except tk.TclError:
+            pass
+
     def _compile_clicked(self) -> None:
         if not self.reader:
             messagebox.showwarning("No Map Loaded", "Load a .map file first.")
             return
+        map_p = Path(self.var_map_path.get())
+        if self.loaded_map_path is not None and map_p != self.loaded_map_path:
+            messagebox.showwarning("Map Path Changed", "The map path field does not match the loaded map. Browse and load the map again.")
+            return
         sel_idx = list(self.listbox.curselection())
         if not sel_idx:
+            if not self.visible_tags:
+                messagebox.showwarning("No Tags Selected", "No tags match the current filter to compile.")
+                return
             if not messagebox.askyesno("No Tags Highlighted", "No specific tags highlighted — compile ALL visible tags?"):
                 return
             selected = [(t["group"], t["tag_path"]) for t in self.visible_tags]
         else:
             selected = [(self.visible_tags[i]["group"], self.visible_tags[i]["tag_path"]) for i in sel_idx]
+
+        if not selected:
+            messagebox.showwarning("No Tags Selected", "Select at least one tag to compile.")
+            return
 
         default_name = f"{self.var_id.get().strip() or 'pack'}-v{self.var_ver.get().strip() or '1.0.0'}.ofpack"
         out = filedialog.asksaveasfilename(
@@ -310,10 +330,14 @@ class OpenForgePackCompilerApp(tk.Tk):
             "description": self.var_desc.get().strip(),
         }
         codec = self.var_codec.get()
-        level = int(self.var_level.get())
-        map_p = Path(self.var_map_path.get())
+        try:
+            level = max(1, min(19, int(self.var_level.get())))
+        except (ValueError, tk.TclError):
+            level = 19
+            self.var_level.set(level)
         out_p = Path(out)
 
+        self.btn_compile.configure(state="disabled")
         self.prog.start(12)
         self.var_status.set(f"Compiling {len(selected)} root tags with {codec} level {level}...")
 
@@ -322,33 +346,37 @@ class OpenForgePackCompilerApp(tk.Tk):
                 res = ofp.compile_map_to_ofpack(
                     map_p, out_p, selected_tags=selected, stock_maps_dir=stock_dir,
                     meta=meta, codec_pref=codec, level=level,
-                    progress_cb=lambda m: self.after(0, lambda msg=m: self.var_status.set(msg)),
+                    progress_cb=lambda m: self._safe_after(lambda msg=m: self.var_status.set(msg)),
                 )
                 ofp.validate_ofpack(out_p)
-                self.after(0, lambda: self._on_compile_done(out_p, res, None))
+                self._safe_after(lambda: self._on_compile_done(out_p, res, None))
             except Exception as exc:
-                self.after(0, lambda e=exc: self._on_compile_done(out_p, None, e))
+                self._safe_after(lambda e=exc: self._on_compile_done(out_p, None, e))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _on_compile_done(self, out_p: Path, res: dict | None, err: Exception | None) -> None:
-        self.prog.stop()
-        if err:
-            self.var_status.set(f"Compile failed: {err}")
-            self._append_log(f"ERROR: {err}")
-            messagebox.showerror("Compile Error", str(err))
-            return
-        raw_kb = max(1, res["total_raw_bytes"] // 1024)
-        st_kb = max(1, res["size_bytes"] // 1024)
-        ratio = (100.0 * res["size_bytes"] / max(1, res["total_raw_bytes"]))
-        summary = (
-            f"OK {out_p.name}: {res['entry_count']} entries, {res['chunk_count']} chunks | "
-            f"{raw_kb} KB -> {st_kb} KB ({ratio:.1f}%) | dedup={res['internal_dedup_hits']} | "
-            f"stock_stripped={res['stock_stripped_count']} | sha256={res['sha256'][:16]}..."
-        )
-        self.var_status.set(summary)
-        self._append_log(summary)
-        messagebox.showinfo("Pack Compiled & Verified", summary)
+        try:
+            self.prog.stop()
+            self.btn_compile.configure(state="normal")
+            if err:
+                self.var_status.set(f"Compile failed: {err}")
+                self._append_log(f"ERROR: {err}")
+                messagebox.showerror("Compile Error", str(err))
+                return
+            raw_kb = max(1, res["total_raw_bytes"] // 1024)
+            st_kb = max(1, res["size_bytes"] // 1024)
+            ratio = (100.0 * res["size_bytes"] / max(1, res["total_raw_bytes"]))
+            summary = (
+                f"OK {out_p.name}: {res['entry_count']} entries, {res['chunk_count']} chunks | "
+                f"{raw_kb} KB -> {st_kb} KB ({ratio:.1f}%) | dedup={res['internal_dedup_hits']} | "
+                f"stock_stripped={res['stock_stripped_count']} | sha256={res['sha256'][:16]}..."
+            )
+            self.var_status.set(summary)
+            self._append_log(summary)
+            messagebox.showinfo("Pack Compiled & Verified", summary)
+        finally:
+            self.btn_compile.configure(state="normal")
 
     def _validate_clicked(self) -> None:
         path = filedialog.askopenfilename(title="Validate .ofpack", filetypes=[("OpenForge Asset Pack", "*.ofpack")])

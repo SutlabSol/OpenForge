@@ -23,12 +23,21 @@ extern "C" {
 #endif
 
 #define OPENFORGE_TAG_GC_MAX_PENDING 128
+#define OPENFORGE_TAG_GC_MAX_PROTECTED 64
+
+struct openforge_tag_gc_protect
+{
+	int active;
+	uint32_t group_tag; /* 0 = any group */
+	char pattern[256];  /* exact tag_path or prefix ending with '*' */
+};
 
 enum openforge_tag_gc_op_kind
 {
 	OF_TAG_OP_NONE = 0,
 	OF_TAG_OP_DELETE = 1,
-	OF_TAG_OP_SWAP = 2
+	OF_TAG_OP_SWAP = 2,
+	OF_TAG_OP_REASSIGN_START = 3
 };
 
 struct openforge_tag_gc_op
@@ -42,6 +51,16 @@ struct openforge_tag_gc_op
 	int auto_purge_old;
 };
 
+#define OF_TAG_GC_MAX_PREVIEW_ITEMS 24
+
+struct openforge_tag_gc_item
+{
+	uint32_t group_tag;
+	char tag_path[128];
+	char keeper_path[96];
+	uint32_t reclaim_bytes;
+};
+
 struct openforge_tag_gc_impact
 {
 	int valid;
@@ -49,15 +68,27 @@ struct openforge_tag_gc_impact
 	int count_mod2;
 	int count_bitm;
 	int count_snd;
+	int count_antr;
 	int count_other;
 	int shared_tags_kept;
+	int protected_kept_count;
 	int script_warning_count;
+	int used_by_starting_equip;
+	int used_by_matg;
+	int used_by_placements;
 	uint32_t reclaim_raw_bytes;
 	uint32_t reclaim_tag_bytes;
 	uint32_t reclaim_model_bytes;
+	uint32_t reclaim_bitm_bytes;
+	uint32_t reclaim_snd_bytes;
+	uint32_t reclaim_antr_bytes;
 	uint32_t map_tag_data_used_bytes;
 	uint32_t map_largest_bsp_bytes;
 	uint32_t map_tag_space_limit_bytes;
+	int excl_preview_count;
+	struct openforge_tag_gc_item excl_preview[OF_TAG_GC_MAX_PREVIEW_ITEMS];
+	int kept_preview_count;
+	struct openforge_tag_gc_item kept_preview[OF_TAG_GC_MAX_PREVIEW_ITEMS];
 };
 
 struct forge_byte_buf;
@@ -71,12 +102,41 @@ int openforge_tag_gc_queue_swap(
 	char const *new_path,
 	char const *source_map_or_null,
 	int auto_purge_old);
+int openforge_tag_gc_queue_reassign_start_weapon(
+	uint32_t group_tag,
+	char const *old_path,
+	char const *new_weap_path);
 int openforge_tag_gc_unqueue_target(uint32_t group_tag, char const *tag_path);
 int openforge_tag_gc_undo_last(void);
 int openforge_tag_gc_op_count(void);
 struct openforge_tag_gc_op const *openforge_tag_gc_op_get(int index);
 int openforge_tag_gc_is_deleted(uint32_t group_tag, char const *tag_path);
 char const *openforge_tag_gc_swap_target(uint32_t group_tag, char const *tag_path);
+
+/* Protected-tag allowlist (.ofproj TAG_PROTECT|) */
+int openforge_tag_gc_protect_add(uint32_t group_tag, char const *pattern);
+int openforge_tag_gc_protect_remove(uint32_t group_tag, char const *pattern);
+int openforge_tag_gc_protect_toggle(uint32_t group_tag, char const *pattern);
+int openforge_tag_gc_is_protected(uint32_t group_tag, char const *tag_path);
+int openforge_tag_gc_protect_find_match(uint32_t group_tag, char const *tag_path, char *out_pat, size_t out_sz);
+int openforge_tag_gc_protect_count(void);
+struct openforge_tag_gc_protect const *openforge_tag_gc_protect_get(int index);
+
+/* Export dry-run GC budget & reference impact manifest (JSON or CSV) */
+int openforge_tag_gc_export_report_buffer(
+	uint8_t const *map_buf,
+	uint32_t map_size,
+	int32_t const *root_indices,
+	int root_count,
+	char const *out_path,
+	int format_json,
+	char *err,
+	size_t err_cap);
+int openforge_tag_gc_export_live_report(
+	char const *out_path,
+	int format_json,
+	char *err,
+	size_t err_cap);
 
 /* .ofproj persistence */
 void openforge_tag_gc_write_ofproj(FILE *f);
@@ -87,6 +147,15 @@ int openforge_tag_gc_analyze_buffer(
 	uint8_t const *map_buf,
 	uint32_t map_size,
 	int32_t target_tag_index,
+	struct openforge_tag_gc_impact *out_impact,
+	uint16_t *out_exclusive_indices,
+	int max_exclusive_indices);
+
+int openforge_tag_gc_analyze_roots_buffer(
+	uint8_t const *map_buf,
+	uint32_t map_size,
+	int32_t const *root_indices,
+	int root_count,
 	struct openforge_tag_gc_impact *out_impact,
 	uint16_t *out_exclusive_indices,
 	int max_exclusive_indices);
@@ -102,6 +171,19 @@ int openforge_tag_gc_analyze_live(
 	uint32_t group_tag,
 	char const *tag_path,
 	struct openforge_tag_gc_impact *out_impact);
+
+int openforge_tag_gc_analyze_queued_live(
+	struct openforge_tag_gc_impact *out_impact);
+
+int openforge_tag_gc_find_orphans_buffer(
+	uint8_t const *map_buf,
+	uint32_t map_size,
+	uint16_t *out_orphan_indices,
+	int max_orphans);
+
+int openforge_tag_gc_live_orphans(
+	struct openforge_live_map_tag *out_items,
+	int max_items);
 
 int openforge_tag_gc_live_list(
 	struct openforge_live_map_tag *out_items,

@@ -106,7 +106,8 @@ enum openforge_zombie_station_kind
 	OF_ZST_POWER_SWITCH = 4,
 	OF_ZST_JUGGERNOG = 5,
 	OF_ZST_RESUPPLY = 6,
-	OF_ZST_KIND_COUNT = 7
+	OF_ZST_PACK_A_PUNCH = 7,
+	OF_ZST_KIND_COUNT = 8
 };
 
 struct openforge_zombie_station
@@ -119,6 +120,22 @@ struct openforge_zombie_station
 	int cost;
 	int zone_id;       /* 1 = Zone 1 (open at start), 2 = Zone 2, 3 = Zone 3 */
 	int weapon_preset; /* 0=Shotgun, 1=Sniper, 2=Rocket, 3=Needler, 4=Plasma Rifle */
+	char custom_weapon_path[128];
+};
+
+#define OPENFORGE_MAX_PAP_RECIPES 16
+
+struct openforge_pap_recipe
+{
+	int active;
+	char base_weapon_path[128];
+	char upgraded_weapon_path[128]; /* Explicit weapon path or "auto:" */
+	int cost;                       /* 0 = inherit station cost (5000) */
+	float damage_mult;
+	float mag_mult;
+	float rof_mult;
+	float tint_rgb[3];
+	char display_name[48];
 };
 
 enum openforge_trig_cond_type
@@ -351,6 +368,8 @@ struct openforge_mission_state
 	char active_profile_id[64];
 	char active_profile_path[260];
 	struct openforge_zombie_station z_stations[OPENFORGE_MAX_ZOMBIE_STATIONS];
+	struct openforge_pap_recipe pap_recipes[OPENFORGE_MAX_PAP_RECIPES];
+	uint8_t pap_baked[OPENFORGE_MAX_PAP_RECIPES];
 
 	struct openforge_trigger_volume_entry volumes[OPENFORGE_MAX_TRIG_VOLUMES];
 	struct openforge_ai_encounter_entry encounters[OPENFORGE_MAX_ENCOUNTERS];
@@ -408,6 +427,21 @@ void openforge_mission_apply_mode_template(int mode, int spawn_starter_kit);
 int openforge_mission_add_zombie_station_here(int kind, int cost, int zone_id, int weapon_preset);
 void openforge_mission_open_mode_tab(void);
 
+/* v1.10.0 Per-Map Pack-a-Punch Upgrade Matrix */
+void openforge_mission_pap_reset_defaults(void);
+int openforge_mission_pap_add(
+	char const *base_path,
+	char const *upg_path,
+	int cost,
+	float dmg_mult,
+	float mag_mult,
+	float rof_mult,
+	float const tint_rgb[3],
+	char const *display_name);
+void openforge_mission_pap_remove(int idx);
+int openforge_mission_pap_count(void);
+struct openforge_pap_recipe *openforge_mission_pap_get_mut(int idx);
+
 struct of_mission_pick
 {
 	int kind;
@@ -416,6 +450,8 @@ struct of_mission_pick
 };
 
 void openforge_mission_inspect_pick(struct of_mission_pick const *pick);
+int openforge_mission_wire_switch_to_door(int32_t switch_live_idx, int32_t door_live_idx);
+int openforge_mission_wire_trigger_to_squad(int trig_vol_idx, int enc_idx, int squad_idx);
 
 void openforge_mission_cycle_link_filter(void);
 int openforge_mission_link_filter_mode(void);

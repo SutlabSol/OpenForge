@@ -29,7 +29,8 @@
 #undef realloc
 #undef free
 
-#define OF_CE_TAG_BASE 0x40440000UL
+extern uint32_t openforge_cb_active_tag_base(void);
+#define OF_CE_TAG_BASE openforge_cb_active_tag_base()
 
 static uint16_t mh_r16(void const *p)
 {
@@ -200,10 +201,10 @@ int of_mcc_hud_normalize_runtime_tag(
 
 	if (group_tag == 'hudg')
 	{
-		int32_t btn_cnt = mh_rs32(base + 0x0A8u), bi;
-		uint8_t *btn_elems = (uint8_t *)(uintptr_t)mh_r32(base + 0x0ACu);
+		int32_t btn_cnt = mh_rs32(base + 0x0C4u), bi;
+		uint8_t *btn_elems = (uint8_t *)(uintptr_t)mh_r32(base + 0x0C8u);
 		float ms_scale = mh_rf32(base + 0x2D8u);
-		norm_placement_bytes(base + 0x024u, 0, 0);
+		norm_placement_bytes(base + 0x024u, 1, 0);
 		if (btn_cnt > 0 && btn_cnt <= 64 && btn_elems)
 		{
 			for (bi = 0; bi < btn_cnt; bi++)
@@ -257,8 +258,8 @@ int of_mcc_hud_normalize_runtime_tag(
 				int half = 0;
 				rt_lookup_bitm_info(lookup, el + 0x24u, &half);
 				norm_placement_bytes(el, 0, half);
-				if (!(el[0x4Cu] & 0x20u))
-					mh_wf32(el + 0x54u, 0.0f); /* Gearbox meter opacity tint disabled; preserve fade */
+				if (!(el[0x44u] & 0x20u))
+					mh_wf32(el + 0x4Cu, 0.0f); /* Gearbox meter opacity tint disabled; preserve fade */
 			}
 		}
 
@@ -354,8 +355,8 @@ int of_mcc_hud_normalize_runtime_tag(
 			int half = 0;
 			rt_lookup_bitm_info(lookup, el + 0x24u, &half);
 			norm_placement_bytes(el, 0, half);
-			if ((s_offsets[n] == 0x0F4u || s_offsets[n] == 0x1E4u) && !(el[0x4Cu] & 0x20u))
-				mh_wf32(el + 0x54u, 0.0f);
+			if ((s_offsets[n] == 0x0F4u || s_offsets[n] == 0x1E4u) && !(el[0x44u] & 0x20u))
+				mh_wf32(el + 0x4Cu, 0.0f);
 		}
 		norm_placement_bytes(base + 0x35Cu, 1, 0);
 
@@ -384,8 +385,8 @@ int of_mcc_hud_normalize_runtime_tag(
 				norm_placement_bytes(am + 0x14u, 0, half_bg);
 				rt_lookup_bitm_info(lookup, am + 0x7Cu + 0x24u, &half_m);
 				norm_placement_bytes(am + 0x7Cu, 0, half_m);
-				if (!(am[0x7Cu + 0x4Cu] & 0x20u))
-					mh_wf32(am + 0x7Cu + 0x54u, 0.0f);
+				if (!(am[0x7Cu + 0x44u] & 0x20u))
+					mh_wf32(am + 0x7Cu + 0x4Cu, 0.0f);
 			}
 		}
 		return 1;
@@ -396,13 +397,13 @@ int of_mcc_hud_normalize_runtime_tag(
 
 static uint32_t ce_va_to_foff(uint32_t map_size, uint32_t tag_data_offset, uint32_t va, uint32_t need)
 {
-	uint32_t foff;
+	uint64_t foff64;
 	if (va < OF_CE_TAG_BASE)
 		return 0;
-	foff = tag_data_offset + (va - OF_CE_TAG_BASE);
-	if (foff + need > map_size)
+	foff64 = (uint64_t)tag_data_offset + (uint64_t)(va - OF_CE_TAG_BASE);
+	if (foff64 > (uint64_t)map_size || (uint64_t)need > (uint64_t)map_size - foff64)
 		return 0;
-	return foff;
+	return (uint32_t)foff64;
 }
 
 static int ce_lookup_bitm_info(
@@ -448,7 +449,7 @@ int of_mcc_hud_normalize_ce_baked_tag(
 	uint32_t def_foff,
 	char const *tag_name_or_null)
 {
-	if (!map_buf || def_foff == 0 || def_foff >= map_size)
+	if (!map_buf || def_foff == 0 || (uint64_t)def_foff + 0x08u > (uint64_t)map_size)
 		return 0;
 
 	if (group_tag == 'bitm')
@@ -507,6 +508,34 @@ int of_mcc_hud_normalize_ce_baked_tag(
 		return 0;
 	}
 
+	if (group_tag == 'hudg' && def_foff + 0x318u <= map_size)
+	{
+		int32_t btn_cnt = mh_rs32(map_buf + def_foff + 0x0C4u), bi;
+		uint32_t btn_arr = (btn_cnt > 0 && btn_cnt <= 64)
+			? ce_va_to_foff(map_size, tag_data_offset, mh_r32(map_buf + def_foff + 0x0C8u), (uint32_t)btn_cnt * 0x10u)
+			: 0u;
+		float ms_scale = mh_rf32(map_buf + def_foff + 0x2D8u);
+		norm_placement_bytes(map_buf + def_foff + 0x024u, 1, 0);
+		for (bi = 0; btn_arr && bi < btn_cnt; bi++)
+		{
+			uint32_t ic = btn_arr + (uint32_t)bi * 0x10u;
+			mh_ws16(map_buf + ic + 0x02u, (int16_t)(mh_rs16(map_buf + ic + 0x02u) / 2));
+			mh_ws16(map_buf + ic + 0x04u, (int16_t)(mh_rs16(map_buf + ic + 0x04u) / 2));
+			mh_ws16(map_buf + ic + 0x06u, (int16_t)(mh_rs16(map_buf + ic + 0x06u) / 2));
+		}
+		mh_wf32(map_buf + def_foff + 0x120u, mh_rf32(map_buf + def_foff + 0x120u) * 0.5f);
+		mh_wf32(map_buf + def_foff + 0x124u, mh_rf32(map_buf + def_foff + 0x124u) * 0.5f);
+		mh_wf32(map_buf + def_foff + 0x128u, mh_rf32(map_buf + def_foff + 0x128u) * 0.5f);
+		mh_wf32(map_buf + def_foff + 0x12Cu, mh_rf32(map_buf + def_foff + 0x12Cu) * 0.5f);
+		if (ms_scale > 0.6f)
+			mh_wf32(map_buf + def_foff + 0x2D8u, ms_scale * 0.5f);
+		mh_ws16(map_buf + def_foff + 0x310u, (int16_t)(mh_rs16(map_buf + def_foff + 0x310u) / 2));
+		mh_ws16(map_buf + def_foff + 0x312u, (int16_t)(mh_rs16(map_buf + def_foff + 0x312u) / 2));
+		mh_ws16(map_buf + def_foff + 0x314u, (int16_t)(mh_rs16(map_buf + def_foff + 0x314u) / 2));
+		mh_ws16(map_buf + def_foff + 0x316u, (int16_t)(mh_rs16(map_buf + def_foff + 0x316u) / 2));
+		return 1;
+	}
+
 	if (group_tag == 'wphi' && def_foff + 0x148u <= map_size)
 	{
 		int32_t cnt, k, ii;
@@ -530,8 +559,8 @@ int of_mcc_hud_normalize_ce_baked_tag(
 			int half = 0;
 			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, el + 0x24u, &half);
 			norm_placement_bytes(map_buf + el, 0, half);
-			if (!(map_buf[el + 0x4Cu] & 0x20u))
-				mh_wf32(map_buf + el + 0x54u, 0.0f);
+			if (!(map_buf[el + 0x44u] & 0x20u))
+				mh_wf32(map_buf + el + 0x4Cu, 0.0f);
 		}
 
 		cnt = mh_rs32(map_buf + def_foff + 0x78u);
@@ -605,8 +634,8 @@ int of_mcc_hud_normalize_ce_baked_tag(
 			int half = 0;
 			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, el + 0x24u, &half);
 			norm_placement_bytes(map_buf + el, 0, half);
-			if ((s_offsets[n] == 0x0F4u || s_offsets[n] == 0x1E4u) && !(map_buf[el + 0x4Cu] & 0x20u))
-				mh_wf32(map_buf + el + 0x54u, 0.0f);
+			if ((s_offsets[n] == 0x0F4u || s_offsets[n] == 0x1E4u) && !(map_buf[el + 0x44u] & 0x20u))
+				mh_wf32(map_buf + el + 0x4Cu, 0.0f);
 		}
 		norm_placement_bytes(map_buf + def_foff + 0x35Cu, 1, 0);
 		cnt = mh_rs32(map_buf + def_foff + 0x3A4u);
@@ -628,8 +657,8 @@ int of_mcc_hud_normalize_ce_baked_tag(
 			norm_placement_bytes(map_buf + am + 0x14u, 0, half_bg);
 			ce_lookup_bitm_info(map_buf, map_size, tag_data_offset, am + 0x7Cu + 0x24u, &half_m);
 			norm_placement_bytes(map_buf + am + 0x7Cu, 0, half_m);
-			if (!(map_buf[am + 0x7Cu + 0x4Cu] & 0x20u))
-				mh_wf32(map_buf + am + 0x7Cu + 0x54u, 0.0f);
+			if (!(map_buf[am + 0x7Cu + 0x44u] & 0x20u))
+				mh_wf32(map_buf + am + 0x7Cu + 0x4Cu, 0.0f);
 		}
 		return 1;
 	}
@@ -696,17 +725,17 @@ int openforge_mcc_hud_run_self_test(void)
 	mh_ws16(meters + 0x24u + 0x02u, 40);
 	mh_wf32(meters + 0x24u + 0x04u, 2.0f);
 	mh_wf32(meters + 0x24u + 0x08u, 2.0f);
-	mh_wf32(meters + 0x24u + 0x54u, 1.0f);
-	mh_wf32(meters + 0x24u + 0x58u, 0.5f);
+	mh_wf32(meters + 0x24u + 0x4Cu, 1.0f);
+	mh_wf32(meters + 0x24u + 0x50u, 0.5f);
 	*(int32_t *)(meters + 0x24u + 0x24u + 0x0Cu) = 0;
 
 	/* Meter 1: Xbox-order meter (mflags=0x20), opacity=1.0 PRESERVED, fade=0.5 PRESERVED */
 	mh_ws16(meters + 0xB4u + 0x24u + 0x00u, 80);
 	mh_wf32(meters + 0xB4u + 0x24u + 0x04u, 1.0f);
 	mh_wf32(meters + 0xB4u + 0x24u + 0x08u, 1.0f);
-	meters[0xB4u + 0x24u + 0x4Cu] = 0x20u;
-	mh_wf32(meters + 0xB4u + 0x24u + 0x54u, 1.0f);
-	mh_wf32(meters + 0xB4u + 0x24u + 0x58u, 0.5f);
+	meters[0xB4u + 0x24u + 0x44u] = 0x20u;
+	mh_wf32(meters + 0xB4u + 0x24u + 0x4Cu, 1.0f);
+	mh_wf32(meters + 0xB4u + 0x24u + 0x50u, 0.5f);
 	*(int32_t *)(meters + 0xB4u + 0x24u + 0x24u + 0x0Cu) = 0;
 
 	/* Number element at (90, 30) */
@@ -742,8 +771,8 @@ int openforge_mcc_hud_run_self_test(void)
 	if (mh_rs16(statics + 0x24u + 0x00u) != 60 || mh_rs16(statics + 0x24u + 0x02u) != 40 ||
 		fabsf(mh_rf32(statics + 0x24u + 0x04u) - 0.25f) > 0.001f ||
 		mh_rs16(meters + 0x24u + 0x00u) != 50 || fabsf(mh_rf32(meters + 0x24u + 0x04u) - 1.0f) > 0.001f ||
-		mh_rf32(meters + 0x24u + 0x54u) != 0.0f || fabsf(mh_rf32(meters + 0x24u + 0x58u) - 0.5f) > 0.001f ||
-		fabsf(mh_rf32(meters + 0xB4u + 0x24u + 0x54u) - 1.0f) > 0.001f ||
+		mh_rf32(meters + 0x24u + 0x4Cu) != 0.0f || fabsf(mh_rf32(meters + 0x24u + 0x50u) - 0.5f) > 0.001f ||
+		fabsf(mh_rf32(meters + 0xB4u + 0x24u + 0x4Cu) - 1.0f) > 0.001f ||
 		mh_rs16(numbers + 0x24u + 0x00u) != 45 ||
 		fabsf(mh_rf32(ch_items_norm + 0x04u) - 0.5f) > 0.001f ||
 		fabsf(mh_rf32(ch_items_scope + 0x04u) - 0.25f) > 0.001f ||
@@ -794,6 +823,28 @@ int openforge_mcc_hud_run_self_test(void)
 
 		of_mcc_hud_normalize_ce_baked_tag(ce_buf, map_sz, tag_off, 'grhi', grhi_foff, "ui\\hud\\grenades");
 		of_mcc_hud_normalize_ce_baked_tag(ce_buf, map_sz, tag_off, 'bitm', b0_foff, "ui\\hud\\bitmaps\\combined");
+
+		/* Verify baked 'hudg' normalization including button_icons (+0xC4/+0xC8) and message scale (+0x2D8) */
+		{
+			uint32_t hudg_foff = tag_off + 0x3000u;
+			uint32_t btns_foff = tag_off + 0x3800u;
+			mh_ws16(ce_buf + hudg_foff + 0x024u + 0x00u, 200);
+			mh_wf32(ce_buf + hudg_foff + 0x024u + 0x04u, 2.0f);
+			*(int32_t *)(ce_buf + hudg_foff + 0x0C4u) = 1;
+			*(uint32_t *)(ce_buf + hudg_foff + 0x0C8u) = OF_CE_TAG_BASE + (btns_foff - tag_off);
+			mh_ws16(ce_buf + btns_foff + 0x02u, 32);
+			mh_wf32(ce_buf + hudg_foff + 0x2D8u, 1.0f);
+			if (!of_mcc_hud_normalize_ce_baked_tag(ce_buf, map_sz, tag_off, 'hudg', hudg_foff, "ui\\hud\\default") ||
+				mh_rs16(ce_buf + hudg_foff + 0x024u + 0x00u) != 100 ||
+				fabsf(mh_rf32(ce_buf + hudg_foff + 0x024u + 0x04u) - 2.0f) > 0.001f ||
+				mh_rs16(ce_buf + btns_foff + 0x02u) != 16 ||
+				fabsf(mh_rf32(ce_buf + hudg_foff + 0x2D8u) - 0.5f) > 0.001f)
+			{
+				fprintf(stderr, "OPENFORGE MCC HUD TEST FAIL (baked CE hudg mismatch)\n");
+				free(ce_buf);
+				return 0;
+			}
+		}
 
 		if (mh_rs16(ce_buf + grhi_foff + 0x024u + 0x00u) != 40 ||
 			fabsf(mh_rf32(ce_buf + grhi_foff + 0x024u + 0x04u) - 0.25f) > 0.001f ||

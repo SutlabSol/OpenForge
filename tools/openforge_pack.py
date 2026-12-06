@@ -295,11 +295,13 @@ class HaloMapReader:
         if not bounds:
             return []
         start_off, end_off = bounds
+        if end_off - start_off < 16:
+            return []
         refs = []
         seen = set()
         tb = self.tag_buf
         # Halo tag_reference is 16 bytes aligned on 4 bytes: (group_u32, name_va, name_len, datum_u32)
-        for off in range(start_off, max(start_off, end_off - 16) + 1, 4):
+        for off in range(start_off, end_off - 16 + 1, 4):
             grp_u32, _, _, datum = struct.unpack_from("<IIII", tb, off)
             if datum in (0, 0xFFFFFFFF):
                 continue
@@ -468,13 +470,16 @@ def _write_ofpack_archive(
     level: int = 19,
 ) -> dict:
     """Write content-addressed .ofpack from resolved item dicts {group, flags, tag_path, display_name, source_map, source_tag_path, raw_bytes, ...}."""
-    pid = meta.get("id", out_path.stem)
-    name = meta.get("name", pid)
-    version = meta.get("version", "1.0.0")
-    author = meta.get("author", "OpenForge Community")
-    license_str = meta.get("license", "MIT")
-    category = meta.get("category", "Scenery")
-    desc = meta.get("description", "")
+    def _clean_line_val(v: object) -> str:
+        return str(v).replace("\r", " ").replace("\n", " ").strip()
+
+    pid = _clean_line_val(meta.get("id", out_path.stem))
+    name = _clean_line_val(meta.get("name", pid))
+    version = _clean_line_val(meta.get("version", "1.0.0"))
+    author = _clean_line_val(meta.get("author", "OpenForge Community"))
+    license_str = _clean_line_val(meta.get("license", "MIT"))
+    category = _clean_line_val(meta.get("category", "Scenery"))
+    desc = _clean_line_val(meta.get("description", ""))
 
     manifest_bytes = (
         f"id={pid}\nname={name}\nversion={version}\nauthor={author}\n"
@@ -686,12 +691,15 @@ def compile_map_to_ofpack(
 
 def build_ofpack(pack_toml: Path, out_path: Path, codec_pref: str = "zstd", level: int = 19) -> dict:
     cfg = tomllib.loads(pack_toml.read_text(encoding="utf-8"))
-    pack_dir = pack_toml.parent
+    pack_dir = pack_toml.parent.resolve()
     items = []
     for item in cfg.get("entry", []):
         pfile = item.get("payload_file")
         if pfile:
-            raw = (pack_dir / pfile).read_bytes()
+            resolved = (pack_dir / pfile).resolve()
+            if not resolved.is_relative_to(pack_dir):
+                raise ValueError(f"Unsafe payload_file path escaping pack dir: {pfile}")
+            raw = resolved.read_bytes()
         else:
             raw = f"{item.get('group', 'scen')}|{item.get('tag_path', '')}".encode("utf-8")
         items.append({
@@ -721,13 +729,107 @@ def build_ofpack(pack_toml: Path, out_path: Path, codec_pref: str = "zstd", leve
     return _write_ofpack_archive(out_path, meta, items, codec_pref=codec_pref, level=level)
 
 
+def compile_tags_dir_to_ofpack(
+    tags_dir: Path,
+    out_path: Path,
+    meta: dict | None = None,
+    codec_pref: str = "zstd",
+    level: int = 19,
+) -> dict:
+    ext_to_group = {
+        ".scenery": "scen",
+        ".vehicle": "vehi",
+        ".weapon": "weap",
+        ".equipment": "eqip",
+        ".biped": "bipd",
+        ".device_machine": "mach",
+        ".device_control": "ctrl",
+        ".device_light_fixture": "lifi",
+        ".effect": "effe",
+        ".decal": "deca",
+        ".actor_variant": "actv",
+        ".sound_scenery": "ssce",
+        ".projectile": "proj",
+        ".gbxmodel": "mod2",
+        ".model": "mode",
+        ".model_collision_geometry": "coll",
+        ".physics": "phys",
+        ".model_animations": "antr",
+        ".bitmap": "bitm",
+        ".sound": "snd!",
+        ".sound_looping": "lsnd",
+        ".damage_effect": "jpt!",
+        ".shader_environment": "senv",
+        ".shader_model": "soso",
+        ".shader_transparent_chicago": "schi",
+        ".shader_transparent_chicago_extended": "scex",
+        ".shader_transparent_glass": "sgla",
+        ".shader_transparent_meter": "smet",
+        ".shader_transparent_generic": "sotr",
+        ".shader_transparent_plasma": "spla",
+        ".shader_transparent_water": "swat",
+        ".light": "ligh",
+        ".lens_flare": "lens",
+        ".particle": "part",
+        ".particle_system": "pctl",
+        ".contrail": "cont",
+        ".actor": "actr",
+        ".item_collection": "itmc",
+        ".sky": "sky ",
+    }
+    root = tags_dir.resolve()
+    items = []
+    for fp in sorted(root.rglob("*")):
+        if not fp.is_file():
+            continue
+        grp = ext_to_group.get(fp.suffix.lower())
+        if not grp:
+            continue
+        raw = fp.read_bytes()
+        if len(raw) < 64 or raw[60:64] != b"blam":
+            continue
+        rel = fp.relative_to(root).with_suffix("")
+        tag_path = "\\".join(rel.parts).lower()
+        leaf = rel.name
+        placeable = grp in INDEXABLE_GROUPS
+        items.append({
+            "group": grp,
+            "flags": (ENTRY_FLAG_PLACEABLE | ENTRY_FLAG_VALIDATED) if placeable else ENTRY_FLAG_SHARED_DEP,
+            "tag_path": tag_path,
+            "display_name": leaf[:63],
+            "source_map": "blam",
+            "source_tag_path": tag_path,
+            "raw_bytes": raw,
+        })
+    if not items:
+        raise ValueError(f"No valid loose 'blam' tags found under {tags_dir}")
+    pack_meta = {
+        "id": (meta or {}).get("id") or root.name,
+        "name": (meta or {}).get("name") or f"{root.name} Blam Tag Pack",
+        "version": (meta or {}).get("version") or "1.0.0",
+        "author": (meta or {}).get("author") or "OpenForge Creator",
+        "license": (meta or {}).get("license") or "MIT",
+        "category": (meta or {}).get("category") or "Blam Tags",
+        "description": (meta or {}).get("description") or f"Compiled from loose blam tags in {root.name}",
+    }
+    res = _write_ofpack_archive(out_path, pack_meta, items, codec_pref=codec_pref, level=level)
+    return res
+
+
 def validate_ofpack(path: Path) -> dict:
     data = path.read_bytes()
-    if len(data) < OF_PACK_HEADER_BYTES or data[:4] != OF_PACK_MAGIC:
+    file_len = len(data)
+    if file_len < OF_PACK_HEADER_BYTES or data[:4] != OF_PACK_MAGIC:
         raise ValueError(f"Invalid OFPK magic in {path}")
     ver, _, man_off, man_sz, chk_off, chk_cnt, ent_off, ent_cnt = struct.unpack_from("<IIIIIIII", data, 4)
     if ver != OF_PACK_VERSION:
         raise ValueError(f"Unsupported version {ver}")
+    if man_off < OF_PACK_HEADER_BYTES or man_off + man_sz > file_len:
+        raise ValueError(f"Manifest bounds invalid in {path}")
+    if chk_off < OF_PACK_HEADER_BYTES or chk_off + chk_cnt * OF_PACK_CHUNK_DESC_BYTES > file_len:
+        raise ValueError(f"Chunk table bounds invalid in {path}")
+    if ent_off < OF_PACK_HEADER_BYTES or ent_off + ent_cnt * OF_PACK_ENTRY_DESC_BYTES > file_len:
+        raise ValueError(f"Entry table bounds invalid in {path}")
     actual_sha = hashlib.sha256(data[OF_PACK_HEADER_BYTES:]).digest()
     if actual_sha != data[64:96]:
         raise ValueError(f"SHA-256 mismatch in {path}")
@@ -741,9 +843,16 @@ def validate_ofpack(path: Path) -> dict:
 
     for i in range(chk_cnt):
         fnv, crc, rsz, csz, codec, doff, _ = struct.unpack_from("<QIIIIQQ", data, chk_off + i * OF_PACK_CHUNK_DESC_BYTES)
+        if doff < OF_PACK_HEADER_BYTES or doff + csz > file_len:
+            raise ValueError(f"Chunk #{i} data bounds out of range in {path}")
         raw = decompress_chunk(codec, rsz, data[doff : doff + csz])
         if len(raw) != rsz or fnv1a_64(raw) != fnv or crc32_u32(raw) != crc:
             raise ValueError(f"Chunk #{i} integrity mismatch in {path}")
+
+    for i in range(ent_cnt):
+        chk_idx = struct.unpack_from("<I", data, ent_off + i * OF_PACK_ENTRY_DESC_BYTES + 0x288)[0]
+        if chk_idx >= chk_cnt:
+            raise ValueError(f"Entry #{i} references out-of-range chunk {chk_idx} >= {chk_cnt} in {path}")
 
     return {
         "manifest": manifest,
@@ -811,6 +920,16 @@ def main() -> None:
     p_pack.add_argument("--codec", choices=["zstd", "zlib", "raw"], default="zstd")
     p_pack.add_argument("--level", type=int, default=19)
 
+    p_ctags = sub.add_parser("compile-tags", help="Compile loose HEK 'blam' tags/ directory into Zstd-19 .ofpack")
+    p_ctags.add_argument("tags_dir", type=Path)
+    p_ctags.add_argument("out_ofpack", type=Path)
+    p_ctags.add_argument("--id", default="")
+    p_ctags.add_argument("--name", default="")
+    p_ctags.add_argument("--version", default="1.0.0")
+    p_ctags.add_argument("--author", default="OpenForge Creator")
+    p_ctags.add_argument("--codec", choices=["zstd", "zlib", "raw"], default="zstd")
+    p_ctags.add_argument("--level", type=int, default=19)
+
     p_val = sub.add_parser("validate", help="Validate .ofpack SHA-256 and chunks")
     p_val.add_argument("ofpack", type=Path)
 
@@ -873,6 +992,13 @@ def main() -> None:
         meta = build_ofpack(args.pack_toml, args.out_ofpack, args.codec, args.level)
         print(f"Packed {args.out_ofpack}: entries={meta['entry_count']} chunks={meta['chunk_count']} "
               f"raw={meta['total_raw_bytes']} stored={meta['total_stored_bytes']} sha256={meta['sha256'][:12]}...")
+    elif args.cmd == "compile-tags":
+        meta = {k: v for k, v in {
+            "id": args.id, "name": args.name, "version": args.version, "author": args.author
+        }.items() if v}
+        res = compile_tags_dir_to_ofpack(args.tags_dir, args.out_ofpack, meta=meta, codec_pref=args.codec, level=args.level)
+        print(f"Compiled blam tags {args.out_ofpack}: entries={res['entry_count']} chunks={res['chunk_count']} "
+              f"raw={res['total_raw_bytes']} stored={res['total_stored_bytes']} sha256={res['sha256'][:12]}...")
     elif args.cmd == "validate":
         res = validate_ofpack(args.ofpack)
         print(f"Validated {args.ofpack}: {res['manifest'].get('id')} v{res['manifest'].get('version')} "

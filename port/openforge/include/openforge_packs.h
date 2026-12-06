@@ -16,6 +16,8 @@
 extern "C" {
 #endif
 
+struct forge_scenario_edit_state;
+
 #define OF_PACK_MAGIC             0x4B50464FUL /* 'OFPK' LE */
 #define OF_OFTI_MAGIC             0x4954464FUL /* 'OFTI' LE */
 #define OF_OFTP_MAGIC             0x5054464FUL /* 'OFTP' LE */

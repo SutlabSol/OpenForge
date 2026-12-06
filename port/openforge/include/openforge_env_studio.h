@@ -170,6 +170,10 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 int openforge_env_toggle_lightmap_before_after(void);
 void openforge_env_draw_panel(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
 void openforge_env_render_3d(void);
+int openforge_env_pick_bake_light(float cam_x, float cam_y, float cam_z, float fx, float fy, float fz);
+int openforge_env_move_bake_light(int idx, float x, float y, float z);
+int openforge_env_adjust_bake_light(int idx, float d_radius, float d_intensity, float d_cone, float const *opt_dir);
+int openforge_env_bake_light_info(int idx, float out_pos[3], float *out_radius, float *out_intensity, int *out_is_spot);
 
 /* Persistence (.ofproj lines) */
 void openforge_env_write_ofproj(FILE *f);

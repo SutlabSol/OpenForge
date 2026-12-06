@@ -1302,7 +1302,9 @@ int forge_map_settings_net_receive(char const *text, int from_client)
 	{
 		float distance = 0.0f, speed = 0.0f;
 
-		if (sscanf(text + 5, "%f:%f", &distance, &speed) == 2)
+		if (sscanf(text + 5, "%f:%f", &distance, &speed) == 2 &&
+			(distance == distance) && (distance >= -100000.0f && distance <= 100000.0f) &&
+			(speed == speed) && (speed >= -100000.0f && speed <= 100000.0f))
 		{
 			settings.render_distance = distance > 0.0f ? PIN(distance, 256.0f, 16384.0f) : 0.0f;
 			settings.monitor_speed = speed > 0.0f ? PIN(speed, 0.25f, 32.0f) : 0.0f;
@@ -1315,15 +1317,17 @@ int forge_map_settings_net_receive(char const *text, int from_client)
 		float start = 0.0f, opaque = 0.0f;
 
 		if (sscanf(text + 5, "%d:%6X:%d:%f:%f:%d:%d", &atmosphere, &color, &density, &start, &opaque, &indoors,
-			&sky) == 7 && atmosphere >= 0 && atmosphere < NUMBER_OF_FORGE_ATMOSPHERES)
+			&sky) == 7 && atmosphere >= 0 && atmosphere < NUMBER_OF_FORGE_ATMOSPHERES &&
+			(start == start) && (start >= -100000.0f && start <= 100000.0f) &&
+			(opaque == opaque) && (opaque >= -100000.0f && opaque <= 100000.0f))
 		{
 			settings.atmosphere = atmosphere;
 			settings.fog_color[0] = (float)((color >> 16) & 0xFF) / 255.0f;
 			settings.fog_color[1] = (float)((color >> 8) & 0xFF) / 255.0f;
 			settings.fog_color[2] = (float)(color & 0xFF) / 255.0f;
 			settings.fog_density = (float)PIN(density, 0, 100) / 100.0f;
-			settings.fog_start = start;
-			settings.fog_opaque = opaque;
+			settings.fog_start = PIN(start, 0.0f, 2000.0f);
+			settings.fog_opaque = PIN(opaque, settings.fog_start + 1.0f, 4000.0f);
 			settings.fog_indoors = indoors != 0;
 			settings.sky_visibility = PIN(sky, 0, NUMBER_OF_FORGE_SKY_VISIBILITIES - 1);
 		}

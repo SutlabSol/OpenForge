@@ -287,7 +287,10 @@ def main() -> None:
     args = ap.parse_args()
 
     if args.print_pubkey:
-        pub = ed25519_public_from_seed(bytes.fromhex(args.seed_hex))
+        seed = bytes.fromhex(args.seed_hex)
+        if len(seed) != 32:
+            raise SystemExit(f"--seed-hex must decode to exactly 32 bytes (got {len(seed)})")
+        pub = ed25519_public_from_seed(seed)
         c_bytes = ", ".join(f"0x{b:02X}u" for b in pub)
         print(f"Hex: {pub.hex()}")
         print(f"C array: {{ {c_bytes} }}")

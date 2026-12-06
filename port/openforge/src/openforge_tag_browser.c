@@ -17,6 +17,7 @@
 #include "openforge_ui_panels.h"
 #include "openforge_tag_preview.h"
 #include "openforge_tag_gc.h"
+#include "openforge_blam_loader.h"
 #include "openforge_tag_browser.h"
 
 #include <ctype.h>
@@ -46,15 +47,21 @@ extern void orig_hud_draw_bitmap_direct(
 	boolean is_interface_bitmap);
 
 extern void openforge_ui_draw_panel_box(short x0, short y0, short w, short h);
+extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
 extern void ui_widgets_inhibit_processing(boolean inhibit);
+extern void forge_runtime_reload_catalogs(void);
+#ifdef _WIN32
+__declspec(dllimport) BOOL __stdcall FindClose(HANDLE);
+#endif
 
 enum
 {
 	TB_VIEW_LIBRARY = 0,
 	TB_VIEW_MAPS = 1,
 	TB_VIEW_INSPECT = 2,
-	TB_VIEW_MAP_TAGS = 3
+	TB_VIEW_MAP_TAGS = 3,
+	TB_VIEW_CUSTOM_FOLDERS = 4
 };
 
 enum
@@ -67,6 +74,7 @@ enum
 	TB_MTAB_SKY,
 	TB_MTAB_WTHR,
 	TB_MTAB_SHDR,
+	TB_MTAB_ORPHANS,
 	TB_MTAB_COUNT
 };
 
@@ -105,7 +113,7 @@ static char const *const s_tab_names[TB_TAB_COUNT] = {
 };
 
 static char const *const s_mtab_names[TB_MTAB_COUNT] = {
-	"All", "Vehi", "Scen", "Weap", "Devc", "Sky", "Wthr", "Shdr"
+	"All", "Vehi", "Scen", "Weap", "Devc", "Sky", "Wthr", "Shdr", "Orph"
 };
 
 static char const *const s_maptab_names[TB_MAPTAB_COUNT] = {
@@ -151,6 +159,8 @@ static struct
 	/* View 3: Loaded Map Tags & Safe GC / Swap Manager */
 	struct openforge_live_map_tag map_tags[TB_MAX_MAP_TAGS];
 	int map_tags_total;
+	struct openforge_live_map_tag orphan_tags[TB_MAX_MAP_TAGS];
+	int orphan_tags_total;
 	int map_tags_loaded;
 	char map_tags_src_file[512];
 	uint32_t map_tags_src_fmt;
@@ -169,6 +179,9 @@ static struct
 	uint32_t impact_group;
 	char impact_path[256];
 	struct openforge_tag_gc_impact impact;
+	int queued_impact_valid;
+	struct openforge_tag_gc_impact queued_impact;
+	int gc_inspect_mode;
 	int replace_mode;
 	uint32_t replace_group;
 	char replace_old_path[256];
@@ -177,7 +190,24 @@ static struct
 	char search_query[64];
 	int search_active;
 	char status[160];
+
+	/* View 4: Dropped .ocetags & Loose 'blam' Folder Tags */
+	struct {
+		uint32_t group_tag;
+		uint8_t is_blam;
+		char tag_path[256];
+		char src_name[96];
+	} folder_tags[TB_MAX_MAP_TAGS];
+	int folder_tags_total;
+	int folder_tags_loaded;
+	int folder_tab;
+	int folder_cursor;
+	int folder_scroll;
+	int folder_filtered[TB_MAX_MAP_TAGS];
+	int folder_filtered_count;
 } s_tb = { 0 };
+
+static void rebuild_folder_tags_filtered(void);
 
 static int tb_stristr(char const *haystack, char const *needle)
 {
@@ -247,6 +277,27 @@ static char const *format_source_badge(uint32_t fmt)
 	return "XBOX";
 }
 
+static struct openforge_live_map_tag const *tb_active_map_tag_item(int raw_idx)
+{
+	if (s_tb.map_tag_tab == TB_MTAB_ORPHANS)
+	{
+		if (raw_idx < 0 || raw_idx >= s_tb.orphan_tags_total)
+			return NULL;
+		return &s_tb.orphan_tags[raw_idx];
+	}
+	if (raw_idx < 0 || raw_idx >= s_tb.map_tags_total)
+		return NULL;
+	return &s_tb.map_tags[raw_idx];
+}
+
+static void refresh_queued_gc_summary(void)
+{
+	if (openforge_tag_gc_op_count() > 0)
+		s_tb.queued_impact_valid = openforge_tag_gc_analyze_queued_live(&s_tb.queued_impact);
+	else
+		s_tb.queued_impact_valid = 0;
+}
+
 static void refresh_selected_map_tag_impact(void)
 {
 	struct openforge_live_map_tag const *mt;
@@ -256,7 +307,12 @@ static void refresh_selected_map_tag_impact(void)
 		s_tb.impact_valid = 0;
 		return;
 	}
-	mt = &s_tb.map_tags[s_tb.map_tag_filtered[s_tb.map_tag_cursor]];
+	mt = tb_active_map_tag_item(s_tb.map_tag_filtered[s_tb.map_tag_cursor]);
+	if (!mt)
+	{
+		s_tb.impact_valid = 0;
+		return;
+	}
 	if (s_tb.impact_valid && s_tb.impact_group == mt->group_tag && _stricmp(s_tb.impact_path, mt->tag_path) == 0)
 		return;
 	s_tb.impact_group = mt->group_tag;
@@ -274,8 +330,8 @@ static void update_preview_for_current_view(void)
 	else if (s_tb.view == TB_VIEW_MAP_TAGS && s_tb.map_tag_filtered_count > 0 &&
 		s_tb.map_tag_cursor >= 0 && s_tb.map_tag_cursor < s_tb.map_tag_filtered_count)
 	{
-		struct openforge_live_map_tag const *mt = &s_tb.map_tags[s_tb.map_tag_filtered[s_tb.map_tag_cursor]];
-		if (s_tb.map_tags_src_file[0])
+		struct openforge_live_map_tag const *mt = tb_active_map_tag_item(s_tb.map_tag_filtered[s_tb.map_tag_cursor]);
+		if (mt && s_tb.map_tags_src_file[0])
 			openforge_tag_preview_select(mt->group_tag, mt->tag_path, s_tb.map_tags_src_file, s_tb.map_tags_src_fmt);
 		else
 			openforge_tag_preview_clear();
@@ -287,6 +343,134 @@ static void update_preview_for_current_view(void)
 		openforge_tag_preview_select(e->group_tag, e->tag_path, e->source_file, e->source_format);
 	else
 		openforge_tag_preview_clear();
+}
+
+static uint32_t tb_fourcc_from_str(char const *grp)
+{
+	if (!grp || !grp[0]) return 0u;
+	if (_stricmp(grp, "scen") == 0 || _stricmp(grp, "scenery") == 0) return 'scen';
+	if (_stricmp(grp, "vehi") == 0 || _stricmp(grp, "vehicle") == 0) return 'vehi';
+	if (_stricmp(grp, "weap") == 0 || _stricmp(grp, "weapon") == 0) return 'weap';
+	if (_stricmp(grp, "eqip") == 0 || _stricmp(grp, "equipment") == 0) return 'eqip';
+	if (_stricmp(grp, "bipd") == 0 || _stricmp(grp, "biped") == 0) return 'bipd';
+	if (_stricmp(grp, "mach") == 0 || _stricmp(grp, "device_machine") == 0) return 'mach';
+	if (_stricmp(grp, "ctrl") == 0 || _stricmp(grp, "device_control") == 0) return 'ctrl';
+	if (_stricmp(grp, "lifi") == 0 || _stricmp(grp, "device_light_fixture") == 0) return 'lifi';
+	if (_stricmp(grp, "effe") == 0 || _stricmp(grp, "effect") == 0) return 'effe';
+	if (_stricmp(grp, "deca") == 0 || _stricmp(grp, "decal") == 0) return 'deca';
+	if (strlen(grp) == 4)
+		return ((uint32_t)(uint8_t)grp[0] << 24) | ((uint32_t)(uint8_t)grp[1] << 16) |
+			((uint32_t)(uint8_t)grp[2] << 8) | (uint32_t)(uint8_t)grp[3];
+	return 0u;
+}
+
+static void tb_scan_folder_tags(void)
+{
+	static char const *const s_ocedirs[] = { "OpenForge/custom_tags", "OpenForge/ocetags", "custom_tags" };
+	int blam_cnt, i, d;
+
+	s_tb.folder_tags_total = 0;
+	for (d = 0; d < 3 && s_tb.folder_tags_total < TB_MAX_MAP_TAGS; d++)
+	{
+		char pat[512];
+		WIN32_FIND_DATAA fd;
+		HANDLE h;
+		snprintf(pat, sizeof(pat), "%s/*.ocetags", s_ocedirs[d]);
+		h = FindFirstFileA(pat, &fd);
+		if (h == INVALID_HANDLE_VALUE) continue;
+		do
+		{
+			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && s_tb.folder_tags_total < TB_MAX_MAP_TAGS)
+			{
+				char fullp[512];
+				FILE *fp;
+				snprintf(fullp, sizeof(fullp), "%s/%s", s_ocedirs[d], fd.cFileName);
+				fp = fopen(fullp, "rb");
+				if (fp)
+				{
+					char peek[2049];
+					size_t pn = fread(peek, 1, 2048, fp);
+					peek[pn] = '\0';
+					fclose(fp);
+					if (pn > 16u)
+					{
+						char const *gp = strstr(peek, "\"group\"");
+						char const *pp = strstr(peek, "\"path\"");
+						char gstr[32] = "", pstr[256] = "";
+						if (gp)
+						{
+							char const *q1 = strchr(gp + 7, '"');
+							char const *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+							if (q1 && q2 && (size_t)(q2 - q1 - 1) < sizeof(gstr))
+							{
+								memcpy(gstr, q1 + 1, (size_t)(q2 - q1 - 1));
+								gstr[q2 - q1 - 1] = '\0';
+							}
+						}
+						if (pp)
+						{
+							char const *q1 = strchr(pp + 6, '"');
+							char const *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+							if (q1 && q2 && (size_t)(q2 - q1 - 1) < sizeof(pstr))
+							{
+								memcpy(pstr, q1 + 1, (size_t)(q2 - q1 - 1));
+								pstr[q2 - q1 - 1] = '\0';
+							}
+						}
+						if (gstr[0] && pstr[0])
+						{
+							int idx = s_tb.folder_tags_total++;
+							s_tb.folder_tags[idx].group_tag = tb_fourcc_from_str(gstr);
+							s_tb.folder_tags[idx].is_blam = 0;
+							snprintf(s_tb.folder_tags[idx].tag_path, 256, "%s", pstr);
+							snprintf(s_tb.folder_tags[idx].src_name, 96, "%s", fd.cFileName);
+						}
+					}
+				}
+			}
+		} while (FindNextFileA(h, &fd));
+		FindClose(h);
+	}
+
+	blam_cnt = openforge_blam_scan_folders();
+	for (i = 0; i < blam_cnt && s_tb.folder_tags_total < TB_MAX_MAP_TAGS; i++)
+	{
+		struct openforge_blam_entry const *be = openforge_blam_entry_get(i);
+		int idx;
+		if (!be) continue;
+		idx = s_tb.folder_tags_total++;
+		s_tb.folder_tags[idx].group_tag = be->group_tag;
+		s_tb.folder_tags[idx].is_blam = 1;
+		snprintf(s_tb.folder_tags[idx].tag_path, 256, "%s", be->tag_path);
+		snprintf(s_tb.folder_tags[idx].src_name, 96, "tags/");
+	}
+	s_tb.folder_tags_loaded = 1;
+}
+
+static void rebuild_folder_tags_filtered(void)
+{
+	int i;
+	if (!s_tb.folder_tags_loaded)
+		tb_scan_folder_tags();
+	s_tb.folder_filtered_count = 0;
+	for (i = 0; i < s_tb.folder_tags_total; i++)
+	{
+		char gtxt[5];
+		if (!entry_matches_tab(s_tb.folder_tags[i].group_tag, s_tb.folder_tab))
+			continue;
+		if (s_tb.search_query[0])
+		{
+			format_tag_group(s_tb.folder_tags[i].group_tag, gtxt);
+			if (!tb_stristr(s_tb.folder_tags[i].tag_path, s_tb.search_query) && !tb_stristr(gtxt, s_tb.search_query))
+				continue;
+		}
+		s_tb.folder_filtered[s_tb.folder_filtered_count++] = i;
+	}
+	if (s_tb.folder_cursor >= s_tb.folder_filtered_count)
+		s_tb.folder_cursor = s_tb.folder_filtered_count > 0 ? (s_tb.folder_filtered_count - 1) : 0;
+	if (s_tb.folder_cursor < 0) s_tb.folder_cursor = 0;
+	if (s_tb.folder_scroll > s_tb.folder_cursor) s_tb.folder_scroll = s_tb.folder_cursor;
+	s_tb.need_rebuild = 0;
 }
 
 static void rebuild_library_filtered(void)
@@ -337,25 +521,46 @@ static void rebuild_map_tags_filtered(void)
 		s_tb.map_tags_total = openforge_tag_gc_live_list(
 			s_tb.map_tags, TB_MAX_MAP_TAGS,
 			s_tb.map_tags_src_file, sizeof(s_tb.map_tags_src_file), &s_tb.map_tags_src_fmt);
+		s_tb.orphan_tags_total = openforge_tag_gc_live_orphans(
+			s_tb.orphan_tags, TB_MAX_MAP_TAGS);
 		s_tb.budget_valid = openforge_tag_gc_live_budget(
 			&s_tb.budget_used, &s_tb.budget_bsp, &s_tb.budget_limit,
 			&s_tb.budget_live_tags, &s_tb.budget_tombstones);
+		refresh_queued_gc_summary();
 		s_tb.map_tags_loaded = 1;
 	}
 	s_tb.map_tag_filtered_count = 0;
-	for (i = 0; i < s_tb.map_tags_total; i++)
+	if (s_tb.map_tag_tab == TB_MTAB_ORPHANS)
 	{
-		struct openforge_live_map_tag const *mt = &s_tb.map_tags[i];
-		char gtxt[5];
-		if (!map_tag_matches_tab(mt->group_tag, s_tb.map_tag_tab))
-			continue;
-		if (s_tb.search_query[0])
+		for (i = 0; i < s_tb.orphan_tags_total; i++)
 		{
-			format_tag_group(mt->group_tag, gtxt);
-			if (!tb_stristr(mt->tag_path, s_tb.search_query) && !tb_stristr(gtxt, s_tb.search_query))
-				continue;
+			struct openforge_live_map_tag const *mt = &s_tb.orphan_tags[i];
+			char gtxt[5];
+			if (s_tb.search_query[0])
+			{
+				format_tag_group(mt->group_tag, gtxt);
+				if (!tb_stristr(mt->tag_path, s_tb.search_query) && !tb_stristr(gtxt, s_tb.search_query))
+					continue;
+			}
+			s_tb.map_tag_filtered[s_tb.map_tag_filtered_count++] = i;
 		}
-		s_tb.map_tag_filtered[s_tb.map_tag_filtered_count++] = i;
+	}
+	else
+	{
+		for (i = 0; i < s_tb.map_tags_total; i++)
+		{
+			struct openforge_live_map_tag const *mt = &s_tb.map_tags[i];
+			char gtxt[5];
+			if (!map_tag_matches_tab(mt->group_tag, s_tb.map_tag_tab))
+				continue;
+			if (s_tb.search_query[0])
+			{
+				format_tag_group(mt->group_tag, gtxt);
+				if (!tb_stristr(mt->tag_path, s_tb.search_query) && !tb_stristr(gtxt, s_tb.search_query))
+					continue;
+			}
+			s_tb.map_tag_filtered[s_tb.map_tag_filtered_count++] = i;
+		}
 	}
 	if (s_tb.map_tag_cursor >= s_tb.map_tag_filtered_count)
 		s_tb.map_tag_cursor = s_tb.map_tag_filtered_count > 0 ? (s_tb.map_tag_filtered_count - 1) : 0;
@@ -465,8 +670,8 @@ static void format_import_dedup_status(int imported, struct openforge_dedup_repo
 static int s_tb_prev_up, s_tb_prev_dn, s_tb_prev_lt, s_tb_prev_rt, s_tb_prev_pgup, s_tb_prev_pgdn;
 static int s_tb_prev_q, s_tb_prev_e, s_tb_prev_tab, s_tb_prev_ret, s_tb_prev_f5, s_tb_prev_esc, s_tb_prev_bk;
 static int s_tb_prev_m, s_tb_prev_spc, s_tb_prev_a, s_tb_prev_i, s_tb_prev_slash, s_tb_prev_f;
-static int s_tb_prev_del, s_tb_prev_r, s_tb_prev_1, s_tb_prev_2, s_tb_prev_3;
-static uint8_t s_tb_prev_char_keys[128];
+static int s_tb_prev_del, s_tb_prev_r, s_tb_prev_p, s_tb_prev_k, s_tb_prev_x, s_tb_prev_1, s_tb_prev_2, s_tb_prev_3, s_tb_prev_4;
+static uint8_t s_tb_prev_char_keys[256];
 static unsigned long s_tb_hold_up_ms = 0, s_tb_hold_dn_ms = 0;
 
 static void tb_reset_key_state(void)
@@ -493,12 +698,16 @@ static void tb_reset_key_state(void)
 	s_tb_prev_f    = (GetAsyncKeyState('F') & 0x8000) != 0;
 	s_tb_prev_del  = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
 	s_tb_prev_r    = (GetAsyncKeyState('R') & 0x8000) != 0;
+	s_tb_prev_p    = (GetAsyncKeyState('P') & 0x8000) != 0;
+	s_tb_prev_k    = (GetAsyncKeyState('K') & 0x8000) != 0;
+	s_tb_prev_x    = (GetAsyncKeyState('X') & 0x8000) != 0;
 	s_tb_prev_1    = (GetAsyncKeyState('1') & 0x8000) != 0;
 	s_tb_prev_2    = (GetAsyncKeyState('2') & 0x8000) != 0;
 	s_tb_prev_3    = (GetAsyncKeyState('3') & 0x8000) != 0;
+	s_tb_prev_4    = (GetAsyncKeyState('4') & 0x8000) != 0;
 	s_tb_hold_up_ms = 0;
 	s_tb_hold_dn_ms = 0;
-	for (vk = 0; vk < 128; vk++)
+	for (vk = 0; vk < 256; vk++)
 		s_tb_prev_char_keys[vk] = ((GetAsyncKeyState(vk) & 0x8000) != 0) ? 1u : 0u;
 }
 
@@ -522,6 +731,12 @@ static void tb_rebuild_current_view(void)
 		s_tb.map_tag_scroll = 0;
 		s_tb.impact_valid = 0;
 		rebuild_map_tags_filtered();
+	}
+	else if (s_tb.view == TB_VIEW_CUSTOM_FOLDERS)
+	{
+		s_tb.folder_cursor = 0;
+		s_tb.folder_scroll = 0;
+		rebuild_folder_tags_filtered();
 	}
 	else
 	{
@@ -579,6 +794,21 @@ static void tb_move_cursor_delta(int delta)
 		if (s_tb.map_tag_cursor >= s_tb.map_tag_scroll + OF_PANEL_MAX_VISIBLE_ROWS)
 			s_tb.map_tag_scroll = s_tb.map_tag_cursor - OF_PANEL_MAX_VISIBLE_ROWS + 1;
 		update_preview_for_current_view();
+	}
+	else if (s_tb.view == TB_VIEW_CUSTOM_FOLDERS)
+	{
+		if (s_tb.folder_filtered_count <= 0) return;
+		if (delta == -1) s_tb.folder_cursor = (s_tb.folder_cursor > 0) ? (s_tb.folder_cursor - 1) : (s_tb.folder_filtered_count - 1);
+		else if (delta == 1) s_tb.folder_cursor = (s_tb.folder_cursor + 1) % s_tb.folder_filtered_count;
+		else
+		{
+			s_tb.folder_cursor += delta;
+			if (s_tb.folder_cursor < 0) s_tb.folder_cursor = 0;
+			if (s_tb.folder_cursor >= s_tb.folder_filtered_count) s_tb.folder_cursor = s_tb.folder_filtered_count - 1;
+		}
+		if (s_tb.folder_cursor < s_tb.folder_scroll) s_tb.folder_scroll = s_tb.folder_cursor;
+		if (s_tb.folder_cursor >= s_tb.folder_scroll + OF_PANEL_MAX_VISIBLE_ROWS)
+			s_tb.folder_scroll = s_tb.folder_cursor - OF_PANEL_MAX_VISIBLE_ROWS + 1;
 	}
 	else
 	{
@@ -658,6 +888,11 @@ int openforge_tag_browser_active(void)
 	return s_tb.active;
 }
 
+int openforge_tag_browser_is_main_menu(void)
+{
+	return s_tb.is_main_menu;
+}
+
 void openforge_tag_browser_input(
 	int up, int down, int left, int right,
 	int tab_prev, int tab_next, int tab_map,
@@ -673,7 +908,70 @@ void openforge_tag_browser_input(
 		if (s_tb.view == TB_VIEW_MAPS) rebuild_maps_filtered();
 		else if (s_tb.view == TB_VIEW_INSPECT) rebuild_inspect_filtered();
 		else if (s_tb.view == TB_VIEW_MAP_TAGS) rebuild_map_tags_filtered();
+		else if (s_tb.view == TB_VIEW_CUSTOM_FOLDERS) rebuild_folder_tags_filtered();
 		else rebuild_library_filtered();
+	}
+
+	/* ---------- VIEW 4: Custom Folders (.ocetags & Loose 'blam') */
+	if (s_tb.view == TB_VIEW_CUSTOM_FOLDERS)
+	{
+		if (back)
+		{
+			if (s_tb.search_query[0])
+			{
+				s_tb.search_query[0] = '\0';
+				tb_rebuild_current_view();
+				return;
+			}
+			s_tb.view = TB_VIEW_LIBRARY;
+			rebuild_library_filtered();
+			return;
+		}
+		if (tab_prev)
+		{
+			s_tb.folder_tab = (s_tb.folder_tab + TB_TAB_COUNT - 1) % TB_TAB_COUNT;
+			s_tb.folder_cursor = 0; s_tb.folder_scroll = 0;
+			rebuild_folder_tags_filtered();
+			return;
+		}
+		if (tab_next)
+		{
+			s_tb.folder_tab = (s_tb.folder_tab + 1) % TB_TAB_COUNT;
+			s_tb.folder_cursor = 0; s_tb.folder_scroll = 0;
+			rebuild_folder_tags_filtered();
+			return;
+		}
+		if (rescan)
+		{
+			s_tb.folder_tags_loaded = 0;
+			rebuild_folder_tags_filtered();
+			forge_runtime_reload_catalogs();
+			snprintf(s_tb.status, sizeof(s_tb.status), "Rescanned folders: %d custom (.ocetags / blam) tags", s_tb.folder_tags_total);
+			return;
+		}
+		if (up) tb_move_cursor_delta(-1);
+		if (down) tb_move_cursor_delta(1);
+		if ((enter || key_space) && s_tb.folder_filtered_count > 0 &&
+			s_tb.folder_cursor >= 0 && s_tb.folder_cursor < s_tb.folder_filtered_count)
+		{
+			int raw_i = s_tb.folder_filtered[s_tb.folder_cursor];
+			if (forge_import_tag_to_palette(
+				s_tb.folder_tags[raw_i].group_tag,
+				s_tb.folder_tags[raw_i].tag_path,
+				s_tb.folder_tags[raw_i].is_blam ? "blam" : "ocetags",
+				s_tb.folder_tags[raw_i].src_name,
+				0u))
+			{
+				snprintf(s_tb.status, sizeof(s_tb.status), "Added [%s] '%s' to [F2] Spawn Palette",
+					s_tb.folder_tags[raw_i].is_blam ? "BLAM" : "c", s_tb.folder_tags[raw_i].tag_path);
+			}
+			else
+			{
+				snprintf(s_tb.status, sizeof(s_tb.status), "'%s' ready in [F2] Spawn Palette",
+					s_tb.folder_tags[raw_i].tag_path);
+			}
+		}
+		return;
 	}
 
 	/* ---------- VIEW 3: Loaded Map Tags & Safe Delete / Swap Manager */
@@ -1076,8 +1374,9 @@ void openforge_tag_browser_input(
 			}
 			if (!pulled_ok)
 			{
+				char const *one_path = e->tag_path;
 				rel_cnt = 0;
-				openforge_shared_pool_ingest_donor_tags(e->source_file, e->source_format, &e->group_tag, &e->tag_path, 1, NULL, &rep);
+				openforge_shared_pool_ingest_donor_tags(e->source_file, e->source_format, &e->group_tag, &one_path, 1, NULL, &rep);
 				pulled_ok = forge_import_tag_to_palette(e->group_tag, e->tag_path, e->source_map, e->source_file, e->source_format);
 			}
 			if (pulled_ok)
@@ -1099,6 +1398,13 @@ void openforge_tag_browser_input(
 						e->source_format == _openforge_fmt_mcc_v13 ? " [MCC 480p]" : "");
 				}
 			}
+			else
+			{
+				char const *leaf = strrchr(e->tag_path, '\\');
+				leaf = leaf ? (leaf + 1) : e->tag_path;
+				snprintf(s_tb.status, sizeof(s_tb.status), "Failed to pull [%s] '%s' into palette",
+					format_source_badge(e->source_format), leaf);
+			}
 			free(rel_groups);
 			free(rel_paths);
 		}
@@ -1111,7 +1417,7 @@ void openforge_tag_browser_poll_and_dispatch(void)
 	int c_up, c_dn, c_lt, c_rt, c_pgup, c_pgdn;
 	int c_q, c_e, c_tab, c_ret, c_f5, c_esc, c_bk;
 	int c_m, c_spc, c_a, c_i, c_slash, c_f;
-	int c_del, c_r, c_1, c_2, c_3;
+	int c_del, c_r, c_p, c_k, c_x, c_1, c_2, c_3, c_4;
 	int fire_up = 0, fire_dn = 0;
 
 	if (!s_tb.active)
@@ -1138,9 +1444,13 @@ void openforge_tag_browser_poll_and_dispatch(void)
 	c_f     = (GetAsyncKeyState('F') & 0x8000) != 0;
 	c_del   = (GetAsyncKeyState(VK_DELETE) & 0x8000) != 0;
 	c_r     = (GetAsyncKeyState('R') & 0x8000) != 0;
+	c_p     = (GetAsyncKeyState('P') & 0x8000) != 0;
+	c_k     = (GetAsyncKeyState('K') & 0x8000) != 0;
+	c_x     = (GetAsyncKeyState('X') & 0x8000) != 0;
 	c_1     = (GetAsyncKeyState('1') & 0x8000) != 0;
 	c_2     = (GetAsyncKeyState('2') & 0x8000) != 0;
 	c_3     = (GetAsyncKeyState('3') & 0x8000) != 0;
+	c_4     = (GetAsyncKeyState('4') & 0x8000) != 0;
 
 	/* Hold auto-repeat for UP / DOWN so long lists scroll smoothly */
 	if (c_up)
@@ -1228,7 +1538,7 @@ void openforge_tag_browser_poll_and_dispatch(void)
 				int ei;
 				for (ei = 0; ei < (int)(sizeof(s_extra) / sizeof(s_extra[0])); ei++)
 				{
-					int evk = s_extra[ei].vk & 0x7F;
+					int evk = s_extra[ei].vk & 0xFF;
 					int down_now = (GetAsyncKeyState(s_extra[ei].vk) & 0x8000) != 0;
 					if (down_now && !s_tb_prev_char_keys[evk] && qlen + 1 < sizeof(s_tb.search_query))
 					{
@@ -1245,11 +1555,23 @@ void openforge_tag_browser_poll_and_dispatch(void)
 		if (fire_up) tb_move_cursor_delta(-1);
 		if (fire_dn) tb_move_cursor_delta(1);
 	}
+	else if (s_tb.view == TB_VIEW_MAP_TAGS && c_f && !s_tb_prev_f &&
+		s_tb.impact_valid && s_tb.impact.used_by_starting_equip > 0 &&
+		s_tb.map_tag_filtered_count > 0 && s_tb.map_tag_cursor >= 0 && s_tb.map_tag_cursor < s_tb.map_tag_filtered_count)
+	{
+		struct openforge_live_map_tag const *mt = tb_active_map_tag_item(s_tb.map_tag_filtered[s_tb.map_tag_cursor]);
+		if (mt && openforge_tag_gc_queue_reassign_start_weapon(mt->group_tag, mt->tag_path, "weapons\\pistol\\pistol"))
+		{
+			refresh_queued_gc_summary();
+			snprintf(s_tb.status, sizeof(s_tb.status),
+				"REASSIGN START WEAPON: '%s' -> Pistol on bake", mt->tag_path);
+		}
+	}
 	else if ((c_slash && !s_tb_prev_slash) || (c_f && !s_tb_prev_f))
 	{
 		int vk;
 		s_tb.search_active = 1;
-		for (vk = 0; vk < 128; vk++)
+		for (vk = 0; vk < 256; vk++)
 			s_tb_prev_char_keys[vk] = ((GetAsyncKeyState(vk) & 0x8000) != 0) ? 1u : 0u;
 	}
 	else
@@ -1271,7 +1593,7 @@ void openforge_tag_browser_poll_and_dispatch(void)
 			s_tb.impact_valid = 0;
 			rebuild_map_tags_filtered();
 			snprintf(s_tb.status, sizeof(s_tb.status),
-				"MAP TAGS: [DEL] Safe Delete + 3-Tier GC  [R] Replace/Swap  [Q/E] Filter");
+				"MAP TAGS: [DEL] Queue GC  [K] Protect  [X] Export  [TAB] Impact Lists  [P] Orphans (%d)", s_tb.orphan_tags_total);
 			handled_view_hotkey = 1;
 		}
 		else if (c_3 && !s_tb_prev_3)
@@ -1285,16 +1607,87 @@ void openforge_tag_browser_poll_and_dispatch(void)
 			snprintf(s_tb.status, sizeof(s_tb.status), "%d installed maps found - [/] Search  [ENTER] Open", cnt);
 			handled_view_hotkey = 1;
 		}
+		else if (c_4 && !s_tb_prev_4)
+		{
+			s_tb.view = TB_VIEW_CUSTOM_FOLDERS;
+			s_tb.replace_mode = 0;
+			s_tb.search_query[0] = '\0';
+			s_tb.folder_tags_loaded = 0;
+			openforge_tag_preview_clear();
+			rebuild_folder_tags_filtered();
+			snprintf(s_tb.status, sizeof(s_tb.status),
+				"FOLDERS: %d dropped .ocetags & loose blam tags | [F5] Rescan  [ENTER] Add", s_tb.folder_tags_total);
+			handled_view_hotkey = 1;
+		}
+		else if (s_tb.view == TB_VIEW_MAP_TAGS && c_tab && !s_tb_prev_tab)
+		{
+			static char const *const s_mode_names[3] = { "3D + Summary", "Will Delete (Excl)", "Shared Kept Safe" };
+			s_tb.gc_inspect_mode = (s_tb.gc_inspect_mode + 1) % 3;
+			snprintf(s_tb.status, sizeof(s_tb.status), "GC Inspector Pane: %s ([TAB] cycle)", s_mode_names[s_tb.gc_inspect_mode]);
+			handled_view_hotkey = 1;
+		}
+		else if (s_tb.view == TB_VIEW_MAP_TAGS && c_x && !s_tb_prev_x)
+		{
+			char const *mn = main_get_map_name();
+			char safe_map[64];
+			char j_path[256], c_path[256], err_j[128] = "", err_c[128] = "";
+			int ok_j, ok_c;
+			int si = 0;
+			if (!mn || !mn[0]) mn = "map";
+			for (; mn[si] && si < 63; si++)
+			{
+				char ch = mn[si];
+				safe_map[si] = ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+					(ch >= '0' && ch <= '9') || ch == '_' || ch == '-') ? ch : '_';
+			}
+			safe_map[si] = '\0';
+			snprintf(j_path, sizeof(j_path), "OpenForge\\exports\\%s_gc_report.json", safe_map);
+			snprintf(c_path, sizeof(c_path), "OpenForge\\exports\\%s_gc_report.csv", safe_map);
+			ok_j = openforge_tag_gc_export_live_report(j_path, 1, err_j, sizeof(err_j));
+			ok_c = openforge_tag_gc_export_live_report(c_path, 0, err_c, sizeof(err_c));
+			if (ok_j && ok_c)
+				snprintf(s_tb.status, sizeof(s_tb.status), "Exported GC dry-run -> %s (.json + .csv)", j_path);
+			else
+				snprintf(s_tb.status, sizeof(s_tb.status), "GC export failed: %s",
+					err_j[0] ? err_j : (err_c[0] ? err_c : "error"));
+			handled_view_hotkey = 1;
+		}
+		else if (s_tb.view == TB_VIEW_MAP_TAGS && c_p && !s_tb_prev_p)
+		{
+			int oi, queued = 0;
+			for (oi = 0; oi < s_tb.orphan_tags_total; oi++)
+			{
+				if (openforge_tag_gc_is_protected(s_tb.orphan_tags[oi].group_tag, s_tb.orphan_tags[oi].tag_path))
+					continue;
+				if (!openforge_tag_gc_is_deleted(s_tb.orphan_tags[oi].group_tag, s_tb.orphan_tags[oi].tag_path))
+				{
+					if (openforge_tag_gc_queue_delete(s_tb.orphan_tags[oi].group_tag, s_tb.orphan_tags[oi].tag_path))
+						queued++;
+					else
+						break;
+				}
+			}
+			refresh_queued_gc_summary();
+			if (s_tb.orphan_tags_total == 0)
+				snprintf(s_tb.status, sizeof(s_tb.status), "Orphan Sweep: 0 unreferenced orphans found");
+			else
+				snprintf(s_tb.status, sizeof(s_tb.status), "Orphan Sweep: queued %d/%d unreferenced orphans for GC", queued, s_tb.orphan_tags_total);
+			handled_view_hotkey = 1;
+		}
 		else if (s_tb.view == TB_VIEW_MAP_TAGS && s_tb.map_tag_filtered_count > 0 &&
 			s_tb.map_tag_cursor >= 0 && s_tb.map_tag_cursor < s_tb.map_tag_filtered_count)
 		{
-			struct openforge_live_map_tag const *mt = &s_tb.map_tags[s_tb.map_tag_filtered[s_tb.map_tag_cursor]];
-			if (c_del && !s_tb_prev_del)
+			struct openforge_live_map_tag const *mt = tb_active_map_tag_item(s_tb.map_tag_filtered[s_tb.map_tag_cursor]);
+			if (mt && c_del && !s_tb_prev_del)
 			{
 				if (openforge_tag_gc_is_deleted(mt->group_tag, mt->tag_path))
 				{
 					openforge_tag_gc_unqueue_target(mt->group_tag, mt->tag_path);
 					snprintf(s_tb.status, sizeof(s_tb.status), "Unqueued delete: %s", mt->tag_path);
+				}
+				else if (openforge_tag_gc_is_protected(mt->group_tag, mt->tag_path))
+				{
+					snprintf(s_tb.status, sizeof(s_tb.status), "Tag is PROTECTED (.ofproj) - press [K] to unlock first");
 				}
 				else if (openforge_tag_gc_queue_delete(mt->group_tag, mt->tag_path))
 				{
@@ -1306,9 +1699,41 @@ void openforge_tag_browser_poll_and_dispatch(void)
 				}
 				s_tb.impact_valid = 0;
 				refresh_selected_map_tag_impact();
+				refresh_queued_gc_summary();
 				handled_view_hotkey = 1;
 			}
-			else if (c_r && !s_tb_prev_r)
+			else if (mt && c_k && !s_tb_prev_k)
+			{
+				char matched_pat[256];
+				int removed = openforge_tag_gc_protect_remove(mt->group_tag, mt->tag_path);
+				if (removed > 0)
+				{
+					if (openforge_tag_gc_protect_find_match(mt->group_tag, mt->tag_path, matched_pat, sizeof(matched_pat)))
+						snprintf(s_tb.status, sizeof(s_tb.status), "Still protected by wildcard '%s' (.ofproj)", matched_pat);
+					else
+						snprintf(s_tb.status, sizeof(s_tb.status), "Unprotected: %s", mt->tag_path);
+				}
+				else if (openforge_tag_gc_protect_find_match(mt->group_tag, mt->tag_path, matched_pat, sizeof(matched_pat)))
+				{
+					snprintf(s_tb.status, sizeof(s_tb.status), "Protected by wildcard rule '%s' (edit .ofproj)", matched_pat);
+				}
+				else if (openforge_tag_gc_protect_add(mt->group_tag, mt->tag_path))
+				{
+					if (openforge_tag_gc_is_deleted(mt->group_tag, mt->tag_path))
+						openforge_tag_gc_unqueue_target(mt->group_tag, mt->tag_path);
+					snprintf(s_tb.status, sizeof(s_tb.status), "PROTECTED (GC Safe): %s (.ofproj TAG_PROTECT)", mt->tag_path);
+				}
+				else
+				{
+					snprintf(s_tb.status, sizeof(s_tb.status), "Protect allowlist full (%d max)", OPENFORGE_TAG_GC_MAX_PROTECTED);
+				}
+				s_tb.orphan_tags_total = openforge_tag_gc_live_orphans(s_tb.orphan_tags, TB_MAX_MAP_TAGS);
+				s_tb.impact_valid = 0;
+				refresh_selected_map_tag_impact();
+				refresh_queued_gc_summary();
+				handled_view_hotkey = 1;
+			}
+			else if (mt && c_r && !s_tb_prev_r)
 			{
 				s_tb.replace_mode = 1;
 				s_tb.replace_group = mt->group_tag;
@@ -1343,8 +1768,9 @@ void openforge_tag_browser_poll_and_dispatch(void)
 	s_tb_prev_f5 = c_f5; s_tb_prev_esc = c_esc; s_tb_prev_bk = c_bk;
 	s_tb_prev_m = c_m; s_tb_prev_spc = c_spc; s_tb_prev_a = c_a; s_tb_prev_i = c_i;
 	s_tb_prev_slash = c_slash; s_tb_prev_f = c_f;
-	s_tb_prev_del = c_del; s_tb_prev_r = c_r;
-	s_tb_prev_1 = c_1; s_tb_prev_2 = c_2; s_tb_prev_3 = c_3;
+	s_tb_prev_del = c_del; s_tb_prev_r = c_r; s_tb_prev_p = c_p;
+	s_tb_prev_k = c_k; s_tb_prev_x = c_x;
+	s_tb_prev_1 = c_1; s_tb_prev_2 = c_2; s_tb_prev_3 = c_3; s_tb_prev_4 = c_4;
 }
 
 void openforge_tag_browser_update(float dt)
@@ -1378,54 +1804,170 @@ static void draw_preview_pane(struct of_panel_layout const *lay, long font_index
 	if (s_tb.view == TB_VIEW_MAP_TAGS && s_tb.map_tag_filtered_count > 0 &&
 		s_tb.map_tag_cursor >= 0 && s_tb.map_tag_cursor < s_tb.map_tag_filtered_count)
 	{
-		struct openforge_live_map_tag const *mt = &s_tb.map_tags[s_tb.map_tag_filtered[s_tb.map_tag_cursor]];
-		char gtxt[5], line1[96], line2[96], line3[96], line4[96];
-		char const *leaf = strrchr(mt->tag_path, '\\');
-		short ty = (short)(lay->preview_img_rect.y1 + 4);
+		struct openforge_live_map_tag const *mt = tb_active_map_tag_item(s_tb.map_tag_filtered[s_tb.map_tag_cursor]);
 		int pw = (int)(lay->preview_rect.x1 - lay->preview_rect.x0) - 12;
-		leaf = leaf ? (leaf + 1) : mt->tag_path;
-
-		snprintf(line1, sizeof(line1), "[%s] %s", format_tag_group(mt->group_tag, gtxt), leaf);
-		of_panel_truncate_text(line1, pw, 0, trunc, sizeof(trunc));
-		if (ty + 13 <= lay->preview_rect.y1 - 4)
-			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
-				(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, 0xFFFFFFFFu);
-
-		ty += 13;
-		if (s_tb.impact_valid && s_tb.impact.valid)
+		if (mt && s_tb.gc_inspect_mode == 1)
 		{
-			double total_mb = (double)(s_tb.impact.reclaim_raw_bytes +
-				s_tb.impact.reclaim_tag_bytes + s_tb.impact.reclaim_model_bytes) / (1024.0 * 1024.0);
-			snprintf(line2, sizeof(line2), "EXCL:%d (M:%d B:%d S:%d) KEEP:%d",
-				s_tb.impact.total_exclusive_tags, s_tb.impact.count_mod2,
-				s_tb.impact.count_bitm, s_tb.impact.count_snd, s_tb.impact.shared_tags_kept);
-			snprintf(line3, sizeof(line3), "GC RECLAIM: %.2f MB (T1+2+3)", total_mb);
-			if (s_tb.impact.script_warning_count > 0)
-				snprintf(line4, sizeof(line4), "WARN: %d HS script refs!", s_tb.impact.script_warning_count);
+			short y = (short)(lay->preview_rect.y0 + 6);
+			int row_i;
+			char hd[96];
+			snprintf(hd, sizeof(hd), "WILL DELETE EXCL (%d)  [TAB] Next",
+				s_tb.impact_valid ? s_tb.impact.total_exclusive_tags : 0);
+			of_panel_truncate_text(hd, pw, 0, trunc, sizeof(trunc));
+			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), y,
+				(short)(lay->preview_rect.x1 - 6), (short)(y + 15), 2, trunc, 0xFFFF6E6Eu);
+			y += 17;
+			for (row_i = 0; s_tb.impact_valid && row_i < s_tb.impact.excl_preview_count && y + 13 <= lay->preview_rect.y1 - 4; row_i++)
+			{
+				struct openforge_tag_gc_item const *it = &s_tb.impact.excl_preview[row_i];
+				char gtxt[5], row_s[112];
+				char const *lf = strrchr(it->tag_path, '\\');
+				lf = lf ? (lf + 1) : it->tag_path;
+				if (it->reclaim_bytes > 0)
+					snprintf(row_s, sizeof(row_s), "- [%s] %s (%luK)", format_tag_group(it->group_tag, gtxt), lf, (unsigned long)((it->reclaim_bytes + 512u) / 1024u));
+				else
+					snprintf(row_s, sizeof(row_s), "- [%s] %s", format_tag_group(it->group_tag, gtxt), lf);
+				of_panel_truncate_text(row_s, pw, 0, trunc, sizeof(trunc));
+				openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), y,
+					(short)(lay->preview_rect.x1 - 6), (short)(y + 13), 2, trunc, 0xFFFFB0B0u);
+				y += 13;
+			}
+			return;
+		}
+		if (mt && s_tb.gc_inspect_mode == 2)
+		{
+			short y = (short)(lay->preview_rect.y0 + 6);
+			int row_i;
+			char hd[96];
+			snprintf(hd, sizeof(hd), "SHARED KEPT SAFE (%d) [TAB] Next",
+				s_tb.impact_valid ? s_tb.impact.shared_tags_kept : 0);
+			of_panel_truncate_text(hd, pw, 0, trunc, sizeof(trunc));
+			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), y,
+				(short)(lay->preview_rect.x1 - 6), (short)(y + 15), 2, trunc, 0xFF64FF9Au);
+			y += 17;
+			for (row_i = 0; s_tb.impact_valid && row_i < s_tb.impact.kept_preview_count && y + 13 <= lay->preview_rect.y1 - 4; row_i++)
+			{
+				struct openforge_tag_gc_item const *it = &s_tb.impact.kept_preview[row_i];
+				char gtxt[5], row_s[128];
+				char const *lf = strrchr(it->tag_path, '\\');
+				char const *kf = strrchr(it->keeper_path, '\\');
+				lf = lf ? (lf + 1) : it->tag_path;
+				kf = kf ? (kf + 1) : it->keeper_path;
+				if (kf && kf[0])
+					snprintf(row_s, sizeof(row_s), "+ [%s] %s <- %s", format_tag_group(it->group_tag, gtxt), lf, kf);
+				else
+					snprintf(row_s, sizeof(row_s), "+ [%s] %s", format_tag_group(it->group_tag, gtxt), lf);
+				of_panel_truncate_text(row_s, pw, 0, trunc, sizeof(trunc));
+				openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), y,
+					(short)(lay->preview_rect.x1 - 6), (short)(y + 13), 2, trunc, 0xFFB8FFD2u);
+				y += 13;
+			}
+			return;
+		}
+		if (mt)
+		{
+			char gtxt[5], line1[96], line2[96], line3[96], line4[96];
+			char const *leaf = strrchr(mt->tag_path, '\\');
+			short ty = (short)(lay->preview_img_rect.y1 + 4);
+			uint32_t col4 = 0xFF8AA8C8u;
+			leaf = leaf ? (leaf + 1) : mt->tag_path;
+
+			snprintf(line1, sizeof(line1), "[%s] %s", format_tag_group(mt->group_tag, gtxt), leaf);
+			of_panel_truncate_text(line1, pw, 0, trunc, sizeof(trunc));
+			if (ty + 13 <= lay->preview_rect.y1 - 4)
+				openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
+					(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, 0xFFFFFFFFu);
+
+			ty += 13;
+			/* Stacked visual budget bar (Current Tag / Post-GC Reclaim / BSP vs 23MB Limit) */
+			if (s_tb.budget_valid && s_tb.budget_limit > 0 && ty + 10 <= lay->preview_rect.y1 - 4)
+			{
+				short bx0 = (short)(lay->preview_rect.x0 + 6);
+				short bx1 = (short)(lay->preview_rect.x1 - 6);
+				int bw = (int)bx1 - (int)bx0;
+				uint32_t lim = s_tb.budget_limit;
+				uint32_t rec_t = (s_tb.impact_valid && s_tb.impact.valid) ? s_tb.impact.reclaim_tag_bytes : 0u;
+				uint32_t kept_t = (s_tb.budget_used > rec_t) ? (s_tb.budget_used - rec_t) : 0u;
+				int over = ((uint64_t)s_tb.budget_used + (uint64_t)s_tb.budget_bsp > (uint64_t)lim);
+				int w_bsp = (int)(((uint64_t)s_tb.budget_bsp * (uint64_t)bw) / lim);
+				int w_kept = (int)(((uint64_t)kept_t * (uint64_t)bw) / lim);
+				int w_rec = (int)(((uint64_t)rec_t * (uint64_t)bw) / lim);
+				if (rec_t > 0u && w_rec == 0 && bw > 4) w_rec = 1;
+				if (w_bsp > bw) w_bsp = bw;
+				if (w_kept + w_bsp > bw) w_kept = bw - w_bsp;
+				if (w_rec + w_kept + w_bsp > bw) w_rec = bw - w_kept - w_bsp;
+				if (w_rec < 0) w_rec = 0;
+				openforge_ui_draw_rect(bx0, ty, bx1, (short)(ty + 7), over ? 0xE0601018u : 0xB0182230u);
+				if (w_kept > 0)
+					openforge_ui_draw_rect(bx0, ty, (short)(bx0 + w_kept), (short)(ty + 7), over ? 0xFFFF4040u : 0xFF3288FFu);
+				if (w_rec > 0)
+					openforge_ui_draw_rect((short)(bx0 + w_kept), ty, (short)(bx0 + w_kept + w_rec), (short)(ty + 7), 0xFF38D96Cu);
+				if (w_bsp > 0)
+					openforge_ui_draw_rect((short)(bx0 + w_kept + w_rec), ty, (short)(bx0 + w_kept + w_rec + w_bsp), (short)(ty + 7), 0xFFFF9A32u);
+				ty += 9;
+			}
+			if (s_tb.impact_valid && s_tb.impact.valid)
+			{
+				double total_mb = (double)(s_tb.impact.reclaim_raw_bytes +
+					s_tb.impact.reclaim_tag_bytes + s_tb.impact.reclaim_model_bytes) / (1024.0 * 1024.0);
+				int over_lim = (s_tb.budget_valid && s_tb.budget_limit > 0 &&
+					(uint64_t)s_tb.budget_used + (uint64_t)s_tb.budget_bsp > (uint64_t)s_tb.budget_limit);
+				snprintf(line2, sizeof(line2), "EXCL:%d (M:%d B:%d S:%d A:%d) KEEP:%d%s",
+					s_tb.impact.total_exclusive_tags, s_tb.impact.count_mod2,
+					s_tb.impact.count_bitm, s_tb.impact.count_snd, s_tb.impact.count_antr, s_tb.impact.shared_tags_kept,
+					over_lim ? " OVER!" : "");
+				snprintf(line3, sizeof(line3), "GC:-%.2fMB (B:%luK S:%luK M:%luK) [Tag/GC/BSP]",
+					total_mb,
+					(unsigned long)((s_tb.impact.reclaim_bitm_bytes + 512u) / 1024u),
+					(unsigned long)((s_tb.impact.reclaim_snd_bytes + 512u) / 1024u),
+					(unsigned long)((s_tb.impact.reclaim_model_bytes + 512u) / 1024u));
+				if (openforge_tag_gc_is_protected(mt->group_tag, mt->tag_path))
+				{
+					snprintf(line4, sizeof(line4), "PROTECTED (.ofproj): [K] Unlock");
+					col4 = 0xFF64FF9Au;
+				}
+				else if (s_tb.impact.used_by_starting_equip > 0)
+				{
+					snprintf(line4, sizeof(line4), "WARN: Start Equip! [F] -> Pistol");
+					col4 = 0xFFFFB84Du;
+				}
+				else if (s_tb.impact.script_warning_count > 0 || s_tb.impact.used_by_matg > 0)
+				{
+					snprintf(line4, sizeof(line4), "WARN: %d script / %d globals refs",
+						s_tb.impact.script_warning_count, s_tb.impact.used_by_matg);
+					col4 = 0xFFFFB84Du;
+				}
+				else if (s_tb.impact.used_by_placements > 0)
+				{
+					snprintf(line4, sizeof(line4), "SCENARIO: %d placed (auto-clean)", s_tb.impact.used_by_placements);
+					col4 = 0xFFFFE066u;
+				}
+				else
+				{
+					snprintf(line4, sizeof(line4), "MODE: 68B 'wind' (IDs Safe)");
+				}
+			}
 			else
-				snprintf(line4, sizeof(line4), "MODE: 68B 'wind' (IDs Safe)");
+			{
+				snprintf(line2, sizeof(line2), "EXCL: (protected / root tag)");
+				snprintf(line3, sizeof(line3), "RECLAIM: 0.00 MB");
+				snprintf(line4, sizeof(line4), "SAFE GC: Cannot delete root");
+			}
+			of_panel_truncate_text(line2, pw, 0, trunc, sizeof(trunc));
+			if (ty + 13 <= lay->preview_rect.y1 - 4)
+				openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
+					(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, 0xFF9AC8FFu);
+			ty += 13;
+			of_panel_truncate_text(line3, pw, 0, trunc, sizeof(trunc));
+			if (ty + 13 <= lay->preview_rect.y1 - 4)
+				openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
+					(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, 0xFF64FF9Au);
+			ty += 13;
+			of_panel_truncate_text(line4, pw, 0, trunc, sizeof(trunc));
+			if (ty + 13 <= lay->preview_rect.y1 - 4)
+				openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
+					(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, col4);
 		}
-		else
-		{
-			snprintf(line2, sizeof(line2), "EXCL: (protected / root tag)");
-			snprintf(line3, sizeof(line3), "RECLAIM: 0.00 MB");
-			snprintf(line4, sizeof(line4), "SAFE GC: Cannot delete root");
-		}
-		of_panel_truncate_text(line2, pw, 0, trunc, sizeof(trunc));
-		if (ty + 13 <= lay->preview_rect.y1 - 4)
-			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
-				(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, 0xFF9AC8FFu);
-		ty += 13;
-		of_panel_truncate_text(line3, pw, 0, trunc, sizeof(trunc));
-		if (ty + 13 <= lay->preview_rect.y1 - 4)
-			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
-				(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc, 0xFF64FF9Au);
-		ty += 13;
-		of_panel_truncate_text(line4, pw, 0, trunc, sizeof(trunc));
-		if (ty + 13 <= lay->preview_rect.y1 - 4)
-			openforge_ui_draw_str_box(0, font_index, (short)(lay->preview_rect.x0 + 6), ty,
-				(short)(lay->preview_rect.x1 - 6), (short)(ty + 13), 2, trunc,
-				(s_tb.impact_valid && s_tb.impact.script_warning_count > 0) ? 0xFFFFB84Du : 0xFF8AA8C8u);
 	}
 	else if (e)
 	{
@@ -1501,7 +2043,7 @@ void openforge_tag_browser_draw(short win_x0, short win_y0, short win_x1, short 
 {
 	struct of_panel_layout lay;
 	struct openforge_stock_map_info const *mf;
-	char hdr_title[96], hdr_right[64], subbar_txt[160], trunc[128];
+	char hdr_title[96], hdr_right[64], subbar_txt[160];
 	int vis;
 
 	if (!s_tb.active)
@@ -1511,7 +2053,50 @@ void openforge_tag_browser_draw(short win_x0, short win_y0, short win_x1, short 
 		if (s_tb.view == TB_VIEW_MAPS) rebuild_maps_filtered();
 		else if (s_tb.view == TB_VIEW_INSPECT) rebuild_inspect_filtered();
 		else if (s_tb.view == TB_VIEW_MAP_TAGS) rebuild_map_tags_filtered();
+		else if (s_tb.view == TB_VIEW_CUSTOM_FOLDERS) rebuild_folder_tags_filtered();
 		else rebuild_library_filtered();
+	}
+
+	/* ---------- Draw VIEW 4: Custom Folders (.ocetags & Loose 'blam') */
+	if (s_tb.view == TB_VIEW_CUSTOM_FOLDERS)
+	{
+		char fsub[160];
+		of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1,
+			OF_PANEL_CENTER_BROWSER, TB_TAB_COUNT, 0, 1, &lay);
+		snprintf(hdr_right, sizeof(hdr_right), "%d/%d", s_tb.folder_filtered_count, s_tb.folder_tags_total);
+		of_panel_draw_frame(&lay, font_index,
+			"CUSTOM TAG FOLDERS (.OCETAGS + BLAM)", hdr_right,
+			s_tab_names, s_tb.folder_tab, s_tb.status,
+			"[Q/E] Cat  [F5] Rescan Folders  [ENTER] Add to [F2]  [1] Lib  [2] Map  [3] Maps  [ESC] Back");
+		snprintf(fsub, sizeof(fsub),
+			"SCAN: OpenForge/custom_tags/*.ocetags & OpenForge/tags/ | [4] Folders (%d)", s_tb.folder_tags_total);
+		draw_search_or_subbar(&lay, font_index, fsub, s_tb.folder_filtered_count);
+
+		if (s_tb.folder_scroll > s_tb.folder_cursor) s_tb.folder_scroll = s_tb.folder_cursor;
+		if (s_tb.folder_cursor >= s_tb.folder_scroll + lay.max_visible_rows)
+			s_tb.folder_scroll = s_tb.folder_cursor - lay.max_visible_rows + 1;
+		if (s_tb.folder_scroll < 0) s_tb.folder_scroll = 0;
+
+		for (vis = 0; vis < lay.max_visible_rows; vis++)
+		{
+			int row = s_tb.folder_scroll + vis;
+			int ri;
+			char const *leaf;
+			char gtxt[5], val[64];
+			uint32_t col;
+			if (row >= s_tb.folder_filtered_count) break;
+			ri = s_tb.folder_filtered[row];
+			leaf = strrchr(s_tb.folder_tags[ri].tag_path, '\\');
+			leaf = leaf ? (leaf + 1) : s_tb.folder_tags[ri].tag_path;
+			snprintf(val, sizeof(val), "[%s] %s",
+				s_tb.folder_tags[ri].is_blam ? "BLAM" : "c", format_tag_group(s_tb.folder_tags[ri].group_tag, gtxt));
+			col = (row == s_tb.folder_cursor) ? 0xFFFFFFFFu :
+				(s_tb.folder_tags[ri].is_blam ? 0xFF7AD4FFu : 0xFF64FF9Au);
+			of_panel_draw_row(&lay, font_index, vis, row == s_tb.folder_cursor, leaf, val, col);
+		}
+		of_panel_draw_scrollbar(&lay, s_tb.folder_filtered_count, s_tb.folder_scroll);
+		draw_preview_pane(&lay, font_index, NULL);
+		return;
 	}
 
 	/* ---------- Draw VIEW 3: Loaded Map Tags & Safe Delete / Swap Manager */
@@ -1527,16 +2112,29 @@ void openforge_tag_browser_draw(short win_x0, short win_y0, short win_x1, short 
 		of_panel_draw_frame(&lay, font_index,
 			"MAP TAGS & SAFE GC MANAGER", hdr_right,
 			s_mtab_names, s_tb.map_tag_tab, s_tb.status,
-			"[Q/E] Cat  [DEL] Queue Delete+GC  [R] Swap Tag  [1] Lib  [3] Maps  [ESC] Back");
+			"[Q/E] Cat  [DEL] GC  [K] Protect  [X] Export  [TAB] Lists  [P] Orph  [R] Swap");
 
 		if (s_tb.budget_valid && s_tb.budget_limit > 0)
 		{
 			used_mb = (double)(s_tb.budget_used + s_tb.budget_bsp) / (1024.0 * 1024.0);
 			lim_mb = (double)s_tb.budget_limit / (1024.0 * 1024.0);
 		}
-		snprintf(b_txt, sizeof(b_txt),
-			"TAG BUDGET: %.1f/%.1f MB | LIVE:%d QUEUED:%d | [1] Lib  [2] Map  [3] Maps",
-			used_mb, lim_mb, s_tb.budget_live_tags, openforge_tag_gc_op_count());
+		if (s_tb.queued_impact_valid && s_tb.queued_impact.valid)
+		{
+			double sav_mb = (double)(s_tb.queued_impact.reclaim_tag_bytes) / (1024.0 * 1024.0);
+			double proj_mb = (used_mb > sav_mb) ? (used_mb - sav_mb) : 0.0;
+			snprintf(b_txt, sizeof(b_txt),
+				"PROJECTED: %.1f->%.1f/%.1f MB (-%.2f MB) | QUEUED:%d ORPH:%d",
+				used_mb, proj_mb, lim_mb,
+				(double)(s_tb.queued_impact.reclaim_raw_bytes + s_tb.queued_impact.reclaim_tag_bytes + s_tb.queued_impact.reclaim_model_bytes) / (1024.0 * 1024.0),
+				openforge_tag_gc_op_count(), s_tb.orphan_tags_total);
+		}
+		else
+		{
+			snprintf(b_txt, sizeof(b_txt),
+				"TAG BUDGET: %.1f/%.1f MB | LIVE:%d ORPH:%d | [1] Lib [2] Map [3] Maps",
+				used_mb, lim_mb, s_tb.budget_live_tags, s_tb.orphan_tags_total);
+		}
 		draw_search_or_subbar(&lay, font_index, b_txt, s_tb.map_tag_filtered_count);
 
 		if (s_tb.map_tag_scroll > s_tb.map_tag_cursor) s_tb.map_tag_scroll = s_tb.map_tag_cursor;
@@ -1554,7 +2152,8 @@ void openforge_tag_browser_draw(short win_x0, short win_y0, short win_x1, short 
 			char gtxt[5], val[64];
 			uint32_t col;
 			if (row >= s_tb.map_tag_filtered_count) break;
-			mt = &s_tb.map_tags[s_tb.map_tag_filtered[row]];
+			mt = tb_active_map_tag_item(s_tb.map_tag_filtered[row]);
+			if (!mt) continue;
 			leaf = strrchr(mt->tag_path, '\\');
 			leaf = leaf ? (leaf + 1) : mt->tag_path;
 			is_del = openforge_tag_gc_is_deleted(mt->group_tag, mt->tag_path);
@@ -1562,16 +2161,20 @@ void openforge_tag_browser_draw(short win_x0, short win_y0, short win_x1, short 
 			format_tag_group(mt->group_tag, gtxt);
 			if (is_del)
 				snprintf(val, sizeof(val), "[DEL QUEUED] %s", gtxt);
+			else if (openforge_tag_gc_is_protected(mt->group_tag, mt->tag_path))
+				snprintf(val, sizeof(val), "[PROT] %s", gtxt);
 			else if (swap_to)
 			{
 				char const *sl = strrchr(swap_to, '\\');
 				snprintf(val, sizeof(val), "[SWAP->%s]", sl ? (sl + 1) : swap_to);
 			}
+			else if (s_tb.map_tag_tab == TB_MTAB_ORPHANS)
+				snprintf(val, sizeof(val), "[ORPHAN] %s", gtxt);
 			else
 				snprintf(val, sizeof(val), "[%s] LIVE", gtxt);
 
 			col = (row == s_tb.map_tag_cursor) ? 0xFFFFFFFFu :
-				(is_del ? 0xFFFF6E6Eu : (swap_to ? 0xFFFFD060u : 0xFFD8E6F8u));
+				(is_del ? 0xFFFF6E6Eu : (openforge_tag_gc_is_protected(mt->group_tag, mt->tag_path) ? 0xFF64FF9Au : (swap_to ? 0xFFFFD060u : 0xFFD8E6F8u)));
 			of_panel_draw_row(&lay, font_index, vis, row == s_tb.map_tag_cursor, leaf, val, col);
 		}
 		of_panel_draw_scrollbar(&lay, s_tb.map_tag_filtered_count, s_tb.map_tag_scroll);

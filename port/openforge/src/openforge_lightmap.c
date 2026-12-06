@@ -13,6 +13,7 @@
 #include "bitmaps/bitmap_group.h"
 #include "physics/collisions.h"
 #include "render/render.h"
+#include "scenario/scenario.h"
 #include "scenario/scenario_definitions.h"
 #include "structures/structure_bsp_definitions.h"
 #include "openforge_cache_builder.h"
@@ -29,7 +30,9 @@
 #undef realloc
 #undef free
 
-#define OF_CE_TAG_BASE 0x40440000UL
+extern uint32_t openforge_cb_active_tag_base(void);
+extern int openforge_cb_active_is_mcc(void);
+#define OF_CE_TAG_BASE openforge_cb_active_tag_base()
 #define OF_LM_MAX_PAGES 256
 
 /* From port/linux/src/xgpu.h */
@@ -1991,7 +1994,7 @@ int openforge_lightmap_bake_into_ce(
 				continue;
 			}
 
-			if (use_live_cache && bspi == 0 && pi < s_lm_cache.page_count &&
+			if (use_live_cache && (long)bspi == s_lm_cache.bsp_tag_index && pi < s_lm_cache.page_count &&
 				s_lm_cache.pages[pi].valid &&
 				s_lm_cache.pages[pi].width == w && s_lm_cache.pages[pi].height == h)
 			{
@@ -2007,7 +2010,7 @@ int openforge_lightmap_bake_into_ce(
 				free(graded);
 				continue;
 			}
-			else if (rebake_opts && rebake_opts->active && !(use_live_cache && bspi == 0 && pi < s_lm_cache.page_count && s_lm_cache.pages[pi].has_rebake))
+			else if (rebake_opts && rebake_opts->active && !((long)bspi == s_lm_cache.bsp_tag_index && use_live_cache && pi < s_lm_cache.page_count && s_lm_cache.pages[pi].has_rebake))
 			{
 				/* Offline / CLI analytic rebake against CE BSP geometry */
 				int32_t lms_cnt = lm_rs32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 0u);
@@ -2020,102 +2023,172 @@ int openforge_lightmap_bake_into_ce(
 					uint32_t surfs_foff = bsp_foff + (surfs_va - bsp_base_va);
 					int32_t li_idx;
 					float blend = lm_clampf(rebake_opts->blend, 0.0f, 1.0f);
-					for (li_idx = 0; li_idx < lms_cnt && lms_foff + (uint32_t)(li_idx + 1) * 0x20u <= out->size; li_idx++)
+					size_t n_pix = (size_t)w * (size_t)h;
+					uint8_t *orig_copy = (uint8_t *)malloc(n_pix * 4u);
+					uint8_t *cov = (uint8_t *)calloc(n_pix, 1u);
+					if (orig_copy && cov)
 					{
-						uint32_t lm_foff = lms_foff + (uint32_t)li_idx * 0x20u;
-						int16_t bm_i = (int16_t)lm_r16(out->data + lm_foff + 0x00u);
-						int32_t mat_cnt = lm_rs32(out->data + lm_foff + 0x14u);
-						uint32_t mat_va = lm_r32(out->data + lm_foff + 0x18u);
-						int32_t mi;
-						if (bm_i != pi || mat_cnt <= 0 || mat_va < bsp_base_va)
-							continue;
-						for (mi = 0; mi < mat_cnt; mi++)
+						memcpy(orig_copy, rgba, n_pix * 4u);
+						for (li_idx = 0; li_idx < lms_cnt && lms_foff + (uint32_t)(li_idx + 1) * 0x20u <= out->size; li_idx++)
 						{
-							uint32_t m_foff = bsp_foff + (mat_va - bsp_base_va) + (uint32_t)mi * 0x100u;
-							int32_t first_s, scnt, vc, si;
-							uint32_t uv_sz, uv_va, uv_foff;
-							if (m_foff + 0x100u > out->size) break;
-							first_s = lm_rs32(out->data + m_foff + 0x18u);
-							scnt = lm_rs32(out->data + m_foff + 0x1Cu);
-							vc = lm_rs32(out->data + m_foff + 0xB4u);
-							uv_sz = lm_r32(out->data + m_foff + 0xDCu);
-							uv_va = lm_r32(out->data + m_foff + 0xE8u);
-							if (vc <= 0 || uv_va < bsp_base_va || uv_sz < (uint32_t)vc * 76u)
+							uint32_t lm_foff = lms_foff + (uint32_t)li_idx * 0x20u;
+							int16_t bm_i = (int16_t)lm_r16(out->data + lm_foff + 0x00u);
+							int32_t mat_cnt = lm_rs32(out->data + lm_foff + 0x14u);
+							uint32_t mat_va = lm_r32(out->data + lm_foff + 0x18u);
+							int32_t mi;
+							if (bm_i != pi || mat_cnt <= 0 || mat_va < bsp_base_va)
 								continue;
-							uv_foff = bsp_foff + (uv_va - bsp_base_va);
-							if (uv_foff + uv_sz > out->size)
-								continue;
-							for (si = 0; si < scnt; si++)
+							for (mi = 0; mi < mat_cnt; mi++)
 							{
-								int32_t s_id = first_s + si;
-								uint32_t sf_foff = surfs_foff + (uint32_t)s_id * 6u;
-								float pp[3][3], nn[3][3], uvv[3][2], sx[3], sy[3], area;
-								int min_x, max_x, min_y, max_y, x, y, k;
-								if (s_id < 0 || s_id >= surfs_cnt || sf_foff + 6u > out->size)
+								uint32_t m_foff = bsp_foff + (mat_va - bsp_base_va) + (uint32_t)mi * (uint32_t)sizeof(struct structure_material);
+								int32_t first_s, scnt, vc, si;
+								uint32_t uv_sz, uv_va, uv_foff;
+								if (m_foff + (uint32_t)sizeof(struct structure_material) > out->size) break;
+								first_s = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, first_surface_index));
+								scnt = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, surface_count));
+								vc = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, vertices) + (uint32_t)offsetof(struct vertex_buffer, count));
+								uv_sz = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 0u);
+								uv_va = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 12u);
+								if (vc <= 0 || uv_va < bsp_base_va || uv_sz < (uint32_t)vc * 76u)
 									continue;
-								for (k = 0; k < 3; k++)
+								uv_foff = bsp_foff + (uv_va - bsp_base_va);
+								if (uv_foff + uv_sz > out->size)
+									continue;
+								for (si = 0; si < scnt; si++)
 								{
-									uint16_t vi = lm_r16(out->data + sf_foff + (uint32_t)k * 2u);
-									uint32_t ev = uv_foff + (uint32_t)vi * 56u;
-									uint32_t lv = uv_foff + (uint32_t)vc * 56u + (uint32_t)vi * 20u;
-									if (vi >= (uint16_t)vc) break;
-									pp[k][0] = lm_rf32(out->data + ev + 0u);
-									pp[k][1] = lm_rf32(out->data + ev + 4u);
-									pp[k][2] = lm_rf32(out->data + ev + 8u);
-									nn[k][0] = lm_rf32(out->data + ev + 12u);
-									nn[k][1] = lm_rf32(out->data + ev + 16u);
-									nn[k][2] = lm_rf32(out->data + ev + 20u);
-									uvv[k][0] = lm_rf32(out->data + lv + 12u);
-									uvv[k][1] = lm_rf32(out->data + lv + 16u);
-									sx[k] = uvv[k][0] * (float)w;
-									sy[k] = uvv[k][1] * (float)h;
-								}
-								if (k < 3) continue;
-								area = lm_edge_fn(sx[0], sy[0], sx[1], sy[1], sx[2], sy[2]);
-								if (fabsf(area) < 0.05f) continue;
-								min_x = (int)floorf(lm_clampf(fminf(sx[0], fminf(sx[1], sx[2])), 0.0f, (float)(w - 1)));
-								max_x = (int)ceilf(lm_clampf(fmaxf(sx[0], fmaxf(sx[1], sx[2])), 0.0f, (float)(w - 1)));
-								min_y = (int)floorf(lm_clampf(fminf(sy[0], fminf(sy[1], sy[2])), 0.0f, (float)(h - 1)));
-								max_y = (int)ceilf(lm_clampf(fmaxf(sy[0], fmaxf(sy[1], sy[2])), 0.0f, (float)(h - 1)));
-								for (y = min_y; y <= max_y; y++)
-								{
-									for (x = min_x; x <= max_x; x++)
+									int32_t s_id = first_s + si;
+									uint32_t sf_foff = surfs_foff + (uint32_t)s_id * 6u;
+									float pp[3][3], nn[3][3], uvv[3][2], sx[3], sy[3], area;
+									int min_x, max_x, min_y, max_y, x, y, k;
+									if (s_id < 0 || s_id >= surfs_cnt || sf_foff + 6u > out->size)
+										continue;
+									for (k = 0; k < 3; k++)
 									{
-										float cx = (float)x + 0.5f, cy = (float)y + 0.5f;
-										float w0 = lm_edge_fn(sx[1], sy[1], sx[2], sy[2], cx, cy) / area;
-										float w1 = lm_edge_fn(sx[2], sy[2], sx[0], sy[0], cx, cy) / area;
-										float w2 = lm_edge_fn(sx[0], sy[0], sx[1], sy[1], cx, cy) / area;
-										float wp[3], wn[3], rgb[3];
-										int pidx;
-										if (w0 < -0.1f || w1 < -0.1f || w2 < -0.1f) continue;
-										w0 = lm_clampf(w0, 0.0f, 1.0f);
-										w1 = lm_clampf(w1, 0.0f, 1.0f);
-										w2 = lm_clampf(w2, 0.0f, 1.0f);
+										uint16_t vi = lm_r16(out->data + sf_foff + (uint32_t)k * 2u);
+										uint32_t ev = uv_foff + (uint32_t)vi * 56u;
+										uint32_t lv = uv_foff + (uint32_t)vc * 56u + (uint32_t)vi * 20u;
+										if ((uint32_t)vi >= (uint32_t)vc) break;
+										pp[k][0] = lm_rf32(out->data + ev + 0u);
+										pp[k][1] = lm_rf32(out->data + ev + 4u);
+										pp[k][2] = lm_rf32(out->data + ev + 8u);
+										nn[k][0] = lm_rf32(out->data + ev + 12u);
+										nn[k][1] = lm_rf32(out->data + ev + 16u);
+										nn[k][2] = lm_rf32(out->data + ev + 20u);
+										uvv[k][0] = lm_rf32(out->data + lv + 12u);
+										uvv[k][1] = lm_rf32(out->data + lv + 16u);
+										sx[k] = uvv[k][0] * (float)w;
+										sy[k] = uvv[k][1] * (float)h;
+									}
+									if (k < 3) continue;
+									area = lm_edge_fn(sx[0], sy[0], sx[1], sy[1], sx[2], sy[2]);
+									if (fabsf(area) < 0.05f) continue;
+									min_x = (int)floorf(lm_clampf(fminf(sx[0], fminf(sx[1], sx[2])), 0.0f, (float)(w - 1)));
+									max_x = (int)ceilf(lm_clampf(fmaxf(sx[0], fmaxf(sx[1], sx[2])), 0.0f, (float)(w - 1)));
+									min_y = (int)floorf(lm_clampf(fminf(sy[0], fminf(sy[1], sy[2])), 0.0f, (float)(h - 1)));
+									max_y = (int)ceilf(lm_clampf(fmaxf(sy[0], fmaxf(sy[1], sy[2])), 0.0f, (float)(h - 1)));
+									for (y = min_y; y <= max_y; y++)
+									{
+										for (x = min_x; x <= max_x; x++)
 										{
-											float ws = w0 + w1 + w2;
-											if (ws > 0.0001f) { w0 /= ws; w1 /= ws; w2 /= ws; }
-										}
-										for (k = 0; k < 3; k++)
-										{
-											wp[k] = pp[0][k] * w0 + pp[1][k] * w1 + pp[2][k] * w2;
-											wn[k] = nn[0][k] * w0 + nn[1][k] * w1 + nn[2][k] * w2;
-										}
-										{
-											float orig_rgb[3];
-											pidx = y * w + x;
-											orig_rgb[0] = (float)rgba[pidx * 4 + 0] / 255.0f;
-											orig_rgb[1] = (float)rgba[pidx * 4 + 1] / 255.0f;
-											orig_rgb[2] = (float)rgba[pidx * 4 + 2] / 255.0f;
-											lm_eval_illumination(wp, wn, orig_rgb, rebake_opts, lights, light_count, 0, rgb);
-											rgba[pidx * 4 + 0] = lm_f2u8(orig_rgb[0] * (1.0f - blend) + rgb[0] * blend);
-											rgba[pidx * 4 + 1] = lm_f2u8(orig_rgb[1] * (1.0f - blend) + rgb[1] * blend);
-											rgba[pidx * 4 + 2] = lm_f2u8(orig_rgb[2] * (1.0f - blend) + rgb[2] * blend);
+											float cx = (float)x + 0.5f, cy = (float)y + 0.5f;
+											float w0 = lm_edge_fn(sx[1], sy[1], sx[2], sy[2], cx, cy) / area;
+											float w1 = lm_edge_fn(sx[2], sy[2], sx[0], sy[0], cx, cy) / area;
+											float w2 = lm_edge_fn(sx[0], sy[0], sx[1], sy[1], cx, cy) / area;
+											float wp[3], wn[3], rgb[3], nl;
+											int pidx;
+											if (w0 < -0.1f || w1 < -0.1f || w2 < -0.1f) continue;
+											w0 = lm_clampf(w0, 0.0f, 1.0f);
+											w1 = lm_clampf(w1, 0.0f, 1.0f);
+											w2 = lm_clampf(w2, 0.0f, 1.0f);
+											{
+												float ws = w0 + w1 + w2;
+												if (ws > 0.0001f) { w0 /= ws; w1 /= ws; w2 /= ws; }
+											}
+											for (k = 0; k < 3; k++)
+											{
+												wp[k] = pp[0][k] * w0 + pp[1][k] * w1 + pp[2][k] * w2;
+												wn[k] = nn[0][k] * w0 + nn[1][k] * w1 + nn[2][k] * w2;
+											}
+											nl = sqrtf(wn[0] * wn[0] + wn[1] * wn[1] + wn[2] * wn[2]);
+											if (nl > 0.0001f) { wn[0] /= nl; wn[1] /= nl; wn[2] /= nl; }
+											{
+												float orig_rgb[3];
+												pidx = y * w + x;
+												orig_rgb[0] = (float)orig_copy[pidx * 4 + 0] / 255.0f;
+												orig_rgb[1] = (float)orig_copy[pidx * 4 + 1] / 255.0f;
+												orig_rgb[2] = (float)orig_copy[pidx * 4 + 2] / 255.0f;
+												lm_eval_illumination(wp, wn, orig_rgb, rebake_opts, lights, light_count, 0, rgb);
+												cov[pidx] = 1;
+												rgba[pidx * 4 + 0] = lm_f2u8(orig_rgb[0] * (1.0f - blend) + rgb[0] * blend);
+												rgba[pidx * 4 + 1] = lm_f2u8(orig_rgb[1] * (1.0f - blend) + rgb[1] * blend);
+												rgba[pidx * 4 + 2] = lm_f2u8(orig_rgb[2] * (1.0f - blend) + rgb[2] * blend);
+											}
 										}
 									}
 								}
 							}
 						}
+						/* UV gutter dilation reading from snapshots so covered texel colors bleed cleanly without smearing */
+						{
+							int dil = rebake_opts->uv_dilation_px;
+							int it;
+							if (dil < 0) dil = 0;
+							if (dil > 12) dil = 12;
+							if (dil > 0)
+							{
+								uint8_t *cov_next = (uint8_t *)malloc(n_pix);
+								uint8_t *rgba_prev = (uint8_t *)malloc(n_pix * 4u);
+								if (cov_next && rgba_prev)
+								{
+									for (it = 0; it < dil; it++)
+									{
+										int py, px, any_filled = 0;
+										memcpy(cov_next, cov, n_pix);
+										memcpy(rgba_prev, rgba, n_pix * 4u);
+										for (py = 0; py < h; py++)
+										{
+											for (px = 0; px < w; px++)
+											{
+												int ci = py * w + px;
+												int sr = 0, sg = 0, sb = 0, cnt = 0, dy, dx;
+												if (cov[ci]) continue;
+												for (dy = -1; dy <= 1; dy++)
+												{
+													int ny = py + dy;
+													if (ny < 0 || ny >= h) continue;
+													for (dx = -1; dx <= 1; dx++)
+													{
+														int nx = px + dx, ni;
+														if (nx < 0 || nx >= w || (dx == 0 && dy == 0)) continue;
+														ni = ny * w + nx;
+														if (!cov[ni]) continue;
+														sr += (int)rgba_prev[ni * 4 + 0];
+														sg += (int)rgba_prev[ni * 4 + 1];
+														sb += (int)rgba_prev[ni * 4 + 2];
+														cnt++;
+													}
+												}
+												if (cnt > 0)
+												{
+													cov_next[ci] = 1;
+													rgba[ci * 4 + 0] = (uint8_t)(sr / cnt);
+													rgba[ci * 4 + 1] = (uint8_t)(sg / cnt);
+													rgba[ci * 4 + 2] = (uint8_t)(sb / cnt);
+													any_filled = 1;
+												}
+											}
+										}
+										memcpy(cov, cov_next, n_pix);
+										if (!any_filled) break;
+									}
+								}
+								free(cov_next);
+								free(rgba_prev);
+							}
+						}
 					}
+					free(orig_copy);
+					free(cov);
 				}
 			}
 
@@ -2125,13 +2198,14 @@ int openforge_lightmap_bake_into_ce(
 				memcpy(graded, rgba, (size_t)w * (size_t)h * 4u);
 
 			enc_sz = lm_total_mip_bytes(fmt, w, h, mips);
-			if (enc_sz > 0 && enc_sz <= px_sz)
+			if (enc_sz > 0)
 			{
 				encoded = (uint8_t *)malloc(enc_sz);
 				if (encoded)
 				{
 					lm_encode_bitmap_with_mips(graded, w, h, fmt, (uint16_t)(bflags & ~(1u << 3)), mips, encoded, enc_sz);
-					if (px_off + enc_sz <= out->size && enc_sz <= px_sz)
+					lm_w16(out->data + bd_foff + 0x0Eu, (uint16_t)(bflags & ~(1u << 3)));
+					if ((uint64_t)px_off + (uint64_t)enc_sz <= (uint64_t)out->size && enc_sz <= px_sz)
 					{
 						memcpy(out->data + px_off, encoded, enc_sz);
 					}
@@ -2463,7 +2537,7 @@ int openforge_lightmap_sync_dynamic_normals_ce(
 				lm_wf32(out->data + dl + 0x04u, ambient_color[1]);
 				lm_wf32(out->data + dl + 0x08u, ambient_color[2]);
 			}
-			if (lm_rs32(out->data + dl + 0x0Cu) > 0)
+			if ((int16_t)lm_r16(out->data + dl + (uint32_t)offsetof(struct render_lighting, distant_light_count)) > 0)
 			{
 				if (sun_color)
 				{
@@ -2478,15 +2552,19 @@ int openforge_lightmap_sync_dynamic_normals_ce(
 			if (shadow_color)
 			{
 				float ss = lm_clampf(shadow_strength, 0.0f, 1.0f);
-				lm_wf32(out->data + dl + 0x58u, shadow_color[0] * ss);
-				lm_wf32(out->data + dl + 0x5Cu, shadow_color[1] * ss);
-				lm_wf32(out->data + dl + 0x60u, shadow_color[2] * ss);
-				lm_wf32(out->data + dl + 0x64u, -dir_toward[0]);
-				lm_wf32(out->data + dl + 0x68u, -dir_toward[1]);
-				lm_wf32(out->data + dl + 0x6Cu, -dir_toward[2]);
+				uint32_t sv_off = (uint32_t)offsetof(struct render_lighting, shadow_vector);
+				uint32_t sc_off = (uint32_t)offsetof(struct render_lighting, shadow_color);
+				lm_wf32(out->data + dl + sv_off + 0u, -dir_toward[0]);
+				lm_wf32(out->data + dl + sv_off + 4u, -dir_toward[1]);
+				lm_wf32(out->data + dl + sv_off + 8u, -dir_toward[2]);
+				lm_wf32(out->data + dl + sc_off + 0u, shadow_color[0] * ss);
+				lm_wf32(out->data + dl + sc_off + 4u, shadow_color[1] * ss);
+				lm_wf32(out->data + dl + sc_off + 8u, shadow_color[2] * ss);
 			}
 		}
 
+		if (openforge_cb_active_is_mcc())
+			continue;
 		lms_cnt = lm_rs32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 0u);
 		lms_va = lm_r32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 4u);
 		if (lms_cnt <= 0 || lms_va < bsp_base_va) continue;

@@ -325,10 +325,7 @@ int openforge_debug_write_crash_report_ex(
 	int i, start;
 	static char const *const s_mode_names[4] = { "STANDARD MP", "CAMPAIGN", "FIREFIGHT", "ZOMBIES SURVIVAL" };
 
-	if (!s_dbg.initialized)
-		dbg_ensure_dir();
-	else
-		dbg_ensure_dir();
+	dbg_ensure_dir();
 
 #ifdef _WIN32
 	{
@@ -543,11 +540,11 @@ int openforge_debug_run_self_test(void)
 
 	openforge_debug_init();
 	openforge_debug_set_context("bloodgulch", 1, 2, 1);
-	openforge_debug_set_stage("v140_debug_test");
-	openforge_debug_log("TEST", "v140 synthetic breadcrumb");
-	if (!openforge_debug_write_crash_report_ex(NULL, "v140_synthetic_test", crash_path, sizeof(crash_path)) || !crash_path[0])
+	openforge_debug_set_stage("openforge_debug_self_test");
+	openforge_debug_log("TEST", "OpenForge debug self-test synthetic breadcrumb");
+	if (!openforge_debug_write_crash_report_ex(NULL, "openforge_debug_synthetic_test", crash_path, sizeof(crash_path)) || !crash_path[0])
 	{
-		fprintf(stderr, "OPENFORGE V140 DEBUG TEST FAIL: crash report write failed\n");
+		fprintf(stderr, "OPENFORGE DEBUG TEST FAIL: crash report write failed\n");
 		openforge_debug_shutdown();
 		return 0;
 	}
@@ -559,7 +556,7 @@ int openforge_debug_run_self_test(void)
 		size_t nr = fread(buf, 1, sizeof(buf) - 1u, f);
 		buf[nr] = '\0';
 		fclose(f);
-		has_log = (strstr(buf, "v140 synthetic breadcrumb") != NULL);
+		has_log = (strstr(buf, "OpenForge debug self-test synthetic breadcrumb") != NULL);
 	}
 	f = fopen(crash_path, "rb");
 	if (f)
@@ -567,9 +564,10 @@ int openforge_debug_run_self_test(void)
 		size_t nr = fread(buf, 1, sizeof(buf) - 1u, f);
 		buf[nr] = '\0';
 		fclose(f);
-		has_crash = (strstr(buf, "v140_synthetic_test") != NULL && strstr(buf, "bloodgulch") != NULL);
+		has_crash = (strstr(buf, "openforge_debug_synthetic_test") != NULL && strstr(buf, "bloodgulch") != NULL);
 	}
 	remove(crash_path);
-	printf("OPENFORGE V140 DEBUG TEST PASS: log=%d crash=%d (%s)\n", has_log, has_crash, crash_path);
+	printf("OPENFORGE DEBUG TEST %s: log=%d crash=%d (%s)\n",
+		(has_log && has_crash) ? "PASS" : "FAIL", has_log, has_crash, crash_path);
 	return (has_log && has_crash) ? 1 : 0;
 }

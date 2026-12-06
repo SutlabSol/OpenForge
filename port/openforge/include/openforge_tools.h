@@ -100,6 +100,15 @@ int openforge_tools_multiselect_toggle(int32_t live_idx);
 int openforge_tools_multiselect_count(void);
 int openforge_tools_multiselect_move_group(float dx, float dy, float dz, float dyaw);
 int openforge_tools_multiselect_delete_group(void);
+int openforge_tools_multiselect_bounds(float out_min[3], float out_max[3], float out_center[3]);
+int openforge_tools_multiselect_duplicate_group(float dx, float dy, float dz);
+
+/* Prefab Ghost Wireframe Preview */
+void openforge_tools_prefab_ghost_set(int prefab_index);
+int openforge_tools_prefab_ghost_index(void);
+void openforge_tools_prefab_ghost_set_yaw(float yaw);
+float openforge_tools_prefab_ghost_yaw(void);
+int openforge_tools_prefab_ghost_stamp_at(float ox, float oy, float oz);
 
 /* Prefabs (.oftpl) */
 void openforge_tools_scan_prefabs(void);

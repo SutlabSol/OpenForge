@@ -230,6 +230,7 @@ int openforge_profiles_open_github_pr_link(char const *profile_name, char const 
 void openforge_profiles_enter(int in_game);
 void openforge_profiles_exit(void);
 int openforge_profiles_active(void);
+int openforge_profiles_is_in_game(void);
 void openforge_profiles_set_tab(int tab);
 void openforge_profiles_update(float dt);
 void openforge_profiles_input(

@@ -23,7 +23,14 @@
 
 #define BCDEC_STATIC
 #define BCDEC_IMPLEMENTATION
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#endif
 #include "../../third_party/bcdec/bcdec.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 #define OF_MCC_BITM_MAX_ALLOC (128u * 1024u * 1024u)
 
@@ -245,6 +252,8 @@ int of_mcc_bitm_convert_to_ce(
 		width > 16384 || height > 16384 || depth > 512)
 		return 0;
 	if (type < 0 || type > 2)
+		return 0;
+	if (type != 1 && depth != 1)
 		return 0;
 	if (in_mipmap_count < 0 || in_mipmap_count > 13)
 		return 0;

@@ -8,7 +8,8 @@ from pathlib import Path
 
 
 def validate_ce_map(path: Path) -> str:
-    data = path.read_bytes()
+    with path.open("rb") as f:
+        data = f.read(0x800)
     if len(data) < 0x800 or data[:4] != b"daeh" or data[0x7FC:0x800] != b"toof":
         raise ValueError(f"{path}: invalid cache header/footer")
     ver = struct.unpack_from("<I", data, 4)[0]
@@ -39,7 +40,9 @@ def main() -> None:
                 side = mp.with_suffix(ext)
                 if side.is_file():
                     zf.write(side, f"custom_maps/{side.name}")
-        if args.ui_map and args.ui_map.is_file():
+        if args.ui_map is not None:
+            if not args.ui_map.is_file():
+                raise FileNotFoundError(f"Missing --ui-map file: {args.ui_map}")
             zf.write(args.ui_map, "maps/ui.map")
         zf.writestr(
             "README_INSTALL.txt",

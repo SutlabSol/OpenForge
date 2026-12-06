@@ -226,6 +226,12 @@ struct forge_map_blueprint_data
 
 /* ---------- prototypes */
 
+/* Active target virtual base/capacity accessors (CE 0x40440000 / 23 MiB vs MCC / 64 MiB) */
+uint32_t openforge_cb_active_tag_base(void);
+uint32_t openforge_cb_active_tag_capacity(void);
+int openforge_cb_active_is_mcc(void);
+void openforge_cb_set_active_target(uint32_t base_va, uint32_t capacity, int is_mcc);
+
 /* Exports a modified scenario map to custom_maps/<output_map_name>.map (.bmp, .txt) ("Save Copy As..." UI action) */
 int forge_export_scenario_map(
 	char const *base_map_path,

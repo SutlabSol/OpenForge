@@ -35,6 +35,8 @@ static int s_tools_init = 0;
 static int s_mirror_spawning = 0;
 static struct openforge_prefab s_prefabs[OF_TOOLS_MAX_PREFABS];
 static int s_prefab_count = 0;
+static int s_ghost_prefab_idx = -1;
+static float s_ghost_yaw = 0.0f;
 
 static char const *const s_sym_names[OF_SYM_COUNT] = {
 	"OFF", "MIRROR X", "MIRROR Y", "RADIAL 180"
@@ -71,6 +73,8 @@ struct openforge_tools_state const *openforge_tools_get(void)
 void openforge_tools_reset(void)
 {
 	s_tools_init = 0;
+	s_ghost_prefab_idx = -1;
+	s_ghost_yaw = 0.0f;
 	tools_ensure_init();
 }
 
@@ -255,18 +259,18 @@ int openforge_tools_multiselect_count(void)
 int openforge_tools_multiselect_move_group(float dx, float dy, float dz, float dyaw)
 {
 	int i, moved = 0;
-	float cx = 0.0f, cy = 0.0f, cz = 0.0f;
+	float cx = 0.0f, cy = 0.0f;
 	float c = cosf(dyaw), s = sinf(dyaw);
 	tools_ensure_init();
 
 	for (i = 0; i < s_tools.selected_count; i++)
 	{
 		int32_t idx = s_tools.selected[i];
-		if (idx >= 0 && idx < g_forge.live_instance_count && g_forge.live_instances[idx].active)
+		if (idx >= 0 && idx < g_forge.live_instance_count &&
+			g_forge.live_instances[idx].active && !g_forge.live_instances[idx].locked)
 		{
 			cx += g_forge.live_instances[idx].x;
 			cy += g_forge.live_instances[idx].y;
-			cz += g_forge.live_instances[idx].z;
 			moved++;
 		}
 	}
@@ -274,10 +278,12 @@ int openforge_tools_multiselect_move_group(float dx, float dy, float dz, float d
 	cx /= (float)moved;
 	cy /= (float)moved;
 
+	openforge_3d_history_begin_group();
 	for (i = 0; i < s_tools.selected_count; i++)
 	{
 		int32_t idx = s_tools.selected[i];
-		if (idx >= 0 && idx < g_forge.live_instance_count && g_forge.live_instances[idx].active)
+		if (idx >= 0 && idx < g_forge.live_instance_count &&
+			g_forge.live_instances[idx].active && !g_forge.live_instances[idx].locked)
 		{
 			struct forge_live_instance const *inst = &g_forge.live_instances[idx];
 			float rx = inst->x - cx;
@@ -285,9 +291,10 @@ int openforge_tools_multiselect_move_group(float dx, float dy, float dz, float d
 			float nx = cx + (rx * c - ry * s) + dx;
 			float ny = cy + (rx * s + ry * c) + dy;
 			float nz = inst->z + dz;
-			forge_3d_move_instance(idx, nx, ny, nz, inst->yaw + dyaw, inst->pitch, inst->roll, 1);
+			openforge_3d_move_instance_undoable(idx, nx, ny, nz, inst->yaw + dyaw, inst->pitch, inst->roll);
 		}
 	}
+	openforge_3d_history_end_group();
 	return moved;
 }
 
@@ -295,17 +302,136 @@ int openforge_tools_multiselect_delete_group(void)
 {
 	int i, deleted = 0;
 	tools_ensure_init();
+	openforge_3d_history_begin_group();
 	for (i = 0; i < s_tools.selected_count; i++)
 	{
 		int32_t idx = s_tools.selected[i];
-		if (idx >= 0 && idx < g_forge.live_instance_count && g_forge.live_instances[idx].active)
+		if (idx >= 0 && idx < g_forge.live_instance_count &&
+			g_forge.live_instances[idx].active && !g_forge.live_instances[idx].locked)
 		{
 			forge_3d_delete_instance(idx, 1);
 			deleted++;
 		}
 	}
+	openforge_3d_history_end_group();
 	s_tools.selected_count = 0;
 	return deleted;
+}
+
+int openforge_tools_multiselect_bounds(float out_min[3], float out_max[3], float out_center[3])
+{
+	int i, count = 0;
+	float bmin[3], bmax[3];
+	tools_ensure_init();
+	bmin[0] = bmin[1] = bmin[2] = 0.0f;
+	bmax[0] = bmax[1] = bmax[2] = 0.0f;
+	for (i = 0; i < s_tools.selected_count; i++)
+	{
+		int32_t idx = s_tools.selected[i];
+		if (idx >= 0 && idx < g_forge.live_instance_count && g_forge.live_instances[idx].active)
+		{
+			struct forge_live_instance const *inst = &g_forge.live_instances[idx];
+			if (count == 0)
+			{
+				bmin[0] = bmax[0] = inst->x;
+				bmin[1] = bmax[1] = inst->y;
+				bmin[2] = bmax[2] = inst->z;
+			}
+			else
+			{
+				if (inst->x < bmin[0]) bmin[0] = inst->x;
+				if (inst->y < bmin[1]) bmin[1] = inst->y;
+				if (inst->z < bmin[2]) bmin[2] = inst->z;
+				if (inst->x > bmax[0]) bmax[0] = inst->x;
+				if (inst->y > bmax[1]) bmax[1] = inst->y;
+				if (inst->z > bmax[2]) bmax[2] = inst->z;
+			}
+			count++;
+		}
+	}
+	if (count == 0)
+		return 0;
+	if (out_min) { out_min[0] = bmin[0]; out_min[1] = bmin[1]; out_min[2] = bmin[2]; }
+	if (out_max) { out_max[0] = bmax[0]; out_max[1] = bmax[1]; out_max[2] = bmax[2]; }
+	if (out_center)
+	{
+		out_center[0] = (bmin[0] + bmax[0]) * 0.5f;
+		out_center[1] = (bmin[1] + bmax[1]) * 0.5f;
+		out_center[2] = (bmin[2] + bmax[2]) * 0.5f;
+	}
+	return count;
+}
+
+int openforge_tools_multiselect_duplicate_group(float dx, float dy, float dz)
+{
+	int32_t new_sel[OF_TOOLS_MAX_MULTISELECT];
+	int new_cnt = 0;
+	int i;
+	tools_ensure_init();
+	if (s_tools.selected_count <= 0)
+		return 0;
+	openforge_3d_history_begin_group();
+	for (i = 0; i < s_tools.selected_count && new_cnt < OF_TOOLS_MAX_MULTISELECT; i++)
+	{
+		int32_t idx = s_tools.selected[i];
+		if (idx >= 0 && idx < g_forge.live_instance_count && g_forge.live_instances[idx].active)
+		{
+			struct forge_live_instance const *inst = &g_forge.live_instances[idx];
+			int32_t ni;
+			g_forge_next_spawn_scale = inst->scale;
+			s_mirror_spawning = 1;
+			ni = forge_3d_spawn_object_at(
+				inst->group_tag, inst->tag_path, inst->source_cache_id,
+				inst->x + dx, inst->y + dy, inst->z + dz,
+				inst->yaw, inst->pitch, inst->roll, inst->team_designator, 1);
+			s_mirror_spawning = 0;
+			g_forge_next_spawn_scale = 0.0f;
+			if (ni >= 0)
+				new_sel[new_cnt++] = ni;
+		}
+	}
+	openforge_3d_history_end_group();
+	if (new_cnt > 0)
+	{
+		memcpy(s_tools.selected, new_sel, (size_t)new_cnt * sizeof(new_sel[0]));
+		s_tools.selected_count = new_cnt;
+		forge_set_status("Duplicated %d selected objects", new_cnt);
+	}
+	return new_cnt;
+}
+
+void openforge_tools_prefab_ghost_set(int prefab_index)
+{
+	tools_ensure_init();
+	if (prefab_index < 0 || prefab_index >= s_prefab_count || !s_prefabs[prefab_index].active)
+		s_ghost_prefab_idx = -1;
+	else
+		s_ghost_prefab_idx = prefab_index;
+}
+
+int openforge_tools_prefab_ghost_index(void)
+{
+	if (s_ghost_prefab_idx < 0 || s_ghost_prefab_idx >= s_prefab_count || !s_prefabs[s_ghost_prefab_idx].active)
+		return -1;
+	return s_ghost_prefab_idx;
+}
+
+void openforge_tools_prefab_ghost_set_yaw(float yaw)
+{
+	s_ghost_yaw = yaw;
+}
+
+float openforge_tools_prefab_ghost_yaw(void)
+{
+	return s_ghost_yaw;
+}
+
+int openforge_tools_prefab_ghost_stamp_at(float ox, float oy, float oz)
+{
+	int idx = openforge_tools_prefab_ghost_index();
+	if (idx < 0)
+		return 0;
+	return openforge_tools_stamp_prefab(idx, ox, oy, oz, s_ghost_yaw);
 }
 
 /* ---------- Prefabs (.oftpl) */
@@ -536,6 +662,7 @@ int openforge_tools_stamp_prefab(int prefab_index, float ox, float oy, float oz,
 	if (!pf || !pf->active) return 0;
 
 	openforge_tools_multiselect_clear();
+	openforge_3d_history_begin_group();
 	for (i = 0; i < pf->item_count; i++)
 	{
 		struct openforge_prefab_item const *it = &pf->items[i];
@@ -554,6 +681,7 @@ int openforge_tools_stamp_prefab(int prefab_index, float ox, float oy, float oz,
 			spawned++;
 		}
 	}
+	openforge_3d_history_end_group();
 	forge_set_status("Stamped Prefab '%s' (%d items)", pf->name, spawned);
 	return spawned;
 }
@@ -657,6 +785,7 @@ int openforge_tools_scatter_burst_aim(void)
 		cz = g_forge.cam_z;
 	}
 
+	openforge_3d_history_begin_group();
 	for (i = 0; i < s_tools.scatter_count; i++)
 	{
 		float ang = tools_rand01(&s_tools.scatter_seed) * 6.2831853f;
@@ -679,6 +808,7 @@ int openforge_tools_scatter_burst_aim(void)
 		g_forge_next_spawn_scale = 0.0f;
 		if (live_idx >= 0) placed++;
 	}
+	openforge_3d_history_end_group();
 	forge_set_status("Scattered %d x '%s' (r=%.1f)", placed, tag_path, s_tools.scatter_radius);
 	return placed;
 }

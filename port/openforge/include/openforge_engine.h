@@ -158,7 +158,12 @@ enum forge_ui_modal
 	_forge_modal_mission_studio,
 	_forge_modal_phase6_studio,
 	_forge_modal_tag_browser,
-	_forge_modal_script_profiles
+	_forge_modal_script_profiles,
+	_forge_modal_transform_group,
+	_forge_modal_outliner,
+	_forge_modal_autosave_recovery,
+	_forge_modal_variant_tuner,
+	_forge_modal_coop_wiring
 };
 
 enum forge_palette_category
@@ -344,6 +349,19 @@ struct forge_live_instance
 	players come near, nor by a melee hit (forge_3d_closed_door_*); saved as
 	OBJECT_CLOSED_DOOR, sent as !FC: */
 	uint8_t closed_door;
+/* Grab lease owner encoding in struct forge_live_instance.net_grab_owner.
+ * 0 = unowned, 1 = host local hold, >= 2 = remote client machine (m + 2). */
+#define OF_GRAB_OWNER_NONE          0
+#define OF_GRAB_OWNER_HOST          1
+#define OF_GRAB_OWNER_CLIENT(m)     ((int8_t)((m) + 2))
+#define OF_GRAB_OWNER_IS_CLIENT(e)  ((int)(e) >= 2)
+#define OF_GRAB_OWNER_CLIENT_IDX(e) ((int)(e) - 2)
+
+	uint8_t locked;
+	uint8_t net_pad;
+	int8_t net_grab_owner;     /* OF_GRAB_OWNER_NONE, _HOST, or _CLIENT(machine) */
+	uint32_t net_grab_ms;      /* Host timestamp when grab lease was acquired/refreshed */
+	uint32_t net_edit_seq;     /* Host monotonic authoritative edit counter */
 	uint16_t gametype_flags;   /* 0 = All Modes, bit0=CTF, bit1=Slayer, bit2=Oddball, bit3=KOTH, bit4=Race */
 	int16_t netgame_flag_type; /* Scenario netgame_flag type (6=tele_from, 7=tele_to, 8=hill, 2=oddball, 0=ctf) or -1 */
 	int16_t team_designator;   /* Reference/Channel ID or Team Index */
@@ -857,6 +875,9 @@ void forge_apply_host_player_monitor_state(int player_abs_idx, int is_monitor, f
 int32_t forge_3d_adopt_or_find_object_instance(long object_index);
 void forge_init_map_scenario_entities(void);
 void forge_3d_reset_session_tracking(void);
+void forge_3d_clear_live_preview(void);
+struct object_datum;
+int forge_item_is_owned_by_unit(struct object_datum const *obj);
 void forge_cancel_or_release_held_item(void);
 int forge_has_held_item_to_cancel(void);
 /* the undo history (moves, turns, properties, placings; UNDO/REDO in MAP
@@ -910,6 +931,21 @@ extern float g_forge_next_spawn_scale;
 /* the next object spawned is a vehicle set to ALWAYS SPAWN (read and cleared
 by forge_3d_spawn_object_at_slot) */
 extern int g_forge_next_spawn_always;
+enum openforge_coop_perm
+{
+	OF_PERM_FULL = 0,
+	OF_PERM_BUILD_MOVE = 1,
+	OF_PERM_VIEW_ONLY = 2
+};
+
+int openforge_net_get_machine_perm(int machine_index);
+void openforge_net_set_machine_perm(int machine_index, int perm);
+int openforge_net_host_only_delete_bake(void);
+void openforge_net_set_host_only_delete_bake(int host_only);
+void forge_network_send_lock(int32_t live_idx, int locked);
+void forge_network_send_grab_lease(int32_t live_idx, int acquiring);
+int openforge_network_run_coop_sync_self_test(char *err, size_t err_cap);
+void forge_network_send_env_sync(void);
 void forge_network_send_ai_spawn(int32_t live_idx);
 int forge_network_intercept_chat_packet(long machine_index, char const *text, int is_from_client_to_host);
 void forge_network_pre_handle_object_changes(void const *entries, short count);
@@ -939,6 +975,44 @@ int forge_snap_points_read_stock_bounds(uint32_t group_tag, char const *tag_path
 /* Object Properties' SNAP POINTS row (openforge_hooks.c) */
 int forge_snap_tag_layout_step(uint32_t group_tag, char const *tag_path, int dir);
 void forge_snap_tag_layout_text(uint32_t group_tag, char const *tag_path, char *text, size_t text_size);
+
+/* ---------- v1.9.0 Transform Gizmo, Atomic History Groups, Bookmarks, Locks & Autosave */
+void openforge_3d_history_begin_group(void);
+void openforge_3d_history_end_group(void);
+void openforge_3d_move_instance_undoable(int32_t live_idx, float x, float y, float z, float yaw, float pitch, float roll);
+void openforge_3d_render_world_overlay(void);
+int openforge_3d_bookmarks_write_ofproj(FILE *f);
+int openforge_3d_bookmarks_parse_ofproj(char const *line);
+int openforge_3d_locked_write_ofproj(FILE *f);
+int openforge_3d_locked_parse_ofproj(char const *line);
+void openforge_3d_apply_pending_locks(void);
+int openforge_3d_set_locked(int32_t live_idx, int locked, int broadcast_net);
+void forge_3d_rollback_rejected_grab(int32_t target_idx);
+void openforge_3d_camera_jump_to(float x, float y, float z, float yaw, float pitch);
+void openforge_variant_tuner_open(int variant_idx);
+void openforge_coop_wiring_open(void);
+int openforge_autosave_tick(float dt);
+void openforge_autosave_unlock_clean(void);
+int openforge_autosave_check_crash_recovery(void);
+
+/* v1.10.0 Gizmo Ray Picking, Rotation Snap & Alignment Guides */
+int openforge_gizmo_pick_axis_math(
+	float const cam_pos[3],
+	float const cam_fwd[3],
+	float const orig[3],
+	float const basis[3][3],
+	float axis_len,
+	float sin_tol);
+float openforge_gizmo_snap_angle_rad(float rad, float step_deg);
+int openforge_gizmo_compute_align_snap(
+	float pos[3],
+	float const (*neighbors)[3],
+	int count,
+	float guide_tol,
+	float snap_tol,
+	int out_hit[3],
+	float out_ref[3][3]);
+int openforge_gizmo_run_self_test(void);
 
 #undef GetAsyncKeyState
 #define GetAsyncKeyState(vk) forge_key_state(vk)
