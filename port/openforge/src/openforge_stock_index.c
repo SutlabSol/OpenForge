@@ -35,7 +35,7 @@ lazy single-map donor reader.
 #undef fseek
 #undef ftell
 
-#include "zlib.h"
+#include "zlib_prefixed.h"
 
 #define OFSI_CACHE_MAGIC        0x4953464Fu /* 'OFSI' */
 #define OFSI_CACHE_VERSION      6u

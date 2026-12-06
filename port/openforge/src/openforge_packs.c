@@ -15,9 +15,9 @@
 #include "openforge_stock_index.h"
 #include "openforge_packs.h"
 #include "../../linux/game/mcc_cache.h"
-#include "../../linux/game/mcc_sha256.h"
+#include "../../linux/src/sha256.h"
 #include "../../linux/game/tag_schema.h"
-#include "zlib.h"
+#include "zlib_prefixed.h"
 
 #include <ctype.h>
 #include <direct.h>
@@ -1406,7 +1406,7 @@ static int pk_load_ofpack_internal(
 	uint8_t *raw = NULL;
 	uint32_t sz = 0;
 	uint32_t magic, ver, man_off, man_sz, chk_off, chk_cnt, ent_off, ent_cnt;
-	struct mcc_sha256 sha;
+	struct sha256 sha;
 	uint8_t digest[32];
 	struct openforge_pack_info *pk;
 	uint8_t *chunk_stock_skip = NULL;
@@ -1447,9 +1447,9 @@ static int pk_load_ofpack_internal(
 		return 0;
 	}
 
-	mcc_sha256_begin(&sha);
-	mcc_sha256_add(&sha, raw + OF_PACK_HEADER_BYTES, (int)(sz - OF_PACK_HEADER_BYTES));
-	mcc_sha256_end(&sha, digest);
+	sha256_begin(&sha);
+	sha256_add(&sha, raw + OF_PACK_HEADER_BYTES, (int)(sz - OF_PACK_HEADER_BYTES));
+	sha256_end(&sha, digest);
 	if (memcmp(digest, raw + 64u, 32u) != 0)
 	{
 		free(raw);
@@ -1969,7 +1969,7 @@ int openforge_packs_export_selection(
 	char manifest[512];
 	uint32_t man_sz, chk_off, ent_off, blob_off, total_sz, ent_cnt = 1u;
 	uint8_t *buf;
-	struct mcc_sha256 sha;
+	struct sha256 sha;
 	uint8_t digest[32];
 	char payload_str[256];
 	uint32_t payload_raw_sz, payload_crc;
@@ -2079,9 +2079,9 @@ int openforge_packs_export_selection(
 		memcpy(buf + blob_off, comp_buf, comp_len);
 	free(comp_buf);
 
-	mcc_sha256_begin(&sha);
-	mcc_sha256_add(&sha, buf + OF_PACK_HEADER_BYTES, (int)(total_sz - OF_PACK_HEADER_BYTES));
-	mcc_sha256_end(&sha, digest);
+	sha256_begin(&sha);
+	sha256_add(&sha, buf + OF_PACK_HEADER_BYTES, (int)(total_sz - OF_PACK_HEADER_BYTES));
+	sha256_end(&sha, digest);
 	memcpy(buf + 64u, digest, 32u);
 
 	snprintf(full_path, sizeof(full_path), "OpenForge\\packs\\%s-v1.0.0.ofpack", pid);

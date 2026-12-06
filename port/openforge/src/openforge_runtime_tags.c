@@ -7466,9 +7466,6 @@ static long load_native_ocetags_package_runtime(
 
 #define OCETAGS_COMPRESSED_MAGIC 0x5A45434Fu /* 'OCEZ' */
 
-#undef compress2
-extern int compress2(Bytef *dest, uLongf *destLen, const Bytef *source, uLong sourceLen, int level);
-
 static uint8_t *forge_read_and_decompress_ocetags_file(char const *path, size_t *out_len, int *out_was_compressed)
 {
 	FILE *fp;

@@ -33,7 +33,7 @@ extern unsigned long port_tag_profiles_tag_group(long profile, long tag);
 extern char const *port_tag_profiles_tag_name(long profile, long tag);
 #include "mcc_cache.h"
 #include "mcc_cache_format.h"
-#include "mcc_sha256.h"
+#include "../../linux/src/sha256.h"
 #include "cache_file_formats.h"
 #include "openforge_xbox_to_ce.h"
 #include "tag_schema.h"
@@ -1325,16 +1325,16 @@ static void cb_reset_deferred_media(void)
 
 static void cb_alloc_deferred_media(uint8_t const *bytes, uint32_t size, uint32_t align, uint32_t field_foff)
 {
-	struct mcc_sha256 sha;
+	struct sha256 sha;
 	uint32_t rel_off;
 	uint8_t digest[32];
 	uint32_t eff_align = align ? align : 1u;
 	int i;
 	if (!bytes || size == 0 || s_cb_media_patch_count >= CB_MAX_MEDIA_PATCHES)
 		return;
-	mcc_sha256_begin(&sha);
-	mcc_sha256_add(&sha, bytes, (int)size);
-	mcc_sha256_end(&sha, digest);
+	sha256_begin(&sha);
+	sha256_add(&sha, bytes, (int)size);
+	sha256_end(&sha, digest);
 	for (i = 0; i < s_cb_media_unique_count; i++)
 	{
 		if (s_cb_media_uniques[i].size == size &&

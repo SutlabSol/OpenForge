@@ -9,7 +9,7 @@
 #include "tomlc17.h"
 #include "monocypher-ed25519.h"
 #include "update.h"
-#include "../../linux/game/mcc_sha256.h"
+#include "../../linux/src/sha256.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -31,12 +31,12 @@ static void pio_copy_str(char *dst, size_t cap, char const *src)
 void of_prof_io_sha256_hex(void const *data, size_t len, char out_hex[65])
 {
 	static char const hex[] = "0123456789abcdef";
-	struct mcc_sha256 ctx;
+	struct sha256 ctx;
 	unsigned char digest[32];
 	size_t i;
 
 	memset(out_hex, 0, 65);
-	mcc_sha256_begin(&ctx);
+	sha256_begin(&ctx);
 	if (data && len > 0)
 	{
 		size_t off = 0;
@@ -45,11 +45,11 @@ void of_prof_io_sha256_hex(void const *data, size_t len, char out_hex[65])
 			size_t chunk = len - off;
 			if (chunk > (1u << 20))
 				chunk = (1u << 20);
-			mcc_sha256_add(&ctx, (unsigned char const *)data + off, (int)chunk);
+			sha256_add(&ctx, (unsigned char const *)data + off, (int)chunk);
 			off += chunk;
 		}
 	}
-	mcc_sha256_end(&ctx, digest);
+	sha256_end(&ctx, digest);
 	for (i = 0; i < 32; i++)
 	{
 		out_hex[i * 2 + 0] = hex[(digest[i] >> 4) & 0x0F];

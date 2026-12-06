@@ -20,7 +20,7 @@ map transcoder and strict OpenCE validator.
 #include "memory/data.h"
 #include "custom_edition_cache.h"
 #include "tag_schema.h"
-#include "zlib.h"
+#include "zlib_prefixed.h"
 #include "openforge_xbox_to_ce.h"
 
 extern long hud_hires_find_xbox_asset(

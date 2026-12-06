@@ -15,7 +15,7 @@
 #include "openforge_packs.h"
 #include "openforge_tools.h"
 #include "openforge_preflight.h"
-#include "zlib.h"
+#include "zlib_prefixed.h"
 
 #include <direct.h>
 #include <stdio.h>

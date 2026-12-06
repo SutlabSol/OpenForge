@@ -21,6 +21,8 @@ FORBIDDEN_VANILLA_ROOT_FILES = {
     "credits.md",
     "openforge_markers.bin",
     "openforge.toml",
+    "talking-timer.bin",
+    "talking-timer-voice-LICENSE.txt",
 }
 
 FORBIDDEN_STANDALONE_ENTRIES = {
@@ -49,7 +51,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.11.1"
+    return "1.12.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -67,6 +69,9 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.12.0:\n"
+        "- Synced Engine Base to OpenCE main (cda675c8): Modern Shadows with adjustable sun shadow detail range and firing/outline fixes, Custom Edition HD HUD artwork & corrected ammo counter spacing, independent reticle scaling, DualSense adaptive triggers & lightbar, Talking Timer voice cues (talking-timer.bin), compressed map-sharing transfers, and 4K redrawn main menu Halo logo\n"
+        "- OpenForge Engine Parity: migrated hashing & compression to upstream unified SHA-256 and prefixed zlib 1.3.2, kept OpenForge's main menu & PC-menu lock aligned with upstream's menu switcher, and updated live texture invalidation for upstream's texture lookup cache\n\n"
         "New in v1.11.1:\n"
         "- Synced Engine Base to OpenCE main (f31a6545): integrated latest upstream updates cleanly\n"
         "- Hardened CE & MCC Map Export, Tag GC & Loose 'blam' Pipeline: fixed atomic Xbox virtual path saves, MCC sound/bitmap/BSP rebasing, external resource-map guards, Tag GC syntax/closure/extent tracking, and pack extract/replace safety\n"
@@ -265,6 +270,12 @@ def build_standalone_zip(out_zip: Path) -> None:
         raise FileNotFoundError(f"Missing required runtime DLL: {sdl_dll}")
     brokers = _resolve_runtime_file("brokers.txt", ROOT / "port/assets/network/brokers.txt")
     masters = _resolve_runtime_file("masters.txt", ROOT / "port/assets/network/masters.txt")
+    talking_timer = BUILD_WIN / "talking-timer.bin"
+    if not talking_timer.is_file():
+        raise FileNotFoundError(f"Missing required standalone talking timer pack: {talking_timer}")
+    talking_timer_license = ROOT / "port/assets/sound/talking_timer/LICENSE"
+    if not talking_timer_license.is_file():
+        raise FileNotFoundError(f"Missing required talking timer license: {talking_timer_license}")
 
     root_docs = {}
     for doc_name in ("README.md", "LICENSE", "AUTHORS.md"):
@@ -287,6 +298,8 @@ def build_standalone_zip(out_zip: Path) -> None:
         zf.write(sdl_dll, "SDL3.dll")
         zf.write(brokers, "brokers.txt")
         zf.write(masters, "masters.txt")
+        zf.write(talking_timer, "talking-timer.bin")
+        zf.write(talking_timer_license, "talking-timer-voice-LICENSE.txt")
         for doc_name, doc_path in root_docs.items():
             zf.write(doc_path, doc_name)
         _write_openforge_runtime_tree(zf, markers, ver, readme_header)
@@ -294,7 +307,7 @@ def build_standalone_zip(out_zip: Path) -> None:
     with zipfile.ZipFile(out_zip, "r") as zf:
         names = set(zf.namelist())
         _verify_openforge_runtime_tree(names)
-        for req in ("SDL3.dll", "brokers.txt", "masters.txt", "README.md", "LICENSE", "AUTHORS.md"):
+        for req in ("SDL3.dll", "brokers.txt", "masters.txt", "talking-timer.bin", "talking-timer-voice-LICENSE.txt", "README.md", "LICENSE", "AUTHORS.md"):
             assert req in names, f"Standalone archive missing {req}"
         forbidden_present = sorted(names & FORBIDDEN_STANDALONE_ENTRIES)
         assert not forbidden_present, f"Standalone archive contains forbidden files: {forbidden_present}"
