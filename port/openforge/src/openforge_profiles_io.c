@@ -82,6 +82,12 @@ int of_prof_io_sha256_file_hex(char const *path, char out_hex[65])
 		return 0;
 	}
 	nr = fread(buf, 1, (size_t)sz, f);
+	if (nr != (size_t)sz || ferror(f))
+	{
+		free(buf);
+		fclose(f);
+		return 0;
+	}
 	fclose(f);
 	of_prof_io_sha256_hex(buf, nr, out_hex);
 	free(buf);
@@ -224,6 +230,11 @@ int of_prof_io_parse_buf(char const *data, size_t len, struct openforge_profile 
 				pm->float_step = (std.type == TOML_FP64) ? (float)std.u.fp64 : ((std.type == TOML_INT64) ? (float)std.u.int64 : 0.5f);
 				if (pm->float_step <= 0.0f) pm->float_step = 0.5f;
 				pm->float_def = (dd.type == TOML_FP64) ? (float)dd.u.fp64 : ((dd.type == TOML_INT64) ? (float)dd.u.int64 : pm->float_min);
+				if (pm->float_max >= pm->float_min)
+				{
+					if (pm->float_def < pm->float_min) pm->float_def = pm->float_min;
+					if (pm->float_def > pm->float_max) pm->float_def = pm->float_max;
+				}
 			}
 			else if (td.type == TOML_STRING && _stricmp(td.u.s, "bool") == 0)
 			{
@@ -414,6 +425,14 @@ int of_prof_io_parse_file(char const *path, struct openforge_profile *out_prof, 
 		return 0;
 	}
 	nr = fread(buf, 1, (size_t)sz, f);
+	if (nr != (size_t)sz || ferror(f))
+	{
+		free(buf);
+		fclose(f);
+		if (err && err_sz > 0)
+			snprintf(err, err_sz, "read error in %s", path);
+		return 0;
+	}
 	fclose(f);
 	buf[nr] = '\0';
 

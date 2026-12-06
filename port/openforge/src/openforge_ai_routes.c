@@ -42,7 +42,7 @@ static struct
 	int32_t first;
 	int32_t second;
 	float x, y, z;
-} s_follow = { -1, -1 };
+} s_follow = { -1, -1, 0.0f, 0.0f, 0.0f };
 
 /* ---------- private code */
 

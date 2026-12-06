@@ -729,6 +729,29 @@ int mcc_forge_browser_read_media(
     return mcc_runtime_read(rt, (uint32_t)offset, (uint32_t)bytes, out) ? 1 : 0;
 }
 
+int mcc_forge_browser_read_sound_media(
+    struct mcc_runtime *rt,
+    char const *tag_name,
+    unsigned long pitch_range_index,
+    unsigned long perm_index,
+    int is_external,
+    unsigned long offset,
+    unsigned long bytes,
+    void *out)
+{
+    if (!rt || !out || bytes == 0u)
+        return 0;
+    if (is_external)
+    {
+        char rname[280], gname[280];
+        char const *nm = (tag_name && tag_name[0]) ? tag_name : "tag";
+        snprintf(rname, sizeof(rname), "%s__%lu__%lu", nm, pitch_range_index, perm_index);
+        snprintf(gname, sizeof(gname), "%s__permutations", nm);
+        return mcc_resources_read(rt, 2u, rname, (uint32_t)offset, (uint32_t)bytes, out, gname) ? 1 : 0;
+    }
+    return mcc_runtime_read(rt, (uint32_t)offset, (uint32_t)bytes, out) ? 1 : 0;
+}
+
 void const *mcc_forge_browser_bitmap_pixels(struct mcc_runtime *rt, struct bitmap_data const *bitmap, unsigned long *bytes, int *coverage)
 {
     uint32_t size = 0;

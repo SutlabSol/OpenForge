@@ -403,9 +403,9 @@ void openforge_profiles_scan(int force)
 	pr_verify_and_load_catalog();
 
 	s_pr.installed_count = 0;
+	pr_scan_dir("OpenForge\\profiles\\custom", 1);
 	pr_scan_dir("OpenForge\\profiles", 0);
 	pr_scan_dir("OpenForge\\profiles\\hub", 0);
-	pr_scan_dir("OpenForge\\profiles\\custom", 1);
 
 	for (ci = 0; ci < s_pr.catalog_count; ci++)
 	{
@@ -793,7 +793,7 @@ int openforge_profiles_apply_starter_kit(void)
 	return applied;
 }
 
-static void pr_format_token(
+static int pr_format_token(
 	struct openforge_profile const *p,
 	char const *tok,
 	char *val,
@@ -802,7 +802,7 @@ static void pr_format_token(
 	int i;
 	val[0] = '\0';
 	if (!p || !tok || !tok[0])
-		return;
+		return 0;
 
 	for (i = 0; i < p->param_count; i++)
 	{
@@ -812,7 +812,7 @@ static void pr_format_token(
 			if (pm->type == OF_PPARAM_INT)
 				snprintf(val, val_cap, "%d", pm->cur_int);
 			else if (pm->type == OF_PPARAM_FLOAT)
-				snprintf(val, val_cap, "%.2f", (double)pm->cur_float);
+				snprintf(val, val_cap, "%.3f", (double)pm->cur_float);
 			else if (pm->type == OF_PPARAM_BOOL)
 				snprintf(val, val_cap, "%d", pm->cur_bool ? 1 : 0);
 			else if (pm->type == OF_PPARAM_ENUM)
@@ -820,7 +820,7 @@ static void pr_format_token(
 				int idx = (pm->cur_enum >= 0 && pm->cur_enum < pm->enum_count) ? pm->cur_enum : 0;
 				snprintf(val, val_cap, "%s", pm->enum_opts[idx]);
 			}
-			return;
+			return 1;
 		}
 		{
 			char idx_key[48];
@@ -828,7 +828,7 @@ static void pr_format_token(
 			if (pm->type == OF_PPARAM_ENUM && _stricmp(idx_key, tok) == 0)
 			{
 				snprintf(val, val_cap, "%d", pm->cur_enum);
-				return;
+				return 1;
 			}
 		}
 	}
@@ -837,24 +837,30 @@ static void pr_format_token(
 	{
 		char const *mn = forge_get_active_map_name();
 		snprintf(val, val_cap, "%s", (mn && mn[0]) ? mn : "bloodgulch");
+		return 1;
 	}
 	else if (_stricmp(tok, "author") == 0)
 	{
 		openforge_profiles_get_active_author(val, val_cap);
+		return 1;
 	}
 	else if (_stricmp(tok, "profile_id") == 0)
 	{
 		snprintf(val, val_cap, "%s", p->id);
+		return 1;
 	}
 	else if (_stricmp(tok, "profile_name") == 0)
 	{
 		snprintf(val, val_cap, "%s", p->name);
+		return 1;
 	}
 	else if (_stricmp(tok, "wave_count") == 0)
 	{
 		struct openforge_mission_state const *ms = openforge_mission_get();
 		snprintf(val, val_cap, "%d", ms->wave_count);
+		return 1;
 	}
+	return 0;
 }
 
 static size_t pr_expand_template(
@@ -883,20 +889,21 @@ static size_t pr_expand_template(
 				size_t rlen;
 				memcpy(key, tmpl + i + 2, klen);
 				key[klen] = '\0';
-				pr_format_token(p, key, rep, sizeof(rep));
-				if (rep[0])
+				if (!pr_format_token(p, key, rep, sizeof(rep)))
 				{
-					rlen = strlen(rep);
-					if (o + rlen >= out_cap)
-					{
-						if (err) snprintf(err, err_sz, "profile script expansion overflow");
-						return 0;
-					}
-					memcpy(out + o, rep, rlen);
-					o += rlen;
-					i = (size_t)((end + 2) - tmpl);
-					continue;
+					if (err) snprintf(err, err_sz, "unknown template token '{{%s}}'", key);
+					return 0;
 				}
+				rlen = strlen(rep);
+				if (o + rlen >= out_cap)
+				{
+					if (err) snprintf(err, err_sz, "profile script expansion overflow");
+					return 0;
+				}
+				memcpy(out + o, rep, rlen);
+				o += rlen;
+				i = (size_t)((end + 2) - tmpl);
+				continue;
 			}
 		}
 		if (o + 1 >= out_cap)
@@ -1122,10 +1129,12 @@ int openforge_profiles_run_preflight_file(
 	return out->passed;
 }
 
-int openforge_profiles_export_current(
+static int pr_export_internal(
 	char const *name,
 	char const *id,
 	char const *category,
+	char const *override_path,
+	int scan_after,
 	char *out_path,
 	size_t out_path_sz,
 	char *err,
@@ -1136,10 +1145,12 @@ int openforge_profiles_export_current(
 	char author[48], clean_id[64], clean_name[64], cat[24];
 	char path[300], *hsc_buf;
 	FILE *f;
-	int i;
+	int i, write_err;
 
 	pr_ensure_dirs();
 	openforge_profiles_get_active_author(author, sizeof(author));
+	if (!author[0])
+		snprintf(author, sizeof(author), "OpenForge");
 
 	if (name && name[0])
 		snprintf(clean_name, sizeof(clean_name), "%s", name);
@@ -1151,10 +1162,15 @@ int openforge_profiles_export_current(
 		snprintf(clean_name, sizeof(clean_name), "%s Mode", (mn && mn[0]) ? mn : "OpenForge Custom");
 	}
 	pr_sanitize_id((id && id[0]) ? id : clean_name, clean_id, sizeof(clean_id));
-	snprintf(s_pr.last_export_id, sizeof(s_pr.last_export_id), "%s", clean_id);
-	snprintf(s_pr.last_export_name, sizeof(s_pr.last_export_name), "%s", clean_name);
+	if (!clean_id[0] || !clean_name[0])
+	{
+		if (err) snprintf(err, err_sz, "invalid profile id or name");
+		return 0;
+	}
 	snprintf(cat, sizeof(cat), "%s", (category && category[0]) ? category : "arcade");
 	for (i = 0; cat[i]; i++) cat[i] = (char)tolower((unsigned char)cat[i]);
+	if (_stricmp(cat, "all") == 0 || !cat[0])
+		snprintf(cat, sizeof(cat), "custom");
 
 	hsc_buf = (char *)calloc(1, OF_PROFILE_SCRIPT_CAP);
 	if (!hsc_buf)
@@ -1175,7 +1191,10 @@ int openforge_profiles_export_current(
 			")\n");
 	}
 
-	snprintf(path, sizeof(path), "OpenForge\\profiles\\custom\\%s.ofprofile", clean_id);
+	if (override_path && override_path[0])
+		snprintf(path, sizeof(path), "%s", override_path);
+	else
+		snprintf(path, sizeof(path), "OpenForge\\profiles\\custom\\%s.ofprofile", clean_id);
 	f = fopen(path, "wb");
 	if (!f)
 	{
@@ -1240,7 +1259,8 @@ int openforge_profiles_export_current(
 		fprintf(f, "[hud_messages]\n");
 		for (i = 0; i < act->hmt_count; i++)
 		{
-			fprintf(f, "%s = ", act->hmt_msgs[i].key);
+			pr_write_toml_escaped(f, act->hmt_msgs[i].key);
+			fputs(" = ", f);
 			pr_write_toml_escaped(f, act->hmt_msgs[i].text);
 			fputc('\n', f);
 		}
@@ -1283,20 +1303,51 @@ int openforge_profiles_export_current(
 	pr_write_toml_escaped(f, hsc_buf);
 	fputc('\n', f);
 
-	fclose(f);
+	write_err = ferror(f) != 0 || fflush(f) != 0;
+	if (fclose(f) != 0)
+		write_err = 1;
 	free(hsc_buf);
+	if (write_err)
+	{
+		remove(path);
+		if (err) snprintf(err, err_sz, "write error saving %s", path);
+		return 0;
+	}
 
-	snprintf(s_pr.last_export_path, sizeof(s_pr.last_export_path), "%s", path);
 	if (!openforge_profiles_run_preflight_file(path, NULL, &s_pr.last_preflight))
 	{
+		if (!scan_after)
+			remove(path);
 		if (err) snprintf(err, err_sz, "%s", s_pr.last_preflight.error);
 		return 0;
 	}
 
-	if (out_path && out_path_sz > 0)
+	if (scan_after)
+	{
+		snprintf(s_pr.last_export_id, sizeof(s_pr.last_export_id), "%s", clean_id);
+		snprintf(s_pr.last_export_name, sizeof(s_pr.last_export_name), "%s", clean_name);
+		snprintf(s_pr.last_export_path, sizeof(s_pr.last_export_path), "%s", path);
+		if (out_path && out_path_sz > 0)
+			snprintf(out_path, out_path_sz, "%s", path);
+		openforge_profiles_scan(1);
+	}
+	else if (out_path && out_path_sz > 0)
+	{
 		snprintf(out_path, out_path_sz, "%s", path);
-	openforge_profiles_scan(1);
+	}
 	return 1;
+}
+
+int openforge_profiles_export_current(
+	char const *name,
+	char const *id,
+	char const *category,
+	char *out_path,
+	size_t out_path_sz,
+	char *err,
+	size_t err_sz)
+{
+	return pr_export_internal(name, id, category, NULL, 1, out_path, out_path_sz, err, err_sz);
 }
 
 int openforge_profiles_refresh_catalog(int allow_network)
@@ -1539,9 +1590,36 @@ void openforge_profiles_input(
 			struct openforge_profile const *p = &s_pr.installed[inst_idx[sel]];
 			if (del_key && p->trust == OF_PTRUST_LOCAL && p->file_path[0])
 			{
-				remove(p->file_path);
-				snprintf(s_pr.status, sizeof(s_pr.status), "Removed local profile %s", p->name);
-				openforge_profiles_scan(1);
+				char del_id[64], del_name[64];
+				snprintf(del_id, sizeof(del_id), "%s", p->id);
+				snprintf(del_name, sizeof(del_name), "%s", p->name);
+				if (remove(p->file_path) == 0)
+				{
+					if (s_pr.map_active.valid && _stricmp(s_pr.map_active.id, del_id) == 0)
+					{
+						struct openforge_mission_state *ms = openforge_mission_get_mut();
+						openforge_profiles_clear_for_map();
+						if (ms && _stricmp(ms->active_profile_id, del_id) == 0)
+						{
+							ms->active_profile_id[0] = '\0';
+							ms->active_profile_path[0] = '\0';
+							if (ms->map_mode == OF_MODE_CUSTOM_PROFILE)
+								ms->map_mode = 0;
+						}
+					}
+					snprintf(s_pr.status, sizeof(s_pr.status), "Removed local profile %s", del_name);
+					openforge_profiles_scan(1);
+					{
+						int new_cnt = pr_build_installed_map(inst_idx);
+						int max_r = 1 + (new_cnt > 0 ? new_cnt : 1);
+						if (s_pr.ui_row[0] >= max_r)
+							s_pr.ui_row[0] = max_r - 1;
+					}
+				}
+				else
+				{
+					snprintf(s_pr.status, sizeof(s_pr.status), "Failed to remove %s", del_name);
+				}
 			}
 			else if (enter)
 			{
@@ -1581,7 +1659,18 @@ void openforge_profiles_input(
 			s_pr.export_cat_idx = 1 + ((s_pr.export_cat_idx - 1 + (left ? (OF_PFILT_COUNT - 2) : 1)) % (OF_PFILT_COUNT - 1));
 			if (s_pr.export_cat_idx < 1 || s_pr.export_cat_idx >= OF_PFILT_COUNT) s_pr.export_cat_idx = 1;
 		}
-		else if (enter && (r == 2 || r == 3 || r == 4))
+		else if (enter && r == 2)
+		{
+			char tmp_prof[260] = "OpenForge\\profiles\\_tmp_preflight_check.ofprofile";
+			char err[192];
+			char const *cat = s_pfilt_names[s_pr.export_cat_idx % OF_PFILT_COUNT];
+			if (pr_export_internal(NULL, NULL, cat, tmp_prof, 0, NULL, 0, err, sizeof(err)))
+				snprintf(s_pr.status, sizeof(s_pr.status), "%s", s_pr.last_preflight.summary);
+			else
+				snprintf(s_pr.status, sizeof(s_pr.status), "Preflight FAIL: %s", err);
+			remove(tmp_prof);
+		}
+		else if (enter && (r == 3 || r == 4))
 		{
 			char outp[260], err[192];
 			char const *cat = s_pfilt_names[s_pr.export_cat_idx % OF_PFILT_COUNT];

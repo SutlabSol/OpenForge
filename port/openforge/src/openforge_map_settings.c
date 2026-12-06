@@ -135,7 +135,7 @@ static struct
 	long mirrored_unit;
 	real_point3d plane_point;
 	real_vector3d plane_normal;
-} test = { NONE, _test_none, NONE, NONE, NONE };
+} test = { NONE, _test_none, NONE, NONE, NONE, { { 0.0f, 0.0f, 0.0f } }, { { 0.0f, 0.0f, 0.0f } } };
 
 /* the far clip the game had before RENDER DISTANCE changed it (0: not
 changed) */
@@ -154,7 +154,7 @@ static struct
 	long generation;
 	long tag_count;
 	long tags[NUMBER_OF_FORGE_MAP_KINDS][NUMBER_OF_FORGE_MAP_SLOTS];
-} resolved = { -1, -1, -1 };
+} resolved = { -1, -1, -1, { { 0 } } };
 
 /* ---------- private code */
 
@@ -365,7 +365,7 @@ static struct
 	short count;
 	long tags[MAXIMUM_MOVEMENT_PATCHES];
 	struct _biped_definition originals[MAXIMUM_MOVEMENT_PATCHES];
-} movement_state = { -1, -1, 0 };
+} movement_state = { -1, -1, 0, { 0 }, { { 0 } } };
 
 /* the map's own player biped: its multiplayer unit, else its player's */
 static long spartan_biped(void)
@@ -1249,7 +1249,7 @@ void forge_map_settings_net_send_all(long machine_index)
 
 int forge_map_settings_net_receive(char const *text, int from_client)
 {
-	if (strncmp(text, "!FG", 3))
+	if (!text || strncmp(text, "!FG", 3) != 0 || text[3] == ':')
 		return 0;
 	/* (the host's word alone) */
 	if (from_client || game_connection() != _game_connection_network_client)

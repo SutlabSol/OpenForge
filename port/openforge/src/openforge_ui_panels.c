@@ -350,7 +350,7 @@ int of_panel_verify_layout(
 			OF_PANEL_ERR("subbar_rect out of panel");
 			return 0;
 		}
-		if (lay->tab_count > 0 && lay->subbar_rect.y0 < lay->tab_rects[0].y1)
+		if (lay->tab_count > 1 && lay->subbar_rect.y0 < lay->tab_rects[0].y1)
 		{
 			OF_PANEL_ERR("subbar_rect overlaps tabs");
 			return 0;
@@ -491,9 +491,10 @@ void of_panel_draw_row(
 	openforge_ui_draw_row_bar(selected, lay->list_rect.x0, ry0, (short)(lay->scrollbar_rect.x0 - 2), ry1);
 	if (label && label[0])
 	{
-		of_panel_truncate_text(label, (int)(lay->label_x1 - lay->label_x0), 0, lbuf, sizeof(lbuf));
+		short l_x1 = (value && value[0]) ? lay->label_x1 : lay->value_x1;
+		of_panel_truncate_text(label, (int)(l_x1 - lay->label_x0), 0, lbuf, sizeof(lbuf));
 		openforge_ui_draw_str_box(0, font_index, lay->label_x0, (short)(ry0 + 2),
-			lay->label_x1, ry1, 0, lbuf, color);
+			l_x1, ry1, 0, lbuf, color);
 	}
 	if (value && value[0])
 	{

@@ -1934,7 +1934,9 @@ static int hs_validate_source_safety_ex(
 		if (_stricmp(f->children[0]->atom, "script") == 0 && declared_script_count < HS_MAX_SCRIPTS)
 		{
 			int name_idx = 2;
-			if (f->children[1]->atom && _stricmp(f->children[1]->atom, "static") == 0 && f->child_count >= 4)
+			if (f->children[1]->atom &&
+				(_stricmp(f->children[1]->atom, "static") == 0 || _stricmp(f->children[1]->atom, "stub") == 0) &&
+				f->child_count >= 4)
 			{
 				if (f->children[2]->atom && hc_find_type_by_name(f->children[2]->atom) >= _hs_type_void)
 				{
@@ -2053,8 +2055,17 @@ static uint32_t hc_intern_str(struct hs_comp_ctx *c, char const *s)
 		uint32_t nc = c->string_cap ? c->string_cap * 2u : 16384u;
 		char *ns;
 		while (nc < c->string_len + (uint32_t)slen + 2u + HS_STR_CONSOLE) nc *= 2u;
+		if (nc > 262144u)
+		{
+			snprintf(c->err, sizeof(c->err), "exceeded HaloScript string constants limit");
+			return 0u;
+		}
 		ns = (char *)realloc(c->strings, nc);
-		if (!ns) return 0u;
+		if (!ns)
+		{
+			snprintf(c->err, sizeof(c->err), "out of memory expanding HaloScript strings");
+			return 0u;
+		}
 		c->strings = ns;
 		c->string_cap = nc;
 	}
@@ -2284,10 +2295,15 @@ static int32_t hc_resolve_tag_ref(struct hs_comp_ctx *c, short hs_type, char con
 	{
 		struct hs_reference *hr = &c->refs[c->ref_count++];
 		memset(hr, 0, sizeof(*hr));
-		hr->reference.group_tag = actual_group;
+		hr->reference.group_tag = group ? group : actual_group;
 		hr->reference.name = (char *)(uintptr_t)naddr;
 		hr->reference.name_length = (long)strlen(path);
 		hr->reference.index = (long)handle;
+	}
+	else
+	{
+		snprintf(c->err, sizeof(c->err), "exceeded %d HaloScript tag references", HS_MAX_REFS);
+		return NONE;
 	}
 	return (int32_t)handle;
 }
@@ -2341,13 +2357,23 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, short expected_type)
 {
 	char const *s = e->atom ? e->atom : "";
+	char norm_buf[512];
 	struct hs_syntax_node *n = NULL;
 	int32_t datum;
 	short sg, eg;
 
-	/* 1. Check variables FIRST if not a quoted string */
+	/* 1. Check variables FIRST if not a quoted string (lowercase non-string tokens) */
 	if (!e->is_string)
 	{
+		size_t ni = 0u;
+		while (s[ni] && ni + 1u < sizeof(norm_buf))
+		{
+			norm_buf[ni] = (char)tolower((unsigned char)s[ni]);
+			ni++;
+		}
+		norm_buf[ni] = '\0';
+		s = norm_buf;
+
 		sg = hc_find_scen_global(c, s);
 		if (sg >= 0)
 		{
@@ -2530,15 +2556,21 @@ static int32_t hc_compile_atom(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 		if (HS_TYPE_IS_ENUM(expected_type))
 		{
 			struct hs_enum_definition const *ed = &hs_enum_table[expected_type - _hs_type_enum_game_difficulty];
-			int ei;
+			int ei, found_enum = 0;
 			n->short_value = 0;
 			for (ei = 0; ei < ed->count; ei++)
 			{
 				if (ed->values[ei] && _stricmp(ed->values[ei], s) == 0)
 				{
 					n->short_value = (short)ei;
+					found_enum = 1;
 					break;
 				}
+			}
+			if (!found_enum)
+			{
+				snprintf(c->err, sizeof(c->err), "line %d: invalid enum value '%s'", e->line, s);
+				return NONE;
 			}
 		}
 		else if (HS_TYPE_IS_OBJECT(expected_type))
@@ -2697,11 +2729,38 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 					return NONE;
 				}
 			}
-			else if (fn_idx == _hs_function_sleep || fn_idx == _hs_function_sleep_until)
+			else if (fn_idx == _hs_function_sleep)
 			{
 				if (nargs < 1 || nargs > 2)
 				{
 					snprintf(c->err, sizeof(c->err), "line %d: '%s' expects 1 or 2 args, got %d", e->line, fn, nargs);
+					return NONE;
+				}
+			}
+			else if (fn_idx == _hs_function_sleep_until)
+			{
+				if (nargs < 1 || nargs > 3)
+				{
+					snprintf(c->err, sizeof(c->err), "line %d: 'sleep_until' expects 1 to 3 args, got %d", e->line, nargs);
+					return NONE;
+				}
+			}
+			else if (fn_idx == _hs_function_begin_random)
+			{
+				if (nargs < 1 || nargs > 32)
+				{
+					snprintf(c->err, sizeof(c->err), "line %d: 'begin_random' expects 1 to 32 args, got %d", e->line, nargs);
+					return NONE;
+				}
+			}
+			else if (fn_idx == _hs_function_and || fn_idx == _hs_function_or ||
+				fn_idx == _hs_function_plus || fn_idx == _hs_function_minus ||
+				fn_idx == _hs_function_times || fn_idx == _hs_function_min ||
+				fn_idx == _hs_function_max)
+			{
+				if (nargs < 2)
+				{
+					snprintf(c->err, sizeof(c->err), "line %d: '%s' expects at least 2 args, got %d", e->line, fn, nargs);
 					return NONE;
 				}
 			}
@@ -2756,9 +2815,11 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 				else if (fn_idx == _hs_function_sleep)
 					arg_type = (i == 1) ? _hs_type_short_integer : _hs_type_script;
 				else if (fn_idx == _hs_function_sleep_until)
-					arg_type = (i == 1) ? _hs_type_boolean : _hs_type_short_integer;
+					arg_type = (i == 1) ? _hs_type_boolean : ((i == 2) ? _hs_type_short_integer : _hs_type_long_integer);
 				else if (fn_idx == _hs_function_wake)
 					arg_type = _hs_type_script;
+				else if (fn_idx == _hs_function_object_to_unit)
+					arg_type = _hs_type_object;
 				else if (fn_idx == _hs_function_begin)
 					arg_type = (i == e->child_count - 1) ? ((call_n && call_n->type >= _hs_type_void) ? call_n->type : _hs_unparsed) : _hs_type_void;
 				else if (fn_idx == _hs_function_begin_random)
@@ -2784,7 +2845,13 @@ static int32_t hc_compile_expr(struct hs_comp_ctx *c, struct hs_sexpr const *e, 
 				call_n = hc_node_ptr(c, call_d);
 				if (!is_script && fn_idx == _hs_function_set && i == 1)
 				{
-					first_arg_type = (an && an->type >= _hs_type_void) ? an->type : _hs_type_boolean;
+					if (!an || !(an->flags & HS_FLAG_GLOBAL))
+					{
+						snprintf(c->err, sizeof(c->err), "line %d: 'set' target '%s' is not a declared global",
+							e->line, (e->children[i] && e->children[i]->atom) ? e->children[i]->atom : "");
+						return NONE;
+					}
+					first_arg_type = (an->type >= _hs_type_void) ? an->type : _hs_type_boolean;
 					if (call_n && call_n->type < _hs_type_void)
 						call_n->type = first_arg_type;
 				}
@@ -2843,31 +2910,26 @@ int openforge_hs_compile_into_ce(
 		int16_t scnr_type = (s_foff + (uint32_t)offsetof(struct scenario, type) + 2u <= out->size)
 			? hs_rs16(out->data + s_foff + (uint32_t)offsetof(struct scenario, type))
 			: 1;
-		allow_map_name = (ms != NULL && ms->map_mode == OF_MODE_CAMPAIGN && scnr_type == 0) ? 1 : 0;
+		uint32_t ex_syn_sz = hs_r32(out->data + s_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x00u);
+		uint32_t ex_syn_addr = hs_r32(out->data + s_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x0Cu);
+		allow_map_name = (scnr_type == 0 || (ms != NULL && ms->map_mode == OF_MODE_CAMPAIGN)) ? 1 : 0;
 
-		if (openforge_cb_active_is_mcc())
+		if (ex_syn_sz >= sizeof(struct data_array) && ex_syn_addr >= OF_CE_TAG_BASE)
 		{
-			uint32_t ex_syn_sz = hs_r32(out->data + s_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x00u);
-			uint32_t ex_syn_addr = hs_r32(out->data + s_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x0Cu);
-			if (ex_syn_sz >= sizeof(struct data_array) && ex_syn_addr >= OF_CE_TAG_BASE)
+			uint32_t da_foff = tag_data_offset + (ex_syn_addr - OF_CE_TAG_BASE);
+			if (da_foff + sizeof(struct data_array) <= out->size)
 			{
-				uint32_t da_foff = tag_data_offset + (ex_syn_addr - OF_CE_TAG_BASE);
-				if (da_foff + sizeof(struct data_array) <= out->size)
+				struct data_array const *old_da = (struct data_array const *)(out->data + da_foff);
+				if (old_da->signature == 'd@t@' && old_da->size == 20 &&
+					old_da->maximum_count >= 1 && old_da->maximum_count <= 32767)
 				{
-					struct data_array const *old_da = (struct data_array const *)(out->data + da_foff);
-					if (old_da->signature == 'd@t@' && old_da->size == 20 &&
-						old_da->maximum_count >= HS_MAX_NODES && old_da->maximum_count <= 32767)
-					{
+					if (old_da->maximum_count > max_nodes || (ms && ms->script_mode == 1))
 						max_nodes = old_da->maximum_count;
-					}
 				}
 			}
 		}
 	}
 	syn_size = (uint32_t)(sizeof(struct data_array) + (uint32_t)max_nodes * sizeof(struct hs_syntax_node));
-
-	if (!hs_validate_source_safety_ex(hsc_source, allow_map_name, NULL, NULL, NULL, err_buf, err_sz))
-		return 0;
 
 	memset(&c, 0, sizeof(c));
 	c.out = out;
@@ -2886,6 +2948,7 @@ int openforge_hs_compile_into_ce(
 	c.strings = (char *)calloc(1, c.string_cap);
 	if (!c.nodes || !c.scripts || !c.globals || !c.refs || !c.strings)
 	{
+		if (err_buf) snprintf(err_buf, err_sz, "out of memory initializing HaloScript compiler");
 		free(c.nodes); free(c.scripts); free(c.globals); free(c.refs); free(c.strings);
 		return 0;
 	}
@@ -2929,15 +2992,16 @@ int openforge_hs_compile_into_ce(
 				c.strings[c.string_len - 1u] = '\0';
 			}
 		}
-		if (ex_syn_sz == syn_size && ex_syn_addr >= OF_CE_TAG_BASE)
+		if (ex_syn_sz >= sizeof(struct data_array) && ex_syn_addr >= OF_CE_TAG_BASE)
 		{
 			uint32_t da_foff = tag_data_offset + (ex_syn_addr - OF_CE_TAG_BASE);
-			if (da_foff + syn_size <= out->size)
+			if (da_foff + sizeof(struct data_array) <= out->size)
 			{
 				struct data_array const *old_da = (struct data_array const *)(out->data + da_foff);
 				int32_t old_cnt = old_da->count;
 				if (old_da->signature == 'd@t@' && old_da->size == 20 &&
-					old_cnt >= 0 && old_cnt <= max_nodes)
+					old_cnt >= 0 && old_cnt <= max_nodes &&
+					da_foff + sizeof(struct data_array) + (uint32_t)old_cnt * sizeof(struct hs_syntax_node) <= out->size)
 				{
 					preserved_syntax_ok = 1;
 					if (old_cnt > 0)
@@ -2984,6 +3048,43 @@ int openforge_hs_compile_into_ce(
 	g_start = (ms && ms->script_mode == 1) ? c.global_count : 0;
 	s_start = (ms && ms->script_mode == 1) ? c.script_count : 0;
 
+	/* Validate safety using pre-existing scripts in Remix mode */
+	{
+		char const *src_scan_only = hsc_source;
+		if (preserved_scr_cnt > 0)
+		{
+			/* Prepend stub declarations in a temporary header? Or check against hs_validate_source_safety_ex with preloaded names */
+			char *aug = NULL;
+			size_t slen = strlen(hsc_source);
+			size_t extra = (size_t)preserved_scr_cnt * 48u + 32u;
+			aug = (char *)malloc(slen + extra);
+			if (aug)
+			{
+				size_t pos = 0u;
+				int32_t si;
+				for (si = 0; si < preserved_scr_cnt; si++)
+				{
+					int w = snprintf(aug + pos, extra - pos, "(script stub %.31s)\n", c.scripts[si].name);
+					if (w > 0 && pos + (size_t)w < extra) pos += (size_t)w;
+				}
+				memcpy(aug + pos, hsc_source, slen + 1u);
+				src_scan_only = aug;
+			}
+			if (!hs_validate_source_safety_ex(src_scan_only, allow_map_name, NULL, NULL, NULL, err_buf, err_sz))
+			{
+				if (src_scan_only != hsc_source) free((void *)src_scan_only);
+				free(c.nodes); free(c.scripts); free(c.globals); free(c.refs); free(c.strings);
+				return 0;
+			}
+			if (src_scan_only != hsc_source) free((void *)src_scan_only);
+		}
+		else if (!hs_validate_source_safety_ex(hsc_source, allow_map_name, NULL, NULL, NULL, err_buf, err_sz))
+		{
+			free(c.nodes); free(c.scripts); free(c.globals); free(c.refs); free(c.strings);
+			return 0;
+		}
+	}
+
 	if (!parse_all_forms(hsc_source, &forms, &fcnt, c.err, sizeof(c.err)))
 	{
 		if (err_buf) snprintf(err_buf, err_sz, "%s", c.err);
@@ -2998,40 +3099,52 @@ int openforge_hs_compile_into_ce(
 		if (!f->is_list || f->child_count < 2 || !f->children[0]->atom) continue;
 		if (_stricmp(f->children[0]->atom, "global") == 0 && f->child_count >= 4)
 		{
-			if (c.global_count < HS_MAX_GLOBALS)
+			struct hs_global *g;
+			if (c.global_count >= HS_MAX_GLOBALS)
 			{
-				struct hs_global *g = &c.globals[c.global_count++];
-				memset(g, 0, sizeof(*g));
-				snprintf(g->name, sizeof(g->name), "%s", f->children[2]->atom ? f->children[2]->atom : "g");
-				g->type = hc_find_type_by_name(f->children[1]->atom ? f->children[1]->atom : "boolean");
-				if (g->type < _hs_type_boolean) g->type = _hs_type_boolean;
-				g->initialization_expression_index = NONE;
+				int k;
+				if (err_buf) snprintf(err_buf, err_sz, "exceeded %d HaloScript globals", HS_MAX_GLOBALS);
+				for (k = 0; k < fcnt; k++) sexpr_free(forms[k]);
+				free(forms); free(c.nodes); free(c.scripts); free(c.globals); free(c.refs); free(c.strings);
+				return 0;
 			}
+			g = &c.globals[c.global_count++];
+			memset(g, 0, sizeof(*g));
+			snprintf(g->name, sizeof(g->name), "%s", f->children[2]->atom ? f->children[2]->atom : "g");
+			g->type = hc_find_type_by_name(f->children[1]->atom ? f->children[1]->atom : "boolean");
+			if (g->type < _hs_type_boolean) g->type = _hs_type_boolean;
+			g->initialization_expression_index = NONE;
 		}
 		else if (_stricmp(f->children[0]->atom, "script") == 0 && f->child_count >= 3)
 		{
-			if (c.script_count < HS_MAX_SCRIPTS)
+			struct hs_script *sc;
+			short st = hc_find_script_type_by_name(f->children[1]->atom ? f->children[1]->atom : "dormant");
+			short rt = _hs_type_void;
+			int name_idx = 2;
+			if (c.script_count >= HS_MAX_SCRIPTS)
 			{
-				struct hs_script *sc = &c.scripts[c.script_count++];
-				short st = hc_find_script_type_by_name(f->children[1]->atom ? f->children[1]->atom : "dormant");
-				short rt = _hs_type_void;
-				int name_idx = 2;
-				memset(sc, 0, sizeof(*sc));
-				if (st == _hs_script_static && f->child_count >= 4)
-				{
-					short maybe_rt = hc_find_type_by_name(f->children[2]->atom ? f->children[2]->atom : "void");
-					if (maybe_rt >= _hs_type_void)
-					{
-						rt = maybe_rt;
-						name_idx = 3;
-					}
-				}
-				sc->script_type = (st >= 0) ? st : _hs_script_dormant;
-				sc->return_type = rt;
-				snprintf(sc->name, sizeof(sc->name), "%s",
-					(f->children[name_idx]->atom) ? f->children[name_idx]->atom : "script");
-				sc->root_expression_index = NONE;
+				int k;
+				if (err_buf) snprintf(err_buf, err_sz, "exceeded %d HaloScript scripts", HS_MAX_SCRIPTS);
+				for (k = 0; k < fcnt; k++) sexpr_free(forms[k]);
+				free(forms); free(c.nodes); free(c.scripts); free(c.globals); free(c.refs); free(c.strings);
+				return 0;
 			}
+			sc = &c.scripts[c.script_count++];
+			memset(sc, 0, sizeof(*sc));
+			if ((st == _hs_script_static || st == _hs_script_stub) && f->child_count >= 4)
+			{
+				short maybe_rt = hc_find_type_by_name(f->children[2]->atom ? f->children[2]->atom : "void");
+				if (maybe_rt >= _hs_type_void)
+				{
+					rt = maybe_rt;
+					name_idx = 3;
+				}
+			}
+			sc->script_type = (st >= 0) ? st : _hs_script_dormant;
+			sc->return_type = rt;
+			snprintf(sc->name, sizeof(sc->name), "%s",
+				(f->children[name_idx]->atom) ? f->children[name_idx]->atom : "script");
+			sc->root_expression_index = NONE;
 		}
 	}
 
@@ -3060,7 +3173,8 @@ int openforge_hs_compile_into_ce(
 			}
 			else if (_stricmp(f->children[0]->atom, "script") == 0 && f->child_count >= 3 && si < c.script_count)
 			{
-				int body_idx = (c.scripts[si].script_type == _hs_script_static &&
+				int body_idx = ((c.scripts[si].script_type == _hs_script_static ||
+					c.scripts[si].script_type == _hs_script_stub) &&
 					hc_find_type_by_name(f->children[2]->atom ? f->children[2]->atom : "") >= _hs_type_void) ? 4 : 3;
 				if (body_idx < f->child_count)
 				{
@@ -3162,6 +3276,12 @@ int openforge_hs_compile_into_ce(
 	}
 	{
 		struct data_array *da = (struct data_array *)(out->data + syn_foff);
+		int32_t live_cnt = 0;
+		for (i = 0; i < c.node_count; i++)
+		{
+			if (c.nodes[i].datum_header != 0)
+				live_cnt++;
+		}
 		memset(da, 0, sizeof(*da));
 		snprintf(da->name, sizeof(da->name), "script node");
 		da->maximum_count = (short)max_nodes;
@@ -3171,7 +3291,7 @@ int openforge_hs_compile_into_ce(
 		da->signature = 'd@t@';
 		da->first_free_absolute_index = (short)c.node_count;
 		da->count = (short)c.node_count;
-		da->actual_count = (short)c.node_count;
+		da->actual_count = (short)live_cnt;
 		da->next_identifier = (short)c.next_salt;
 		da->data = (void *)(uintptr_t)(OF_CE_TAG_BASE + (syn_foff + (uint32_t)sizeof(struct data_array) - tag_data_offset));
 		memcpy(out->data + syn_foff + sizeof(struct data_array), c.nodes,

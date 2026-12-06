@@ -118,6 +118,14 @@ extern int32_t openforge_cb_out_find_tag(
 	uint32_t tag_data_offset,
 	uint32_t group_tag,
 	char const *tag_path);
+extern int32_t openforge_cb_import_donor_tag_ex(
+	struct forge_byte_buf *out,
+	uint32_t *io_tag_data_offset,
+	uint32_t scnr_off,
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *donor_map_path_or_null,
+	uint32_t flags);
 extern int32_t openforge_cb_clone_tag(
 	uint8_t **io_buf,
 	uint32_t *io_size,
@@ -1915,11 +1923,11 @@ void openforge_mission_describe_pick(struct of_mission_pick const *pick, char *b
 	else if (pick->kind == OF_MPICK_AI_START && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
 		s_mission.encounters[pick->index].active)
 	{
-		int sqi = (pick->sub >> 16) & 0xFFFF;
+		int sqi = (int)(((uint32_t)pick->sub >> 16) & 0xFFFFu);
 		int sli = pick->sub & 0xFFFF;
 		snprintf(buf, buf_sz, "AI START %s/%s #%d",
 			s_mission.encounters[pick->index].name,
-			(sqi < OPENFORGE_MAX_SQUADS_PER_ENC) ? s_mission.encounters[pick->index].squads[sqi].name : "sq",
+			(sqi >= 0 && sqi < OPENFORGE_MAX_SQUADS_PER_ENC) ? s_mission.encounters[pick->index].squads[sqi].name : "sq",
 			sli + 1);
 	}
 	else if (pick->kind == OF_MPICK_AI_FIRE_POS && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
@@ -1989,9 +1997,9 @@ int openforge_mission_get_pick_transform(
 	if (pick->kind == OF_MPICK_AI_START && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
 		s_mission.encounters[pick->index].active)
 	{
-		int sqi = (pick->sub >> 16) & 0xFFFF;
+		int sqi = (int)(((uint32_t)pick->sub >> 16) & 0xFFFFu);
 		int sli = pick->sub & 0xFFFF;
-		if (sqi < OPENFORGE_MAX_SQUADS_PER_ENC && sli < OPENFORGE_MAX_START_LOCS &&
+		if (sqi >= 0 && sqi < OPENFORGE_MAX_SQUADS_PER_ENC && sli >= 0 && sli < OPENFORGE_MAX_START_LOCS &&
 			s_mission.encounters[pick->index].squads[sqi].active &&
 			s_mission.encounters[pick->index].squads[sqi].starts[sli].active)
 		{
@@ -2078,9 +2086,9 @@ void openforge_mission_move_pick(struct of_mission_pick const *pick, float const
 	else if (pick->kind == OF_MPICK_AI_START && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
 		s_mission.encounters[pick->index].active)
 	{
-		int sqi = (pick->sub >> 16) & 0xFFFF;
+		int sqi = (int)(((uint32_t)pick->sub >> 16) & 0xFFFFu);
 		int sli = pick->sub & 0xFFFF;
-		if (sqi < OPENFORGE_MAX_SQUADS_PER_ENC && sli < OPENFORGE_MAX_START_LOCS &&
+		if (sqi >= 0 && sqi < OPENFORGE_MAX_SQUADS_PER_ENC && sli >= 0 && sli < OPENFORGE_MAX_START_LOCS &&
 			s_mission.encounters[pick->index].squads[sqi].active &&
 			s_mission.encounters[pick->index].squads[sqi].starts[sli].active)
 		{
@@ -2197,9 +2205,9 @@ int openforge_mission_delete_pick(struct of_mission_pick const *pick)
 	if (pick->kind == OF_MPICK_AI_START && pick->index >= 0 && pick->index < OPENFORGE_MAX_ENCOUNTERS &&
 		s_mission.encounters[pick->index].active)
 	{
-		int sqi = (pick->sub >> 16) & 0xFFFF;
+		int sqi = (int)(((uint32_t)pick->sub >> 16) & 0xFFFFu);
 		int sli = pick->sub & 0xFFFF;
-		if (sqi < OPENFORGE_MAX_SQUADS_PER_ENC && sli < OPENFORGE_MAX_START_LOCS &&
+		if (sqi >= 0 && sqi < OPENFORGE_MAX_SQUADS_PER_ENC && sli >= 0 && sli < OPENFORGE_MAX_START_LOCS &&
 			s_mission.encounters[pick->index].squads[sqi].active &&
 			s_mission.encounters[pick->index].squads[sqi].starts[sli].active)
 		{
@@ -2949,15 +2957,21 @@ void openforge_mission_input(int up, int down, int left, int right, int tab_prev
 		return;
 	}
 
-	if (up) s_mui.row = (s_mui.row + max_r - 1) % max_r;
-	if (down) s_mui.row = (s_mui.row + 1) % max_r;
-	if (s_mui.row >= max_r) s_mui.row = max_r - 1;
+	if (max_r > 0)
+	{
+		if (up) s_mui.row = (s_mui.row + max_r - 1) % max_r;
+		if (down) s_mui.row = (s_mui.row + 1) % max_r;
+		if (s_mui.row >= max_r) s_mui.row = max_r - 1;
+	}
 	if (s_mui.row < 0) s_mui.row = 0;
 
 	if (s_mui.actv_pick_open)
 	{
-		if (up) s_mui.actv_pick_cursor = (s_mui.actv_pick_cursor + s_actv_choice_count - 1) % s_actv_choice_count;
-		if (down) s_mui.actv_pick_cursor = (s_mui.actv_pick_cursor + 1) % s_actv_choice_count;
+		if (s_actv_choice_count > 0)
+		{
+			if (up) s_mui.actv_pick_cursor = (s_mui.actv_pick_cursor + s_actv_choice_count - 1) % s_actv_choice_count;
+			if (down) s_mui.actv_pick_cursor = (s_mui.actv_pick_cursor + 1) % s_actv_choice_count;
+		}
 		if (enter && s_actv_choice_count > 0)
 		{
 			if (s_mui.actv_pick_for_stock)
@@ -3452,8 +3466,11 @@ void openforge_mission_input(int up, int down, int left, int right, int tab_prev
 		struct openforge_ai_squad_entry *sq = &e->squads[0];
 		if (s_mui.actv_pick_open)
 		{
-			if (up) s_mui.actv_pick_cursor = (s_mui.actv_pick_cursor + s_actv_choice_count - 1) % s_actv_choice_count;
-			if (down) s_mui.actv_pick_cursor = (s_mui.actv_pick_cursor + 1) % s_actv_choice_count;
+			if (s_actv_choice_count > 0)
+			{
+				if (up) s_mui.actv_pick_cursor = (s_mui.actv_pick_cursor + s_actv_choice_count - 1) % s_actv_choice_count;
+				if (down) s_mui.actv_pick_cursor = (s_mui.actv_pick_cursor + 1) % s_actv_choice_count;
+			}
 			if (enter && s_actv_choice_count > 0)
 			{
 				sq->active = 1;
@@ -4489,6 +4506,58 @@ void openforge_mission_write_ofproj(FILE *f)
 				r->waypoints[j].speed, r->waypoints[j].hover_seconds, r->waypoints[j].unload_here);
 		}
 	}
+	for (i = 0; i < OPENFORGE_MAX_NAMED_OBJS; i++)
+	{
+		struct openforge_named_object_entry const *no = &s_mission.named_objects[i];
+		if (!no->active || !no->name[0]) continue;
+		fprintf(f, "NAMED_OBJ|%s|%d|%.3f|%.3f|%.3f\n",
+			no->name, no->object_type, no->match_pos[0], no->match_pos[1], no->match_pos[2]);
+	}
+	for (i = 0; i < OPENFORGE_MAX_CUTSCENE_FLAGS; i++)
+	{
+		struct openforge_cutscene_flag_entry const *fl = &s_mission.flags[i];
+		if (!fl->active || !fl->name[0]) continue;
+		fprintf(f, "CUT_FLAG|%s|%.3f|%.3f|%.3f|%.4f|%.4f\n",
+			fl->name, fl->pos[0], fl->pos[1], fl->pos[2], fl->yaw, fl->pitch);
+	}
+	for (i = 0; i < OPENFORGE_MAX_CUTSCENE_TITLES; i++)
+	{
+		struct openforge_cutscene_title_entry const *tt = &s_mission.titles[i];
+		if (!tt->active || !tt->name[0]) continue;
+		fprintf(f, "CUT_TITLE|%s|%s|%.2f|%.2f|%.2f\n",
+			tt->name, tt->text, tt->fade_in, tt->up_time, tt->fade_out);
+	}
+	for (i = 0; i < OPENFORGE_MAX_CMD_LISTS; i++)
+	{
+		struct openforge_ai_cmd_list_entry const *cl = &s_mission.cmd_lists[i];
+		if (!cl->active || !cl->name[0]) continue;
+		fprintf(f, "CMD_LIST|%d|%s\n", i, cl->name);
+		for (j = 0; j < OPENFORGE_MAX_CMD_ATOMS; j++)
+		{
+			struct openforge_ai_cmd_atom const *at = &cl->atoms[j];
+			if (!at->active) continue;
+			fprintf(f, "CMD_ATOM|%d|%d|%.3f|%.3f|%.3f|%.3f\n",
+				i, at->atom_type, at->param1, at->pos[0], at->pos[1], at->pos[2]);
+		}
+	}
+	for (i = 0; i < OPENFORGE_MAX_CONVERSATIONS; i++)
+	{
+		struct openforge_ai_conv_entry const *cv = &s_mission.conversations[i];
+		if (!cv->active || !cv->name[0]) continue;
+		fprintf(f, "CONV|%d|%s|%.2f\n", i, cv->name, cv->trigger_dist);
+		for (j = 0; j < OPENFORGE_MAX_CONV_PARTS; j++)
+		{
+			if (!cv->participants[j].active) continue;
+			fprintf(f, "CONV_PART|%d|%d|%s|%d\n",
+				i, j, cv->participants[j].ai_name, cv->participants[j].actor_type);
+		}
+		for (j = 0; j < OPENFORGE_MAX_CONV_LINES; j++)
+		{
+			if (!cv->lines[j].active) continue;
+			fprintf(f, "CONV_LINE|%d|%d|%d|%.2f\n",
+				i, cv->lines[j].participant_idx, cv->lines[j].audio_clip_idx, cv->lines[j].delay_sec);
+		}
+	}
 	for (i = 0; i < OPENFORGE_MAX_CHANNEL_LINKS; i++)
 	{
 		struct of_channel_link const *lk = &s_mission.links[i];
@@ -4828,7 +4897,6 @@ int openforge_mission_parse_ofproj_line(char const *line)
 	}
 	if (strncmp(copy, "Z_STATION|", 10) == 0)
 	{
-		n = of_split_pipe(copy + 10, tok, 10);
 		n = of_split_pipe(copy + 10, tok, 11);
 		if (n >= 9)
 		{
@@ -4889,6 +4957,167 @@ int openforge_mission_parse_ofproj_line(char const *line)
 					snprintf(rc->display_name, sizeof(rc->display_name), "%s", tok[8]);
 				else
 					snprintf(rc->display_name, sizeof(rc->display_name), "Pack-a-Punched");
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "NAMED_OBJ|", 10) == 0)
+	{
+		n = of_split_pipe(copy + 10, tok, 5);
+		if (n >= 5)
+		{
+			int i;
+			for (i = 0; i < OPENFORGE_MAX_NAMED_OBJS; i++)
+			{
+				if (!s_mission.named_objects[i].active)
+				{
+					struct openforge_named_object_entry *ne = &s_mission.named_objects[i];
+					memset(ne, 0, sizeof(*ne));
+					ne->active = 1;
+					snprintf(ne->name, sizeof(ne->name), "%s", tok[0]);
+					ne->object_type = atoi(tok[1]);
+					ne->match_pos[0] = (float)atof(tok[2]);
+					ne->match_pos[1] = (float)atof(tok[3]);
+					ne->match_pos[2] = (float)atof(tok[4]);
+					break;
+				}
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "CUT_FLAG|", 9) == 0)
+	{
+		n = of_split_pipe(copy + 9, tok, 6);
+		if (n >= 6)
+		{
+			int i;
+			for (i = 0; i < OPENFORGE_MAX_CUTSCENE_FLAGS; i++)
+			{
+				if (!s_mission.flags[i].active)
+				{
+					struct openforge_cutscene_flag_entry *fl = &s_mission.flags[i];
+					memset(fl, 0, sizeof(*fl));
+					fl->active = 1;
+					snprintf(fl->name, sizeof(fl->name), "%s", tok[0]);
+					fl->pos[0] = (float)atof(tok[1]); fl->pos[1] = (float)atof(tok[2]); fl->pos[2] = (float)atof(tok[3]);
+					fl->yaw = (float)atof(tok[4]); fl->pitch = (float)atof(tok[5]);
+					break;
+				}
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "CUT_TITLE|", 10) == 0)
+	{
+		n = of_split_pipe(copy + 10, tok, 5);
+		if (n >= 5)
+		{
+			int i;
+			for (i = 0; i < OPENFORGE_MAX_CUTSCENE_TITLES; i++)
+			{
+				if (!s_mission.titles[i].active)
+				{
+					struct openforge_cutscene_title_entry *tt = &s_mission.titles[i];
+					memset(tt, 0, sizeof(*tt));
+					tt->active = 1;
+					snprintf(tt->name, sizeof(tt->name), "%s", tok[0]);
+					snprintf(tt->text, sizeof(tt->text), "%s", tok[1]);
+					tt->fade_in = (float)atof(tok[2]); tt->up_time = (float)atof(tok[3]); tt->fade_out = (float)atof(tok[4]);
+					break;
+				}
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "CMD_LIST|", 9) == 0)
+	{
+		n = of_split_pipe(copy + 9, tok, 2);
+		if (n >= 2)
+		{
+			int ci = atoi(tok[0]);
+			if (ci >= 0 && ci < OPENFORGE_MAX_CMD_LISTS)
+			{
+				memset(&s_mission.cmd_lists[ci], 0, sizeof(s_mission.cmd_lists[ci]));
+				s_mission.cmd_lists[ci].active = 1;
+				snprintf(s_mission.cmd_lists[ci].name, sizeof(s_mission.cmd_lists[ci].name), "%s", tok[1]);
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "CMD_ATOM|", 9) == 0)
+	{
+		n = of_split_pipe(copy + 9, tok, 6);
+		if (n >= 6)
+		{
+			int ci = atoi(tok[0]), ai;
+			if (ci >= 0 && ci < OPENFORGE_MAX_CMD_LISTS && s_mission.cmd_lists[ci].active)
+			{
+				for (ai = 0; ai < OPENFORGE_MAX_CMD_ATOMS; ai++)
+				{
+					if (!s_mission.cmd_lists[ci].atoms[ai].active)
+					{
+						struct openforge_ai_cmd_atom *at = &s_mission.cmd_lists[ci].atoms[ai];
+						at->active = 1;
+						at->atom_type = atoi(tok[1]);
+						at->param1 = (float)atof(tok[2]);
+						at->pos[0] = (float)atof(tok[3]); at->pos[1] = (float)atof(tok[4]); at->pos[2] = (float)atof(tok[5]);
+						break;
+					}
+				}
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "CONV|", 5) == 0)
+	{
+		n = of_split_pipe(copy + 5, tok, 3);
+		if (n >= 3)
+		{
+			int ci = atoi(tok[0]);
+			if (ci >= 0 && ci < OPENFORGE_MAX_CONVERSATIONS)
+			{
+				memset(&s_mission.conversations[ci], 0, sizeof(s_mission.conversations[ci]));
+				s_mission.conversations[ci].active = 1;
+				snprintf(s_mission.conversations[ci].name, sizeof(s_mission.conversations[ci].name), "%s", tok[1]);
+				s_mission.conversations[ci].trigger_dist = (float)atof(tok[2]);
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "CONV_PART|", 10) == 0)
+	{
+		n = of_split_pipe(copy + 10, tok, 4);
+		if (n >= 4)
+		{
+			int ci = atoi(tok[0]), pi = atoi(tok[1]);
+			if (ci >= 0 && ci < OPENFORGE_MAX_CONVERSATIONS && pi >= 0 && pi < OPENFORGE_MAX_CONV_PARTS)
+			{
+				s_mission.conversations[ci].participants[pi].active = 1;
+				snprintf(s_mission.conversations[ci].participants[pi].ai_name, 32, "%s", tok[2]);
+				s_mission.conversations[ci].participants[pi].actor_type = atoi(tok[3]);
+			}
+		}
+		return 1;
+	}
+	if (strncmp(copy, "CONV_LINE|", 10) == 0)
+	{
+		n = of_split_pipe(copy + 10, tok, 4);
+		if (n >= 4)
+		{
+			int ci = atoi(tok[0]), li;
+			if (ci >= 0 && ci < OPENFORGE_MAX_CONVERSATIONS)
+			{
+				for (li = 0; li < OPENFORGE_MAX_CONV_LINES; li++)
+				{
+					if (!s_mission.conversations[ci].lines[li].active)
+					{
+						s_mission.conversations[ci].lines[li].active = 1;
+						s_mission.conversations[ci].lines[li].participant_idx = atoi(tok[1]);
+						s_mission.conversations[ci].lines[li].audio_clip_idx = atoi(tok[2]);
+						s_mission.conversations[ci].lines[li].delay_sec = (float)atof(tok[3]);
+						break;
+					}
+				}
 			}
 		}
 		return 1;
@@ -4968,7 +5197,40 @@ static void of_mission_ensure_named_vehicle(
 	vp_cnt = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, vehicle_palette) + 0x00u);
 	vp_va  = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, vehicle_palette) + 0x04u);
 	if (vp_cnt == 0 || vp_va < OF_CE_TAG_BASE)
-		return;
+	{
+		int32_t vtag = openforge_cb_out_find_tag(out, tag_data_offset, 'vehi', "vehicles\\warthog\\warthog");
+		if (vtag < 0) vtag = openforge_cb_out_find_tag(out, tag_data_offset, 'vehi', "vehicles\\warthog\\mp_warthog");
+		if (vtag < 0)
+		{
+			uint32_t tc = m_r32(out->data + tag_data_offset + 0x0Cu);
+			for (i = 0; i < tc; i++)
+			{
+				uint32_t io = tag_data_offset + 0x28u + i * 32u;
+				if (io + 32u <= out->size && m_r32(out->data + io + 0x00u) == 'vehi')
+				{
+					vtag = (int32_t)i;
+					break;
+				}
+			}
+		}
+		{
+			uint32_t scnr_rel = scnr_foff - tag_data_offset;
+			if (vtag < 0)
+				vtag = openforge_cb_import_donor_tag_ex(out, &tag_data_offset, scnr_rel, 'vehi', "vehicles\\warthog\\warthog", NULL, 0u);
+			if (vtag < 0)
+				vtag = openforge_cb_import_donor_tag_ex(out, &tag_data_offset, scnr_rel, 'vehi', "vehicles\\warthog\\mp_warthog", NULL, 0u);
+			if (vtag < 0)
+				return;
+			scnr_foff = tag_data_offset + scnr_rel;
+		}
+		if (openforge_cb_ensure_palette(out, tag_data_offset, scnr_foff,
+				(uint32_t)offsetof(struct scenario, vehicle_palette), vtag) < 0)
+			return;
+		vp_cnt = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, vehicle_palette) + 0x00u);
+		vp_va  = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, vehicle_palette) + 0x04u);
+		if (vp_cnt == 0 || vp_va < OF_CE_TAG_BASE)
+			return;
+	}
 
 	vp_foff = tag_data_offset + (vp_va - OF_CE_TAG_BASE);
 	for (i = 0; i < vp_cnt; i++)
@@ -4999,6 +5261,10 @@ static void of_mission_ensure_named_vehicle(
 	}
 
 	veh_cnt = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, vehicles) + 0x00u);
+	veh_eo = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
+		(uint32_t)offsetof(struct scenario, vehicles), 120u);
+	if (!veh_eo)
+		return;
 	if (existing_empty_name_idx < 0)
 	{
 		existing_empty_name_idx = (int)m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x00u);
@@ -5010,6 +5276,10 @@ static void of_mission_ensure_named_vehicle(
 		snprintf((char *)(out->data + eo), 32, "%s", obj_name);
 		m_w16(out->data + eo + 0x20u, 1u); /* _object_type_vehicle */
 		m_w16(out->data + eo + 0x22u, (uint16_t)veh_cnt);
+		{
+			uint32_t v_va = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, vehicles) + 0x04u);
+			veh_eo = tag_data_offset + (v_va - OF_CE_TAG_BASE) + veh_cnt * 120u;
+		}
 	}
 	else
 	{
@@ -5018,11 +5288,6 @@ static void of_mission_ensure_named_vehicle(
 		m_w16(out->data + eo + 0x20u, 1u);
 		m_w16(out->data + eo + 0x22u, (uint16_t)veh_cnt);
 	}
-
-	veh_eo = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
-		(uint32_t)offsetof(struct scenario, vehicles), 120u);
-	if (!veh_eo)
-		return;
 	memset(out->data + veh_eo, 0, 120u);
 	m_w16(out->data + veh_eo + 0x00u, (uint16_t)pal_idx);
 	m_w16(out->data + veh_eo + 0x02u, (uint16_t)existing_empty_name_idx);
@@ -5203,8 +5468,8 @@ static void of_bake_place_named_obj(
 	m_wf32(out->data + eo + 0x14u, yaw);
 	if (group_tag == 'weap')
 	{
-		m_w16(out->data + eo + 0x28u, 9999u);
-		m_w16(out->data + eo + 0x2Au, 9999u);
+		m_w16(out->data + eo + 0x48u, 9999u);
+		m_w16(out->data + eo + 0x4Au, 9999u);
 	}
 	else if (group_tag == 'mach' || group_tag == 'ctrl')
 	{
@@ -5283,11 +5548,11 @@ static void of_bake_zombies_hmt(
 	uint32_t hmt_handle = 0xFFFFFFFFu, hmt_nm = 0;
 	int32_t hmt_idx;
 	uint16_t cur_char = 0;
-	uint8_t const *base_txt = NULL;
+	uint32_t base_txt_foff = 0u;
 	uint32_t base_txt_chars = 0u;
-	uint8_t const *base_elems = NULL;
+	uint32_t base_elems_foff = 0u;
 	uint32_t base_elem_cnt = 0u;
-	uint8_t const *base_msgs = NULL;
+	uint32_t base_msgs_foff = 0u;
 	uint32_t base_msg_cnt = 0u;
 	uint8_t *skip_dup = NULL;
 
@@ -5317,11 +5582,11 @@ static void of_bake_zombies_hmt(
 					(!el_c || (el_f && el_c <= 8192u && (uint64_t)el_f + (uint64_t)el_c * 2u <= out->size)) &&
 					(!td_sz || (td_f && td_sz <= 262144u && (uint64_t)td_f + (uint64_t)td_sz <= out->size)))
 				{
-					base_txt = td_f ? (out->data + td_f) : NULL;
+					base_txt_foff = td_f;
 					base_txt_chars = td_f ? (td_sz / 2u) : 0u;
-					base_elems = el_f ? (out->data + el_f) : NULL;
+					base_elems_foff = el_f;
 					base_elem_cnt = el_f ? el_c : 0u;
-					base_msgs = out->data + ms_f;
+					base_msgs_foff = ms_f;
 					base_msg_cnt = ms_c;
 				}
 			}
@@ -5364,9 +5629,9 @@ static void of_bake_zombies_hmt(
 		for (ci = 0; ci < msg_count; ci++)
 		{
 			uint32_t bi;
-			for (bi = 0; bi < base_msg_cnt; bi++)
+			for (bi = 0; bi < base_msg_cnt && base_msgs_foff; bi++)
 			{
-				if (_stricmp((char const *)(base_msgs + bi * 0x40u), all_names[ci]) == 0)
+				if (_stricmp((char const *)(out->data + base_msgs_foff + bi * 0x40u), all_names[ci]) == 0)
 				{
 					skip_dup[ci] = 1u;
 					break;
@@ -5374,7 +5639,13 @@ static void of_bake_zombies_hmt(
 			}
 			if (!skip_dup[ci])
 			{
-				total_chars += (uint32_t)strlen(all_texts[ci]) + 1u;
+				uint32_t add_chars = (uint32_t)strlen(all_texts[ci]) + 1u;
+				if (total_chars + add_chars > 65535u)
+				{
+					skip_dup[ci] = 1u;
+					continue;
+				}
+				total_chars += add_chars;
 				new_msg_cnt++;
 			}
 		}
@@ -5396,12 +5667,12 @@ static void of_bake_zombies_hmt(
 		memset(out->data + msg_foff, 0, (base_msg_cnt + new_msg_cnt > 0 ? base_msg_cnt + new_msg_cnt : 1u) * 0x40u);
 		memset(out->data + def_foff, 0, 0x80u);
 
-		if (base_txt && base_txt_chars > 0u)
-			memcpy(out->data + text_foff, base_txt, base_txt_chars * 2u);
-		if (base_elems && base_elem_cnt > 0u)
-			memcpy(out->data + elem_foff, base_elems, base_elem_cnt * 2u);
-		if (base_msgs && base_msg_cnt > 0u)
-			memcpy(out->data + msg_foff, base_msgs, base_msg_cnt * 0x40u);
+		if (base_txt_foff && base_txt_chars > 0u)
+			memcpy(out->data + text_foff, out->data + base_txt_foff, base_txt_chars * 2u);
+		if (base_elems_foff && base_elem_cnt > 0u)
+			memcpy(out->data + elem_foff, out->data + base_elems_foff, base_elem_cnt * 2u);
+		if (base_msgs_foff && base_msg_cnt > 0u)
+			memcpy(out->data + msg_foff, out->data + base_msgs_foff, base_msg_cnt * 0x40u);
 
 		cur_char = (uint16_t)base_txt_chars;
 		{
@@ -5505,6 +5776,17 @@ static int of_pap_clone_and_scale_jpt(
 
 	if (!of_resolve_ref_tag_name(out, tag_data_offset, ref_foff, src_j_name, sizeof(src_j_name)))
 		return 0;
+	j_idx = openforge_cb_out_find_tag(out, tag_data_offset, 'jpt!', dst_j_name);
+	if (j_idx >= 0)
+	{
+		uint32_t inst_off = tag_data_offset + 0x28u + (uint32_t)j_idx * 32u;
+		j_hdl = m_r32(out->data + inst_off + 0x0Cu);
+		j_na = m_r32(out->data + inst_off + 0x10u);
+		m_w32(out->data + ref_foff + 4u, j_na);
+		m_w32(out->data + ref_foff + 8u, 0u);
+		m_w32(out->data + ref_foff + 12u, j_hdl);
+		return 1;
+	}
 	j_idx = openforge_cb_clone_tag(&out->data, &out->size, tag_data_offset, scnr_off,
 		'jpt!', src_j_name, dst_j_name, &j_foff, &j_hdl, &j_na);
 	out->capacity = out->size;
@@ -5828,12 +6110,13 @@ static void of_bake_zombies_stations(
 		{
 			int wp = st->weapon_preset % 5;
 			float wpos[3] = { st->pos[0], st->pos[1], st->pos[2] + 0.65f };
+			char const *wpath = st->custom_weapon_path[0] ? st->custom_weapon_path : s_wb_weap[wp];
 			snprintf(gnm, sizeof(gnm), "z_wb%d_grp", i);
 			grp_idx = of_bake_add_device_group(out, tag_data_offset, scnr_foff, gnm, 0.0f);
 			snprintf(cnm, sizeof(cnm), "z_wb%d_ctrl", i);
 			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'ctrl', ctrl_path, NULL, cnm, st->pos, st->yaw, 0u, -1, grp_idx);
 			snprintf(onm, sizeof(onm), "z_wb%d_weap", i);
-			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'weap', s_wb_weap[wp], weap_fb, onm, wpos, st->yaw, 1u, -1, -1);
+			of_bake_place_named_obj(out, io_tag_data_offset, scnr_off, 'weap', wpath, weap_fb, onm, wpos, st->yaw, 1u, -1, -1);
 		}
 		else if (st->kind == OF_ZST_MYSTERY_BOX)
 		{
@@ -5915,8 +6198,13 @@ static int of_mission_register_named_live_obj(int32_t live_idx, char const *pref
 			memset(ne, 0, sizeof(*ne));
 			ne->active = 1;
 			snprintf(ne->name, sizeof(ne->name), "%s_%02d", prefix, i);
-			ne->object_type = (inst->group_tag == 'ctrl' || inst->group_tag == 'mach' || inst->group_tag == 'lifi') ? 6 :
-				(inst->group_tag == 'vehi' ? 2 : (inst->group_tag == 'weap' ? 3 : 0));
+			ne->object_type = (inst->group_tag == 'bipd') ? 0 :
+				(inst->group_tag == 'vehi' ? 1 :
+				(inst->group_tag == 'weap' ? 2 :
+				(inst->group_tag == 'eqip' ? 3 :
+				(inst->group_tag == 'mach' ? 7 :
+				(inst->group_tag == 'ctrl' ? 8 :
+				(inst->group_tag == 'lifi' ? 9 : 6))))));
 			ne->match_pos[0] = inst->x; ne->match_pos[1] = inst->y; ne->match_pos[2] = inst->z;
 			snprintf(out_name, out_sz, "%s", ne->name);
 			return i;
@@ -6005,6 +6293,8 @@ int openforge_mission_bake_into_ce(
 	int i, j, k;
 	int has_any_mission = 0;
 	int32_t base_cmd_cnt = 0;
+	int16_t cmd_remap[OPENFORGE_MAX_CMD_LISTS];
+	int32_t emitted_cmd_cnt = 0;
 
 	(void)base_map_path;
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
@@ -6036,12 +6326,26 @@ int openforge_mission_bake_into_ce(
 	for (i = 0; i < OPENFORGE_MAX_NAMED_OBJS; i++)
 	{
 		struct openforge_named_object_entry const *no = &s_mission.named_objects[i];
-		uint32_t eo;
+		uint32_t eo, ex_on_cnt, ex_on_va, ex_on_fo;
 		int16_t found_type = -1, found_idx = -1;
-		int32_t nidx;
+		int32_t nidx, dup_name = 0;
+		uint32_t best_pe = 0u;
 		if (!no->active || !no->name[0]) continue;
 		has_any_mission = 1;
-		nidx = (int32_t)m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x00u);
+		ex_on_cnt = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x00u);
+		ex_on_va  = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x04u);
+		ex_on_fo  = (ex_on_cnt > 0 && ex_on_va >= OF_CE_TAG_BASE) ? (tag_data_offset + (ex_on_va - OF_CE_TAG_BASE)) : 0u;
+		for (j = 0; j < (int)ex_on_cnt && ex_on_fo; j++)
+		{
+			uint32_t chk_o = ex_on_fo + (uint32_t)j * 0x24u;
+			if (chk_o + 0x24u <= out->size && _stricmp((char const *)(out->data + chk_o), no->name) == 0)
+			{
+				dup_name = 1;
+				break;
+			}
+		}
+		if (dup_name) continue;
+		nidx = (int32_t)ex_on_cnt;
 		eo = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
 			(uint32_t)offsetof(struct scenario, object_names), 0x24u);
 		if (eo)
@@ -6077,11 +6381,12 @@ int openforge_mission_bake_into_ce(
 						best_d2 = d2;
 						found_type = s_pblks[bi].obj_type;
 						found_idx = (int16_t)pi;
-						if ((int16_t)nidx >= 0)
-							m_w16(out->data + pe + 0x02u, (uint16_t)nidx);
+						best_pe = pe;
 					}
 				}
 			}
+			if (best_pe && (int16_t)nidx >= 0)
+				m_w16(out->data + best_pe + 0x02u, (uint16_t)nidx);
 			snprintf((char *)(out->data + eo), 32, "%s", no->name);
 			m_w16(out->data + eo + 0x20u, (uint16_t)found_type);
 			m_w16(out->data + eo + 0x22u, (uint16_t)found_idx);
@@ -6208,6 +6513,7 @@ int openforge_mission_bake_into_ce(
 	/* 6. Bake AI Command Lists (nested commands + points) */
 	base_cmd_cnt = (int32_t)m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, ai_command_lists) + 0x00u);
 	if (base_cmd_cnt < 0) base_cmd_cnt = 0;
+	for (i = 0; i < OPENFORGE_MAX_CMD_LISTS; i++) cmd_remap[i] = -1;
 	for (i = 0; i < OPENFORGE_MAX_CMD_LISTS; i++)
 	{
 		struct openforge_ai_cmd_list_entry const *cl = &s_mission.cmd_lists[i];
@@ -6221,6 +6527,8 @@ int openforge_mission_bake_into_ce(
 			(uint32_t)offsetof(struct scenario, ai_command_lists), 0x60u);
 		if (eo)
 		{
+			cmd_remap[i] = (int16_t)(base_cmd_cnt + emitted_cmd_cnt);
+			emitted_cmd_cnt++;
 			snprintf((char *)(out->data + eo), 32, "%s", cl->name);
 			if (acnt > 0)
 			{
@@ -6452,7 +6760,11 @@ int openforge_mission_bake_into_ce(
 									m_w16(out->data + lo + 0x14u, (uint16_t)sq->default_state);
 									m_w16(out->data + lo + 0x16u, (uint16_t)sq->initial_state);
 									m_w16(out->data + lo + 0x18u, (uint16_t)use_pal);
-									m_w16(out->data + lo + 0x1Au, (sl->command_list_idx >= 0) ? (uint16_t)(int16_t)(base_cmd_cnt + sl->command_list_idx) : 0xFFFFu);
+									{
+										int16_t mapped_cmd = (sl->command_list_idx >= 0 && sl->command_list_idx < OPENFORGE_MAX_CMD_LISTS)
+											? cmd_remap[sl->command_list_idx] : -1;
+										m_w16(out->data + lo + 0x1Au, (mapped_cmd >= 0) ? (uint16_t)mapped_cmd : 0xFFFFu);
+									}
 									slw++;
 								}
 							}
@@ -6493,9 +6805,14 @@ int openforge_mission_bake_into_ce(
 		struct openforge_ai_conv_entry const *cv = &s_mission.conversations[i];
 		uint32_t cv_foff, pa_arr = 0, ln_arr = 0;
 		int pa_cnt = 0, ln_cnt = 0;
+		int16_t part_remap[OPENFORGE_MAX_CONV_PARTS];
 		if (!cv->active) continue;
 		has_any_mission = 1;
-		for (j = 0; j < OPENFORGE_MAX_CONV_PARTS; j++) if (cv->participants[j].active) pa_cnt++;
+		for (j = 0; j < OPENFORGE_MAX_CONV_PARTS; j++)
+		{
+			part_remap[j] = -1;
+			if (cv->participants[j].active) pa_cnt++;
+		}
 		for (j = 0; j < OPENFORGE_MAX_CONV_LINES; j++) if (cv->lines[j].active) ln_cnt++;
 		cv_foff = openforge_cb_append_element(out, tag_data_offset, scnr_foff,
 			(uint32_t)offsetof(struct scenario, ai_conversations), 0x74u);
@@ -6514,6 +6831,7 @@ int openforge_mission_bake_into_ce(
 				{
 					uint32_t po = pa_arr + (uint32_t)pw * 0x54u;
 					if (!cv->participants[j].active) continue;
+					part_remap[j] = (int16_t)pw;
 					m_w16(out->data + po + 0x04u, 0); /* selection_type */
 					m_w16(out->data + po + 0x06u, (uint16_t)cv->participants[j].actor_type);
 					m_w16(out->data + po + 0x08u, 0xFFFFu);
@@ -6539,6 +6857,7 @@ int openforge_mission_bake_into_ce(
 					struct openforge_audio_clip const *ac = openforge_audio_get(ln->audio_clip_idx);
 					int32_t snd_idx;
 					int d;
+					int16_t mapped_part;
 					if (!ln->active) continue;
 					for (d = 0; d < 6; d++)
 					{
@@ -6548,7 +6867,9 @@ int openforge_mission_bake_into_ce(
 						m_w32(out->data + dr + 0x08u, 0u);
 						m_w32(out->data + dr + 0x0Cu, 0xFFFFFFFFu);
 					}
-					m_w16(out->data + lo + 0x02u, (uint16_t)ln->participant_idx);
+					mapped_part = (ln->participant_idx >= 0 && ln->participant_idx < OPENFORGE_MAX_CONV_PARTS)
+						? part_remap[ln->participant_idx] : -1;
+					m_w16(out->data + lo + 0x02u, (mapped_part >= 0) ? (uint16_t)mapped_part : 0xFFFFu);
 					m_w16(out->data + lo + 0x04u, 0);
 					m_w16(out->data + lo + 0x06u, 0xFFFFu);
 					m_wf32(out->data + lo + 0x0Cu, ln->delay_sec);

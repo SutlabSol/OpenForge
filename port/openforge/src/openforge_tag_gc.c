@@ -837,7 +837,7 @@ static int tg_parse_map_view(uint8_t *buf, uint32_t sz, struct tg_map_view *mv, 
 	else if (mv->engine == 13)
 	{
 		mv->is_mcc = 1;
-		mv->base_va = TGC_MCC_BASE_VA;
+		mv->base_va = 0u;
 		mv->tag_space_limit = TGC_MCC_LIMIT;
 	}
 	else
@@ -863,6 +863,15 @@ static int tg_parse_map_view(uint8_t *buf, uint32_t sz, struct tg_map_view *mv, 
 		return 0;
 	}
 	arr_va = tg_r32(buf + mv->tag_data_offset + 0x00u);
+	if (mv->is_mcc)
+	{
+		mv->base_va = (arr_va >= 0x28u) ? (arr_va - 0x28u) : 0u;
+		if (mv->base_va < 0x10000000u)
+		{
+			if (err) snprintf(err, err_cap, "invalid MCC tag array VA 0x%08lX", (unsigned long)arr_va);
+			return 0;
+		}
+	}
 	if (arr_va != mv->base_va + 0x28u)
 	{
 		if (err) snprintf(err, err_cap, "tag array VA 0x%08lX != 0x%08lX",
@@ -916,7 +925,7 @@ static int tg_parse_map_view(uint8_t *buf, uint32_t sz, struct tg_map_view *mv, 
 			{
 				uint32_t ev_sz = tg_r32(buf + b->start + 0x04u);
 				uint32_t ev_off = tg_r32(buf + b->start + 0x08u);
-				if (ev_sz > 0 && ev_off >= 0x800u && ev_off + ev_sz == b->start)
+				if (ev_sz > 0 && ev_off >= 0x800u && (uint64_t)ev_off + ev_sz <= sz)
 				{
 					b->ext_vtx_off = ev_off;
 					b->ext_vtx_sz = ev_sz;
@@ -2015,9 +2024,11 @@ static int tg_compute_closure(
 			free(all_claim);
 
 			/* Check hs_syntax_data nodes for literal TagID references to deleted slots */
-			if (syn_foff && syn_sz >= 0x38u + 20u)
+			if (syn_foff && syn_sz >= 0x38u + 20u &&
+				tg_r32(mv->data + syn_foff + (uint32_t)offsetof(struct data_array, signature)) == 'd@t@' &&
+				tg_rs16(mv->data + syn_foff + (uint32_t)offsetof(struct data_array, size)) == 20)
 			{
-				int32_t max_nodes = tg_rs32(mv->data + syn_foff + 0x20u);
+				int32_t max_nodes = tg_rs16(mv->data + syn_foff + (uint32_t)offsetof(struct data_array, maximum_count));
 				int32_t ni;
 				if (max_nodes > 0 && 0x38u + (uint32_t)max_nodes * 20u <= syn_sz)
 				{
@@ -2025,9 +2036,10 @@ static int tg_compute_closure(
 					{
 						uint32_t no = syn_foff + 0x38u + (uint32_t)ni * 20u;
 						uint16_t salt = tg_r16(mv->data + no + 0x00u);
+						int16_t ntype = tg_rs16(mv->data + no + 0x04u);
 						uint16_t flags = tg_r16(mv->data + no + 0x06u);
-						uint32_t val = tg_r32(mv->data + no + 0x0Cu);
-						if (salt != 0 && !(flags & 0x0001u) && val != TGC_NULL_TAG_ID)
+						uint32_t val = tg_r32(mv->data + no + (uint32_t)offsetof(struct hs_syntax_node, data));
+						if (salt != 0 && (flags & 0x0001u) && !(flags & 0x0004u) && ntype >= 24 && ntype <= 31 && val != TGC_NULL_TAG_ID)
 						{
 							int32_t tidx = (int32_t)(val & 0xFFFFu);
 							if (tidx >= 0 && tidx < mv->tag_count && out_del_mask[tidx])
@@ -2170,9 +2182,11 @@ int openforge_tag_gc_find_orphans_buffer(
 		int32_t syn_sz = tg_rs32(mv.data + mv.scnr_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0u);
 		uint32_t syn_va = tg_r32(mv.data + mv.scnr_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x0Cu);
 		uint32_t syn_foff = (syn_sz >= 0x38 && syn_va >= mv.base_va) ? tg_va_to_foff(&mv, syn_va, (uint32_t)syn_sz) : 0u;
-		if (syn_foff && (uint32_t)syn_sz >= 0x38u + 20u)
+		if (syn_foff && (uint32_t)syn_sz >= 0x38u + 20u &&
+			tg_r32(mv.data + syn_foff + (uint32_t)offsetof(struct data_array, signature)) == 'd@t@' &&
+			tg_rs16(mv.data + syn_foff + (uint32_t)offsetof(struct data_array, size)) == 20)
 		{
-			int32_t max_nodes = tg_rs32(mv.data + syn_foff + 0x20u);
+			int32_t max_nodes = tg_rs16(mv.data + syn_foff + (uint32_t)offsetof(struct data_array, maximum_count));
 			int32_t ni;
 			if (max_nodes > 0 && 0x38u + (uint32_t)max_nodes * 20u <= (uint32_t)syn_sz)
 			{
@@ -2180,15 +2194,20 @@ int openforge_tag_gc_find_orphans_buffer(
 				{
 					uint32_t no = syn_foff + 0x38u + (uint32_t)ni * 20u;
 					uint16_t salt = tg_r16(mv.data + no + 0x00u);
+					int16_t ntype = tg_rs16(mv.data + no + 0x04u);
 					uint16_t flags = tg_r16(mv.data + no + 0x06u);
-					uint32_t val = tg_r32(mv.data + no + 0x0Cu);
-					if (salt != 0 && !(flags & 0x0001u) && val != TGC_NULL_TAG_ID)
+					uint32_t val = tg_r32(mv.data + no + (uint32_t)offsetof(struct hs_syntax_node, data));
+					if (salt != 0 && (flags & 0x0001u) && !(flags & 0x0004u) && ntype >= 24 && ntype <= 31 && val != TGC_NULL_TAG_ID)
 					{
 						int32_t tidx = (int32_t)(val & 0xFFFFu);
 						if (tidx >= 0 && tidx < mv.tag_count && !visited[tidx] && !tg_entry_is_tombstone(&mv, tidx))
 						{
-							visited[tidx] = 1;
-							queue[qt++] = tidx;
+							uint32_t tid_actual = tg_r32(mv.data + tg_entry_foff(&mv, tidx) + 0x0Cu);
+							if (tid_actual == val)
+							{
+								visited[tidx] = 1;
+								queue[qt++] = tidx;
+							}
 						}
 					}
 				}
@@ -3708,11 +3727,31 @@ static uint32_t tg_apply_tier1_raw_cuts(
 	/* Update header + tag header offsets (everything after model_bound shifted by -total_removed) */
 	{
 		uint32_t new_toff = mv->tag_data_offset - total_removed;
+		int bi;
 		tg_w32(new_buf + 0x10u, new_toff);
 		if (tg_r32(new_buf + 0x70u) == TGC_YELO_MAGIC && mv->yelo_cheape_off >= mv->payload_end)
 			tg_w32(new_buf + 0x88u, mv->yelo_cheape_off - total_removed);
 		if (mv->model_data_offset >= model_bound)
 			tg_w32(new_buf + new_toff + 0x14u, mv->model_data_offset - total_removed);
+		if (mv->is_mcc)
+		{
+			for (bi = 0; bi < mv->bsp_count; bi++)
+			{
+				struct tg_bsp_info const *b = &mv->bsps[bi];
+				uint32_t ro_shift = 0u, b_shift = 0u, ev_shift = 0u;
+				for (j = 0; j < cut_cnt; j++)
+				{
+					uint32_t clen = cuts[j].end - cuts[j].start;
+					if (b->ref_foff >= cuts[j].end) ro_shift += clen;
+					if (b->start >= cuts[j].end) b_shift += clen;
+					if (b->ext_vtx_sz > 0 && b->ext_vtx_off >= cuts[j].end) ev_shift += clen;
+				}
+				if (b_shift > 0 && b->ref_foff >= ro_shift && (b->ref_foff - ro_shift) + 4u <= new_pos)
+					tg_w32(new_buf + (b->ref_foff - ro_shift) + 0x00u, b->start - b_shift);
+				if (ev_shift > 0 && b->ext_vtx_sz > 0 && b->start >= b_shift && (b->start - b_shift) + 0x18u <= new_pos)
+					tg_w32(new_buf + (b->start - b_shift) + 0x08u, b->ext_vtx_off - ev_shift);
+			}
+		}
 		tg_w32(new_buf + 0x08u, (mv->has_yelo && mv->yelo_cheape_off >= mv->payload_end)
 			? (mv->payload_end - total_removed) : new_pos);
 	}
@@ -4058,6 +4097,26 @@ static uint32_t tg_apply_tier3_model_repack(
 			tg_w32(out_buf + 0x08u, (mv->has_yelo && mv->yelo_cheape_off >= mv->payload_end)
 				? (mv->payload_end - toff_shift) : (new_toff + tail_sz));
 
+			if (mv->is_mcc)
+			{
+				int bi;
+				for (bi = 0; bi < mv->bsp_count; bi++)
+				{
+					struct tg_bsp_info const *b = &mv->bsps[bi];
+					uint32_t out_b_start = (b->start >= mv->tag_data_offset) ? (b->start - toff_shift) : b->start;
+					if (b->ref_foff >= mv->tag_data_offset && b->start >= mv->tag_data_offset &&
+						(b->ref_foff - toff_shift) + 4u <= new_toff + tail_sz)
+					{
+						tg_w32(out_buf + (b->ref_foff - toff_shift) + 0x00u, out_b_start);
+					}
+					if (b->ext_vtx_sz > 0 && b->ext_vtx_off >= mv->tag_data_offset &&
+						out_b_start + 0x18u <= new_toff + tail_sz)
+					{
+						tg_w32(out_buf + out_b_start + 0x08u, b->ext_vtx_off - toff_shift);
+					}
+				}
+			}
+
 			/* Shift any internal bitm/snd! raw offsets sitting past the compacted model pool */
 			{
 				struct tg_raw_slice *t3_slices = NULL;
@@ -4359,16 +4418,12 @@ static uint32_t tg_compute_crc32(struct tg_map_view const *mv)
 		{
 			struct tg_bsp_info const *b = &mv->bsps[bi];
 			if (b->ext_vtx_sz > 0 && b->ext_vtx_off >= 0x800u &&
-				b->ext_vtx_off + b->ext_vtx_sz == b->start)
+				(uint64_t)b->ext_vtx_off + b->ext_vtx_sz <= mv->size)
 			{
-				uint32_t len = (b->start + b->size) - b->ext_vtx_off;
-				if ((uint64_t)b->ext_vtx_off + len <= mv->size)
-					crc = tg_crc32_update(crc, mv->data + b->ext_vtx_off, len);
+				crc = tg_crc32_update(crc, mv->data + b->ext_vtx_off, b->ext_vtx_sz);
 			}
-			else if ((uint64_t)b->start + b->size <= mv->size)
-			{
+			if ((uint64_t)b->start + b->size <= mv->size)
 				crc = tg_crc32_update(crc, mv->data + b->start, b->size);
-			}
 		}
 	}
 
@@ -4381,7 +4436,7 @@ static uint32_t tg_compute_crc32(struct tg_map_view const *mv)
 	if ((uint64_t)mv->tag_data_offset + mv->tag_data_size <= mv->size)
 		crc = tg_crc32_update(crc, mv->data + mv->tag_data_offset, mv->tag_data_size);
 
-	return crc;
+	return (mv->is_mcc && crc == 0u) ? 1u : crc;
 }
 
 int openforge_tag_gc_update_crc32_in_buffer(
@@ -4787,9 +4842,9 @@ static int tg_itmc_references_tag(
 	return 0;
 }
 
-static void tg_apply_reassign_ops(struct tg_map_view *mv)
+static int tg_apply_reassign_ops(struct tg_map_view *mv)
 {
-	int oi;
+	int oi, changed = 0;
 	for (oi = 0; oi < s_op_count; oi++)
 	{
 		struct openforge_tag_gc_op const *op = &s_ops[oi];
@@ -4800,6 +4855,7 @@ static void tg_apply_reassign_ops(struct tg_map_view *mv)
 		new_idx = tg_find_tag_in_view(mv, op->group_tag, op->replace_path);
 		if (old_idx < 0 || new_idx < 0 || old_idx == new_idx)
 			continue;
+		changed = 1;
 
 		for (i = 0; i < mv->tag_count; i++)
 		{
@@ -4889,6 +4945,7 @@ static void tg_apply_reassign_ops(struct tg_map_view *mv)
 			}
 		}
 	}
+	return changed;
 }
 
 int openforge_tag_gc_apply_queued_to_ce(
@@ -4909,7 +4966,9 @@ int openforge_tag_gc_apply_queued_to_ce(
 		return 0;
 	tag_data_offset = *io_tag_data_offset;
 
-	/* Stamp tag_data_size on header so tg_parse_map_view sees accurate current extent */
+	/* Stamp header extents so tg_parse_map_view sees accurate current offsets */
+	tg_w32(out->data + 0x10u, tag_data_offset);
+	tg_w32(out->data + 0x08u, out->size);
 	if (out->size > tag_data_offset)
 		tg_w32(out->data + 0x14u, out->size - tag_data_offset);
 
@@ -4934,6 +4993,8 @@ int openforge_tag_gc_apply_queued_to_ce(
 				out, io_tag_data_offset, *io_scnr_off, op->group_tag, op->replace_path,
 				op->replace_source_map[0] ? op->replace_source_map : NULL, 1);
 			tag_data_offset = *io_tag_data_offset;
+			tg_w32(out->data + 0x10u, tag_data_offset);
+			tg_w32(out->data + 0x08u, out->size);
 			if (out->size > tag_data_offset)
 				tg_w32(out->data + 0x14u, out->size - tag_data_offset);
 			if (!tg_parse_map_view(out->data, out->size, &mv, err, err_cap))
@@ -4988,7 +5049,7 @@ int openforge_tag_gc_apply_queued_to_mcc(
 {
 	struct tg_map_view mv;
 	int32_t roots[OPENFORGE_TAG_GC_MAX_PENDING];
-	int root_cnt = 0, i;
+	int root_cnt = 0, i, modified = 0;
 	uint32_t toff;
 
 	if (!io_buf || !*io_buf || !io_size)
@@ -4998,7 +5059,7 @@ int openforge_tag_gc_apply_queued_to_mcc(
 	if (!mv.is_mcc)
 		return 0;
 
-	tg_apply_reassign_ops(&mv);
+	modified |= tg_apply_reassign_ops(&mv);
 
 	/* MCC v13 currently supports in-place SWAP (to existing map tags) + full DELETE / 3-Tier GC */
 	for (i = 0; i < s_op_count; i++)
@@ -5013,6 +5074,7 @@ int openforge_tag_gc_apply_queued_to_mcc(
 			if (old_idx >= 0 && new_idx >= 0 && old_idx != new_idx)
 			{
 				tg_remap_refs_in_buffer_ex(*io_buf, *io_size, old_idx, new_idx, !op->auto_purge_old);
+				modified = 1;
 				if (op->auto_purge_old && root_cnt < OPENFORGE_TAG_GC_MAX_PENDING)
 					roots[root_cnt++] = old_idx;
 			}
@@ -5026,7 +5088,11 @@ int openforge_tag_gc_apply_queued_to_mcc(
 	}
 
 	if (root_cnt == 0)
+	{
+		if (modified)
+			openforge_tag_gc_update_crc32_in_buffer(*io_buf, *io_size);
 		return 1;
+	}
 	toff = mv.tag_data_offset;
 	return openforge_tag_gc_delete_from_buffer(io_buf, io_size, &toff, roots, root_cnt, NULL, err, err_cap);
 }

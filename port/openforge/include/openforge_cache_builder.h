@@ -239,10 +239,8 @@ int forge_export_scenario_map(
 	char const *output_map_name);
 
 /* Saves a map made on an MCC multiplayer map (version 13) to `output_map_path`
-(an Xbox path, d:\mcc_maps\forge\<name>.map): `base_map_path`'s file as it is,
-with Forge's trailer, whose "Base Map:" is `base_level` (mcc_maps\<package>\<name>).
-None of the base map's resource files are copied: the saved map reads them as
-the base map does (mcc_package.c's mcc_package_forge_base). */
+(an Xbox path, d:\mcc_maps\<name>\<name>.map): `base_map_path`'s file as it is,
+or patched via `mcc_package_forge_base` (`base_level` = `mcc_maps\<package>\<name>`). */
 int forge_export_mcc_scenario_map(
 	char const *base_map_path,
 	char const *base_level,

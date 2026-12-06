@@ -13,10 +13,6 @@
 #include "openforge_variants.h"
 #include "openforge_cache_builder.h"
 
-#ifndef MCC_PACKAGE_FORGE
-#define MCC_PACKAGE_FORGE "forge"
-#endif
-
 #ifdef __cplusplus
 extern "C" {
 #endif

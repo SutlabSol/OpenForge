@@ -1332,6 +1332,7 @@ void openforge_tag_browser_input(
 			s_tb.replace_mode = 0;
 			s_tb.view = TB_VIEW_MAP_TAGS;
 			s_tb.impact_valid = 0;
+			refresh_queued_gc_summary();
 			rebuild_map_tags_filtered();
 			return;
 		}
@@ -1641,6 +1642,8 @@ void openforge_tag_browser_poll_and_dispatch(void)
 					(ch >= '0' && ch <= '9') || ch == '_' || ch == '-') ? ch : '_';
 			}
 			safe_map[si] = '\0';
+			CreateDirectoryA("OpenForge", NULL);
+			CreateDirectoryA("OpenForge\\exports", NULL);
 			snprintf(j_path, sizeof(j_path), "OpenForge\\exports\\%s_gc_report.json", safe_map);
 			snprintf(c_path, sizeof(c_path), "OpenForge\\exports\\%s_gc_report.csv", safe_map);
 			ok_j = openforge_tag_gc_export_live_report(j_path, 1, err_j, sizeof(err_j));
@@ -1729,6 +1732,7 @@ void openforge_tag_browser_poll_and_dispatch(void)
 				}
 				s_tb.orphan_tags_total = openforge_tag_gc_live_orphans(s_tb.orphan_tags, TB_MAX_MAP_TAGS);
 				s_tb.impact_valid = 0;
+				rebuild_map_tags_filtered();
 				refresh_selected_map_tag_impact();
 				refresh_queued_gc_summary();
 				handled_view_hotkey = 1;
@@ -2095,7 +2099,6 @@ void openforge_tag_browser_draw(short win_x0, short win_y0, short win_x1, short 
 			of_panel_draw_row(&lay, font_index, vis, row == s_tb.folder_cursor, leaf, val, col);
 		}
 		of_panel_draw_scrollbar(&lay, s_tb.folder_filtered_count, s_tb.folder_scroll);
-		draw_preview_pane(&lay, font_index, NULL);
 		return;
 	}
 

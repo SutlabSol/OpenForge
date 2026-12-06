@@ -612,6 +612,8 @@ static uint32_t blam_out_alloc(struct blam_parse_ctx *ctx, uint32_t sz, uint32_t
 	uint32_t end_off;
 	if (align > 1u)
 		off = (off + align - 1u) & ~(align - 1u);
+	if (sz > 64u * 1024u * 1024u || off > 64u * 1024u * 1024u - sz)
+		return 0xFFFFFFFFu;
 	end_off = off + sz;
 	if (end_off > ctx->out.capacity)
 	{
@@ -996,6 +998,7 @@ static long blam_load_runtime_rec(uint32_t group_tag, char const *tag_path, int 
 	struct openforge_blam_parsed parsed;
 	struct tag_schema_group const *sgrp;
 	uint8_t *rt_buf;
+	uint32_t eff_g;
 	long loaded, hdl, p0, p1;
 	int i, pushed = 0;
 
@@ -1069,17 +1072,18 @@ static long blam_load_runtime_rec(uint32_t group_tag, char const *tag_path, int 
 		}
 	}
 
-	sgrp = blam_schema_get(group_tag);
+	eff_g = parsed.group_tag ? parsed.group_tag : group_tag;
+	sgrp = blam_schema_get(eff_g);
 	p0 = (sgrp && sgrp->parent_group_tags[0]) ? sgrp->parent_group_tags[0] : NONE;
 	p1 = (sgrp && sgrp->parent_group_tags[1]) ? sgrp->parent_group_tags[1] : NONE;
 
-	hdl = forge_runtime_register_tag_instance((long)group_tag, p0, p1, tag_path, rt_buf);
+	hdl = forge_runtime_register_tag_instance((long)eff_g, p0, p1, tag_path, rt_buf);
 	if (hdl != NONE)
 	{
-		forge_runtime_postprocess_blam_tag(group_tag, hdl, rt_buf, parsed.linear_size);
+		forge_runtime_postprocess_blam_tag(eff_g, hdl, rt_buf, parsed.linear_size);
 		if (s_rt_cache_count < 512)
 		{
-			s_rt_cache[s_rt_cache_count].group_tag = group_tag;
+			s_rt_cache[s_rt_cache_count].group_tag = eff_g;
 			snprintf(s_rt_cache[s_rt_cache_count].tag_path, 256, "%s", tag_path);
 			s_rt_cache[s_rt_cache_count].runtime_handle = hdl;
 			s_rt_cache_count++;
@@ -1259,14 +1263,11 @@ static void blam_compact_linear_buf(
 	/* Only accept a dead range if NO remaining live pointer/fixup targets inside [start, end) */
 	for (i = 0; i < raw_cnt && sc < 256; i++)
 	{
-		uint32_t cs = raw_cuts[i].start & ~3u;
-		uint32_t ce = raw_cuts[i].end;
+		uint32_t cs = (raw_cuts[i].start + 3u) & ~3u;
+		uint32_t ce = raw_cuts[i].end & ~3u;
 		int blocked = 0;
 		if (cs < 0x20u || ce <= cs || ce > p->linear_size)
 			continue;
-		ce = (ce + 3u) & ~3u;
-		if (ce > p->linear_size)
-			ce = raw_cuts[i].end;
 		for (j = 0; j < p->ptr_fixup_count; j++)
 		{
 			uint32_t fr = p->ptr_fixups[j].field_rel;
@@ -1444,10 +1445,15 @@ static int32_t blam_bake_ce_rec(
 	int i;
 	int32_t *dep_idxs = NULL;
 
+	uint32_t lookup_group;
+
 	if (!out || !out->data || !io_tag_data_offset || !tag_path || !tag_path[0] || depth >= 32)
 		return -1;
 
-	existing = openforge_cb_out_find_tag(out, *io_tag_data_offset, group_tag, tag_path);
+	lookup_group = (group_tag == 'mode') ? 'mod2' : group_tag;
+	existing = openforge_cb_out_find_tag(out, *io_tag_data_offset, lookup_group, tag_path);
+	if (existing < 0 && lookup_group != group_tag)
+		existing = openforge_cb_out_find_tag(out, *io_tag_data_offset, group_tag, tag_path);
 	if (existing >= 0)
 	{
 		s_bake_stats.stock_dedup_hits++;
@@ -1457,7 +1463,7 @@ static int32_t blam_bake_ce_rec(
 	/* Guard against self-referential / cyclic loose tag graphs */
 	for (i = 0; i < depth; i++)
 	{
-		if (visiting[i].group_tag == group_tag && _stricmp(visiting[i].tag_path, tag_path) == 0)
+		if (visiting[i].group_tag == lookup_group && _stricmp(visiting[i].tag_path, tag_path) == 0)
 			return -1;
 	}
 
@@ -1469,7 +1475,7 @@ static int32_t blam_bake_ce_rec(
 		return -1;
 
 	eff_group = parsed.group_tag ? parsed.group_tag : group_tag;
-	visiting[depth].group_tag = group_tag;
+	visiting[depth].group_tag = lookup_group;
 	snprintf(visiting[depth].tag_path, sizeof(visiting[depth].tag_path), "%s", tag_path);
 
 	/* 1. Depth-first bake dependencies FIRST so pre-tag splices happen before parent tag write */
@@ -1525,38 +1531,41 @@ static int32_t blam_bake_ce_rec(
 		if (pdsz > 0 && pd_rel != 0xFFFFFFFFu && pd_rel + (uint32_t)pdsz <= parsed.linear_size)
 		{
 			uint32_t base_file_off = 0u;
-			if (openforge_cb_splice_pre_tag_media(out, io_tag_data_offset,
+			if (!openforge_cb_splice_pre_tag_media(out, io_tag_data_offset,
 					parsed.linear_buf + pd_rel, (uint32_t)pdsz, &base_file_off))
 			{
-				for (bi = 0; bi < bdcnt && bd_rel != 0xFFFFFFFFu; bi++)
-				{
-					uint32_t bdo = bd_rel + (uint32_t)bi * 48u;
-					uint32_t rel_px = 0u, px_sz = 0u;
-					uint16_t flg = 0u;
-					if (bdo + 48u > parsed.linear_size) break;
-					memcpy(&flg, parsed.linear_buf + bdo + 0x0Eu, 2);
-					memcpy(&rel_px, parsed.linear_buf + bdo + 0x18u, 4);
-					memcpy(&px_sz, parsed.linear_buf + bdo + 0x1Cu, 4);
-					if (px_sz == 0u || (uint64_t)rel_px + (uint64_t)px_sz > (uint64_t)(uint32_t)pdsz)
-					{
-						uint32_t z = 0u;
-						flg &= (uint16_t)~(0x0100u | 0x0080u | 0x0008u);
-						memcpy(parsed.linear_buf + bdo + 0x0Eu, &flg, 2);
-						memcpy(parsed.linear_buf + bdo + 0x18u, &z, 4);
-						memcpy(parsed.linear_buf + bdo + 0x1Cu, &z, 4);
-					}
-					else
-					{
-						flg &= (uint16_t)~(0x0100u | 0x0008u); /* Unswizzled internal CE pixels */
-						flg |= 0x0080u;                        /* _bitmap_cached_bit */
-						memcpy(parsed.linear_buf + bdo + 0x0Eu, &flg, 2);
-						rel_px += base_file_off;
-						memcpy(parsed.linear_buf + bdo + 0x18u, &rel_px, 4);
-					}
-				}
-				s_bake_stats.bitm_spliced++;
-				s_bake_stats.media_bytes_spliced += (uint32_t)pdsz;
+				if (dep_idxs) free(dep_idxs);
+				openforge_blam_parsed_free(&parsed);
+				return -1;
 			}
+			for (bi = 0; bi < bdcnt && bd_rel != 0xFFFFFFFFu; bi++)
+			{
+				uint32_t bdo = bd_rel + (uint32_t)bi * 48u;
+				uint32_t rel_px = 0u, px_sz = 0u;
+				uint16_t flg = 0u;
+				if (bdo + 48u > parsed.linear_size) break;
+				memcpy(&flg, parsed.linear_buf + bdo + 0x0Eu, 2);
+				memcpy(&rel_px, parsed.linear_buf + bdo + 0x18u, 4);
+				memcpy(&px_sz, parsed.linear_buf + bdo + 0x1Cu, 4);
+				if (px_sz == 0u || (uint64_t)rel_px + (uint64_t)px_sz > (uint64_t)(uint32_t)pdsz)
+				{
+					uint32_t z = 0u;
+					flg &= (uint16_t)~(0x0100u | 0x0080u | 0x0008u);
+					memcpy(parsed.linear_buf + bdo + 0x0Eu, &flg, 2);
+					memcpy(parsed.linear_buf + bdo + 0x18u, &z, 4);
+					memcpy(parsed.linear_buf + bdo + 0x1Cu, &z, 4);
+				}
+				else
+				{
+					flg &= (uint16_t)~(0x0100u | 0x0008u); /* Unswizzled internal CE pixels */
+					flg |= 0x0080u;                        /* _bitmap_cached_bit */
+					memcpy(parsed.linear_buf + bdo + 0x0Eu, &flg, 2);
+					rel_px += base_file_off;
+					memcpy(parsed.linear_buf + bdo + 0x18u, &rel_px, 4);
+				}
+			}
+			s_bake_stats.bitm_spliced++;
+			s_bake_stats.media_bytes_spliced += (uint32_t)pdsz;
 			blam_add_dead_range(dead_cuts, &dead_cnt, 256, pd_rel, pd_rel + (uint32_t)pdsz, parsed.linear_size);
 			memset(parsed.linear_buf + px_field, 0, 20u); /* pixel_data not used inline in CE maps */
 			blam_skip_ptr_fixup(parsed.ptr_fixups, parsed.ptr_fixup_count, px_field, 1u);
@@ -1680,7 +1689,12 @@ static int32_t blam_bake_ce_rec(
 			old_parts_end = p_rel + (uint32_t)pcnt_m * 104u;
 			aligned_old_sz = (parsed.linear_size + 3u) & ~3u;
 			grown = (uint8_t *)realloc(parsed.linear_buf, (size_t)(aligned_old_sz + (uint32_t)pcnt_m * 132u));
-			if (!grown) break;
+			if (!grown)
+			{
+				if (dep_idxs) free(dep_idxs);
+				openforge_blam_parsed_free(&parsed);
+				return -1;
+			}
 			parsed.linear_buf = grown;
 			if (aligned_old_sz > parsed.linear_size)
 				memset(parsed.linear_buf + parsed.linear_size, 0, aligned_old_sz - parsed.linear_size);
@@ -1746,6 +1760,7 @@ static int32_t blam_bake_ce_rec(
 				int16_t s_idx = 0, cp_node = 0, cs_node = 0;
 				int8_t prev_p = -1, next_p = -1;
 				uint32_t u_rel, c_rel, t_rel;
+				uint8_t lnc = 0u;
 				int have_u, have_c, have_t;
 				if (pf + pstride > parsed.linear_size) break;
 
@@ -1774,8 +1789,8 @@ static int32_t blam_bake_ce_rec(
 				}
 				if (local_nodes)
 				{
-					uint8_t lnc = parsed.linear_buf[pf + 0x6Bu];
 					uint8_t ni;
+					lnc = parsed.linear_buf[pf + 0x6Bu];
 					if (lnc == 0 || lnc > 22u)
 					{
 						lnc = 1u;
@@ -1806,7 +1821,7 @@ static int32_t blam_bake_ce_rec(
 					int32_t ic = raw_cnt;
 					uint16_t const *raw_tri = (uint16_t const *)(parsed.linear_buf + t_rel);
 					uint16_t *strips = NULL;
-					int32_t max_vert_node = local_nodes ? 22 : node_cnt;
+					int32_t max_vert_node = (local_nodes && lnc > 0) ? (int32_t)lnc : node_cnt;
 					while (ic > 0 && raw_tri[ic - 1] == 0xFFFFu)
 						ic--;
 					if (have_u)

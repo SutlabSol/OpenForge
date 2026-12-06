@@ -480,7 +480,8 @@ static void of_stock_scan_hs_xrefs(
 								if (oni >= 0 && oni < obj_name_cnt && !s_stock.rec_anims[ri].paired_vehicle_name[0])
 								{
 									snprintf(s_stock.rec_anims[ri].paired_vehicle_name, 32, "%s", obj_names[oni].name);
-									if (obj_names[oni].datum_idx >= 0 && obj_names[oni].datum_idx < vehicle_count && vehicle_pos)
+									if (obj_names[oni].obj_type == 1 && obj_names[oni].datum_idx >= 0 &&
+										obj_names[oni].datum_idx < vehicle_count && vehicle_pos)
 									{
 										s_stock.rec_anims[ri].has_vehicle_pos = 1;
 										memcpy(s_stock.rec_anims[ri].paired_vehicle_pos,
@@ -498,14 +499,16 @@ static void of_stock_scan_hs_xrefs(
 						for (k_scan = 0; k_scan < node_cap; k_scan++)
 						{
 							struct hs_syntax_node const *cand = &nodes[k_scan];
-							if ((cand->next_node_index & 0xFFFF) == idx && (cand->flags & 1) && !(cand->flags & (1 << 2)) &&
+							if (cand->datum_header != 0 && cand->next_node_index == d &&
+								(cand->flags & 1) && !(cand->flags & (1 << 2)) &&
 								(cand->constant_type >= _hs_type_object_name && cand->constant_type <= _hs_type_scenery_name))
 							{
 								int oni = (int)cand->short_value;
 								if (oni >= 0 && oni < obj_name_cnt)
 								{
 									snprintf(s_stock.rec_anims[ri].paired_vehicle_name, 32, "%s", obj_names[oni].name);
-									if (obj_names[oni].datum_idx >= 0 && obj_names[oni].datum_idx < vehicle_count && vehicle_pos)
+									if (obj_names[oni].obj_type == 1 && obj_names[oni].datum_idx >= 0 &&
+										obj_names[oni].datum_idx < vehicle_count && vehicle_pos)
 									{
 										s_stock.rec_anims[ri].has_vehicle_pos = 1;
 										memcpy(s_stock.rec_anims[ri].paired_vehicle_pos,
@@ -788,7 +791,7 @@ int openforge_stock_mission_capture(struct scenario *scen)
 		{
 			nodes = (struct hs_syntax_node const *)((uint8_t const *)syn_da + sizeof(struct data_array));
 			node_cap = (int)syn_da->maximum_count;
-			s_stock.orig_hs_nodes_used = (int)syn_da->first_free_absolute_index;
+			s_stock.orig_hs_nodes_used = (int)(syn_da->actual_count > 0 ? syn_da->actual_count : syn_da->count);
 		}
 	}
 
@@ -1157,7 +1160,7 @@ int openforge_stock_mission_capture_from_ce_buf(
 			{
 				nodes = (struct hs_syntax_node const *)(buf + syn_fo + sizeof(struct data_array));
 				node_cap = (int)da->maximum_count;
-				s_stock.orig_hs_nodes_used = (int)da->first_free_absolute_index;
+				s_stock.orig_hs_nodes_used = (int)(da->actual_count > 0 ? da->actual_count : da->count);
 			}
 		}
 	}
@@ -2350,6 +2353,12 @@ int openforge_stock_mission_bake_into_ce(
 			}
 
 			st_foff = openforge_cb_buf_alloc(out, s_sz, 4u);
+			if (!st_foff || !out->data)
+			{
+				free(stream);
+				if (err_buf) snprintf(err_buf, err_sz, "out of tag heap allocating recorded animation");
+				return 0;
+			}
 			scnr_foff = tag_data_offset + scnr_off;
 			rec_cnt = (int)sm_rs32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, recorded_animations));
 			rec_fo = sm_ce_va_to_foff(out->data, out->size, tag_data_offset,

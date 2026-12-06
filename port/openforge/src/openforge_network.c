@@ -135,6 +135,8 @@ static uint8_t s_machine_perm[FORGE_MAX_CLIENT_MACHINES];
 static int s_host_only_delete_bake = 0;
 static unsigned long s_host_last_nack_ms[FORGE_MAX_CLIENT_MACHINES];
 static unsigned long s_host_last_lease_sweep_ms = 0;
+static unsigned long s_client_last_grab_heartbeat_ms = 0;
+static int32_t s_client_last_grab_live_idx = -1;
 
 int openforge_net_get_machine_perm(int machine_index)
 {
@@ -710,6 +712,23 @@ void forge_network_sync_tick(void)
 			if (g_forge.mode == _forge_mode_3d_monitor)
 				forge_network_send_monitor_mode(1, g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, g_forge.cam_yaw, g_forge.cam_pitch);
 		}
+		{
+			int32_t held_idx = (g_forge.grabbed_live_index >= 0) ? g_forge.grabbed_live_index : -1;
+			if (held_idx >= 0)
+			{
+				if (held_idx != s_client_last_grab_live_idx || (now - s_client_last_grab_heartbeat_ms) >= 8000UL)
+				{
+					s_client_last_grab_live_idx = held_idx;
+					s_client_last_grab_heartbeat_ms = now;
+					forge_network_send_grab_lease(held_idx, 1);
+				}
+			}
+			else
+			{
+				s_client_last_grab_live_idx = -1;
+				s_client_last_grab_heartbeat_ms = 0;
+			}
+		}
 	}
 	else if (game_connection() == _game_connection_network_server)
 	{
@@ -779,12 +798,13 @@ void forge_network_sync_tick(void)
 				{
 					struct openforge_env_state const *ev = openforge_env_get();
 					char msg[64];
-					snprintf(msg, sizeof(msg), "!FEV:%d:%d:%d:%d:%d:%d",
+					snprintf(msg, sizeof(msg), "!FEV:%d:%d:%d:%d:%d:%d:%d",
 						(int)ev->sun_azimuth_deg, (int)ev->sun_elevation_deg,
 						ev->outdoor_override ? (int)(ev->outdoor_density * 100.0f) : -1,
 						(int)(ev->outdoor_color[0] * 255.0f),
 						(int)(ev->outdoor_color[1] * 255.0f),
-						(int)(ev->outdoor_color[2] * 255.0f));
+						(int)(ev->outdoor_color[2] * 255.0f),
+						ev->sun_override ? 1 : 0);
 					forge_send_packet_to_machine(m, msg);
 					snprintf(msg, sizeof(msg), "!FPR:%d:%d:%d", m, (int)s_machine_perm[m], s_host_only_delete_bake ? 1 : 0);
 					forge_send_packet_to_machine(m, msg);
@@ -938,6 +958,7 @@ void forge_network_sync_tick(void)
 					inst->net_grab_ms != 0u &&
 					((uint32_t)now - inst->net_grab_ms) > 20000u)
 				{
+					int old_machine = OF_GRAB_OWNER_CLIENT_IDX(inst->net_grab_owner);
 					inst->net_grab_owner = OF_GRAB_OWNER_NONE;
 					inst->net_grab_ms = 0u;
 					inst->net_edit_seq++;
@@ -948,11 +969,17 @@ void forge_network_sync_tick(void)
 							g_net_obj_is_held[obj_abs] = 0;
 					}
 					forge_3d_move_instance_ext(k, inst->x, inst->y, inst->z, inst->yaw, inst->pitch, inst->roll, 0, 0);
+					fn_send_nack_force(old_machine, k, 3);
 					{
 						char fg[48];
 						snprintf(fg, sizeof(fg), "!FG:%d:0", (int)k);
 						forge_broadcast_packet_to_clients(fg, -1);
 					}
+					forge_network_send_transform_ext(
+						k, inst->object_index,
+						inst->x, inst->y, inst->z,
+						inst->yaw, inst->pitch, inst->roll,
+						0, 1);
 				}
 			}
 		}
@@ -1232,12 +1259,13 @@ void forge_network_send_env_sync(void)
 
 	if (!forge_is_multiplayer_session() || game_connection() != _game_connection_network_server)
 		return;
-	snprintf(msg, sizeof(msg), "!FEV:%d:%d:%d:%d:%d:%d",
+	snprintf(msg, sizeof(msg), "!FEV:%d:%d:%d:%d:%d:%d:%d",
 		(int)ev->sun_azimuth_deg, (int)ev->sun_elevation_deg,
 		ev->outdoor_override ? (int)(ev->outdoor_density * 100.0f) : -1,
 		(int)(ev->outdoor_color[0] * 255.0f),
 		(int)(ev->outdoor_color[1] * 255.0f),
-		(int)(ev->outdoor_color[2] * 255.0f));
+		(int)(ev->outdoor_color[2] * 255.0f),
+		ev->sun_override ? 1 : 0);
 	forge_broadcast_packet_to_clients(msg, -1);
 }
 
@@ -2021,13 +2049,13 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		}
 		if (strncmp(text, "!FA:", 4) == 0)
 		{
-			int pre_idx = -1;
-			if (sscanf(text + 4, "%d", &pre_idx) == 1)
-			{
-				int32_t pre_target = forge_resolve_target_live_idx(pre_idx, -1);
-				if (pre_target < 0 || !fn_host_check_edit_auth(machine_index, pre_target))
-					return 1;
-			}
+			unsigned int pre_idx = 0;
+			int32_t pre_target;
+			if (sscanf(text + 4, "%X", &pre_idx) != 1)
+				return 1;
+			pre_target = forge_resolve_target_live_idx((int)pre_idx, -1);
+			if (pre_target < 0 || !fn_host_check_edit_auth(machine_index, pre_target))
+				return 1;
 			{
 				int32_t target_idx = -1;
 				if (forge_ai_spawn_packet_apply(text, &target_idx))
@@ -2041,13 +2069,13 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		}
 		else if (strncmp(text, "!FJ:", 4) == 0)
 		{
-			int pre_idx = -1;
-			if (sscanf(text + 4, "%d", &pre_idx) == 1)
-			{
-				int32_t pre_target = forge_resolve_target_live_idx(pre_idx, -1);
-				if (pre_target < 0 || !fn_host_check_edit_auth(machine_index, pre_target))
-					return 1;
-			}
+			unsigned int pre_idx = 0;
+			int32_t pre_target;
+			if (sscanf(text + 4, "%X", &pre_idx) != 1)
+				return 1;
+			pre_target = forge_resolve_target_live_idx((int)pre_idx, -1);
+			if (pre_target < 0 || !fn_host_check_edit_auth(machine_index, pre_target))
+				return 1;
 			{
 				int32_t target_idx = -1;
 				if (forge_ai_goal_packet_apply(text, &target_idx))
@@ -2269,6 +2297,8 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 					{
 						char relay[64];
 						int host_obj_abs = obj_abs;
+						int8_t prev_owner = g_forge.live_instances[target_idx].net_grab_owner;
+						int8_t new_owner = (n >= 9 && is_held) ? (int8_t)OF_GRAB_OWNER_CLIENT(machine_index) : (int8_t)OF_GRAB_OWNER_NONE;
 						if (host_obj_abs < 0 &&
 							g_forge.live_instances[target_idx].object_index != NONE &&
 							forge_object_is_network_shared(g_forge.live_instances[target_idx].object_index))
@@ -2277,11 +2307,16 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 						}
 						if (host_obj_abs >= 0 && host_obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
 							g_net_obj_is_held[host_obj_abs] = (n >= 9 && is_held) ? 1 : 0;
-						g_forge.live_instances[target_idx].net_grab_owner =
-							(n >= 9 && is_held) ? OF_GRAB_OWNER_CLIENT(machine_index) : OF_GRAB_OWNER_NONE;
+						g_forge.live_instances[target_idx].net_grab_owner = new_owner;
 						g_forge.live_instances[target_idx].net_grab_ms =
 							(n >= 9 && is_held) ? system_milliseconds() : 0u;
 						g_forge.live_instances[target_idx].net_edit_seq++;
+						if (new_owner != prev_owner)
+						{
+							char fg[48];
+							snprintf(fg, sizeof(fg), "!FG:%d:%d", (int)target_idx, (int)new_owner);
+							forge_broadcast_packet_to_clients(fg, machine_index);
+						}
 						forge_3d_move_instance_ext(
 							target_idx,
 							x, y, z,
@@ -2571,11 +2606,15 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		}
 		else if (strncmp(text, "!FEV:", 5) == 0)
 		{
-			int az = 0, el = 0, fog = -1, r = 128, g = 140, b = 160;
-			if (sscanf(text + 5, "%d:%d:%d:%d:%d:%d", &az, &el, &fog, &r, &g, &b) == 6)
+			int az = 0, el = 0, fog = -1, r = 128, g = 140, b = 160, sun_ov = 1;
+			int n = sscanf(text + 5, "%d:%d:%d:%d:%d:%d:%d", &az, &el, &fog, &r, &g, &b, &sun_ov);
+			if (n >= 6)
 			{
 				struct openforge_env_state *ev = openforge_env_get_mut();
-				ev->sun_override = 1;
+				if (n >= 7)
+					ev->sun_override = (sun_ov != 0) ? 1 : 0;
+				else
+					ev->sun_override = 1;
 				ev->sun_azimuth_deg = (float)az;
 				ev->sun_elevation_deg = (float)el;
 				if (fog >= 0)
@@ -2585,6 +2624,10 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 					ev->outdoor_color[0] = (float)r / 255.0f;
 					ev->outdoor_color[1] = (float)g / 255.0f;
 					ev->outdoor_color[2] = (float)b / 255.0f;
+				}
+				else
+				{
+					ev->outdoor_override = 0;
 				}
 				openforge_env_apply_live();
 			}

@@ -46,6 +46,7 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_engine.h"
 
 extern void *cache_files_tag_instances(long *count);
+extern void platform_translate_path(char const *request, char *buffer, unsigned long size);
 #include "openforge_ui_panels.h"
 #include "openforge_mcc_hud_fix.h"
 #include "openforge_mcc_bitm.h"
@@ -423,7 +424,8 @@ int openforge_baker_write_ofproj_path(
 			v->accel_mult, v->gravity_mult, (unsigned)v->seats_mode,
 			v->player_speed_mult, v->jump_mult, v->light_intensity_mult,
 			v->tint_rgb[0], v->tint_rgb[1], v->tint_rgb[2],
-			v->projectile_path, v->turret_weapon_path);
+			v->projectile_path[0] ? v->projectile_path : "-",
+			v->turret_weapon_path[0] ? v->turret_weapon_path : "-");
 	}
 	openforge_env_write_ofproj(f);
 	openforge_tag_gc_write_ofproj(f);
@@ -582,8 +584,11 @@ int openforge_baker_load_ofproj_studio_state(char const *proj_path)
 
 static void of_ensure_autosave_dir(void)
 {
-	_mkdir("OpenForge");
-	_mkdir("OpenForge\\autosave");
+	char d1[560], d2[560];
+	platform_translate_path("d:\\OpenForge", d1, (unsigned long)sizeof(d1));
+	platform_translate_path("d:\\OpenForge\\autosave", d2, (unsigned long)sizeof(d2));
+	_mkdir(d1);
+	_mkdir(d2);
 }
 
 static uint32_t s_autosave_seq = 0;
@@ -594,15 +599,15 @@ int openforge_baker_write_autosave_slot(
 	char const *output_map_name,
 	struct forge_scenario_edit_state const *edits)
 {
-	char path[260];
-	char tmp_path[280];
+	char vpath[128], path[560], tmp_path[580];
 	FILE *f;
 
 	if (slot < 0 || slot > 2)
 		slot = 0;
 	of_ensure_autosave_dir();
-	snprintf(path, sizeof(path), "OpenForge\\autosave\\autosave_%d.ofproj", slot);
-	snprintf(tmp_path, sizeof(tmp_path), "OpenForge\\autosave\\autosave_%d.ofproj.tmp", slot);
+	snprintf(vpath, sizeof(vpath), "d:\\OpenForge\\autosave\\autosave_%d.ofproj", slot);
+	platform_translate_path(vpath, path, (unsigned long)sizeof(path));
+	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
 	if (!openforge_baker_write_ofproj_path(tmp_path, src_map_path, output_map_name, edits))
 		return 0;
 	f = fopen(tmp_path, "ab");
@@ -624,19 +629,21 @@ int openforge_baker_autosave_find_latest(char *out_path, size_t out_sz, char *ou
 {
 	int s, best_slot = -1;
 	unsigned long best_seq = 0;
-	char best_map[128];
+	char best_map[128], best_path[560];
 
 	best_map[0] = '\0';
+	best_path[0] = '\0';
 	for (s = 0; s < 3; s++)
 	{
-		char cand[260];
+		char vpath[128], cand[560];
 		FILE *f;
 		char line[512];
 		unsigned long seq = (unsigned long)(s + 1);
 		char map_name[128];
 
 		map_name[0] = '\0';
-		snprintf(cand, sizeof(cand), "OpenForge\\autosave\\autosave_%d.ofproj", s);
+		snprintf(vpath, sizeof(vpath), "d:\\OpenForge\\autosave\\autosave_%d.ofproj", s);
+		platform_translate_path(vpath, cand, (unsigned long)sizeof(cand));
 		f = fopen(cand, "rb");
 		if (!f) continue;
 		while (fgets(line, sizeof(line), f))
@@ -656,26 +663,28 @@ int openforge_baker_autosave_find_latest(char *out_path, size_t out_sz, char *ou
 			best_seq = seq;
 			best_slot = s;
 			snprintf(best_map, sizeof(best_map), "%s", map_name);
+			snprintf(best_path, sizeof(best_path), "%s", cand);
 		}
 	}
 	if (best_slot < 0)
 		return 0;
 	if (out_slot) *out_slot = best_slot;
 	if (out_map && out_map_sz > 0) snprintf(out_map, out_map_sz, "%s", best_map);
-	if (out_path && out_sz > 0) snprintf(out_path, out_sz, "OpenForge\\autosave\\autosave_%d.ofproj", best_slot);
+	if (out_path && out_sz > 0) snprintf(out_path, out_sz, "%s", best_path);
 	return 1;
 }
 
 int openforge_baker_load_autosave_slot(int slot, char *out_map_buf, size_t out_map_sz)
 {
-	char path[260];
+	char vpath[128], path[560];
 	FILE *f;
 	char line[512];
 	char map_name[128];
 
 	if (slot < 0 || slot > 2)
 		return 0;
-	snprintf(path, sizeof(path), "OpenForge\\autosave\\autosave_%d.ofproj", slot);
+	snprintf(vpath, sizeof(vpath), "d:\\OpenForge\\autosave\\autosave_%d.ofproj", slot);
+	platform_translate_path(vpath, path, (unsigned long)sizeof(path));
 	if (!openforge_baker_load_ofproj_studio_state(path))
 		return 0;
 
@@ -725,7 +734,8 @@ int openforge_baker_load_autosave_slot(int slot, char *out_map_buf, size_t out_m
 
 void openforge_baker_autosave_set_lock(int active, char const *map_name)
 {
-	char const *lock_path = "OpenForge\\autosave\\session_active.lock";
+	char lock_path[560];
+	platform_translate_path("d:\\OpenForge\\autosave\\session_active.lock", lock_path, (unsigned long)sizeof(lock_path));
 	if (!active)
 	{
 		remove(lock_path);
@@ -744,8 +754,11 @@ void openforge_baker_autosave_set_lock(int active, char const *map_name)
 
 int openforge_baker_autosave_is_dirty_lock(char *out_map, size_t out_map_sz)
 {
-	FILE *f = fopen("OpenForge\\autosave\\session_active.lock", "rb");
+	char lock_path[560];
+	FILE *f;
 	char line[256];
+	platform_translate_path("d:\\OpenForge\\autosave\\session_active.lock", lock_path, (unsigned long)sizeof(lock_path));
+	f = fopen(lock_path, "rb");
 	if (out_map && out_map_sz > 0) out_map[0] = '\0';
 	if (!f) return 0;
 	while (fgets(line, sizeof(line), f))
@@ -842,7 +855,17 @@ int openforge_baker_apply_variants_to_ce(
 		if (v->health_mult != 1.0f || v->shield_mult != 1.0f)
 		{
 			uint32_t coll_ref_off = var_foff + (uint32_t)offsetof(struct _object_definition, collision_model);
-			uint32_t coll_naddr = b_r32(*io_ce_buf + coll_ref_off + 0x04u);
+			uint32_t coll_handle = b_r32(*io_ce_buf + coll_ref_off + 0x0Cu);
+			uint32_t coll_naddr = 0u;
+			if (coll_handle != 0xFFFFFFFFu && tag_data_offset + 0x10u <= *io_ce_size)
+			{
+				int32_t tc = b_rs32(*io_ce_buf + tag_data_offset + 0x0Cu);
+				int32_t ti = (int32_t)(coll_handle & 0xFFFFu);
+				if (ti >= 0 && ti < tc && tag_data_offset + 0x28u + (uint32_t)(ti + 1) * 32u <= *io_ce_size)
+					coll_naddr = b_r32(*io_ce_buf + tag_data_offset + 0x28u + (uint32_t)ti * 32u + 0x10u);
+			}
+			if (coll_naddr < OF_CE_TAG_BASE)
+				coll_naddr = b_r32(*io_ce_buf + coll_ref_off + 0x04u);
 			if (coll_naddr >= OF_CE_TAG_BASE)
 			{
 				uint32_t coll_nfoff = tag_data_offset + (coll_naddr - OF_CE_TAG_BASE);
@@ -877,9 +900,8 @@ int openforge_baker_apply_variants_to_ce(
 		{
 			if (v->speed_mult != 1.0f)
 			{
-				uint32_t s_off;
-				for (s_off = 0x2F8u; s_off <= 0x30Cu; s_off += 4u)
-					b_wf32(*io_ce_buf + var_foff + s_off, b_rf32(*io_ce_buf + var_foff + s_off) * v->speed_mult);
+				b_wf32(*io_ce_buf + var_foff + 0x2F8u, b_rf32(*io_ce_buf + var_foff + 0x2F8u) * v->speed_mult);
+				b_wf32(*io_ce_buf + var_foff + 0x2FCu, b_rf32(*io_ce_buf + var_foff + 0x2FCu) * v->speed_mult);
 			}
 			if (v->accel_mult != 1.0f)
 			{
@@ -1019,7 +1041,17 @@ int openforge_baker_apply_variants_to_ce(
 		if (v->gravity_mult != 1.0f)
 		{
 			uint32_t phys_ref_off = var_foff + (uint32_t)offsetof(struct _object_definition, physics);
-			uint32_t phys_naddr = b_r32(*io_ce_buf + phys_ref_off + 0x04u);
+			uint32_t phys_handle = b_r32(*io_ce_buf + phys_ref_off + 0x0Cu);
+			uint32_t phys_naddr = 0u;
+			if (phys_handle != 0xFFFFFFFFu && tag_data_offset + 0x10u <= *io_ce_size)
+			{
+				int32_t tc = b_rs32(*io_ce_buf + tag_data_offset + 0x0Cu);
+				int32_t ti = (int32_t)(phys_handle & 0xFFFFu);
+				if (ti >= 0 && ti < tc && tag_data_offset + 0x28u + (uint32_t)(ti + 1) * 32u <= *io_ce_size)
+					phys_naddr = b_r32(*io_ce_buf + tag_data_offset + 0x28u + (uint32_t)ti * 32u + 0x10u);
+			}
+			if (phys_naddr < OF_CE_TAG_BASE)
+				phys_naddr = b_r32(*io_ce_buf + phys_ref_off + 0x04u);
 			if (phys_naddr >= OF_CE_TAG_BASE)
 			{
 				uint32_t phys_nfoff = tag_data_offset + (phys_naddr - OF_CE_TAG_BASE);
@@ -1195,6 +1227,9 @@ int openforge_baker_bake_file(
 		/* Preserve MCC v13 format (never down-convert MCC to CE v609) */
 		char const *lvl = mcc_cache_level_name();
 		free(src_bytes);
+		if (write_ofproj)
+			openforge_mission_get_mut()->test_start_channel = -1;
+		openforge_packs_register_placed_variants(edits);
 		if (!forge_export_mcc_scenario_map(
 				src_map_path,
 				(lvl && lvl[0]) ? lvl : output_map_name,
@@ -1206,6 +1241,7 @@ int openforge_baker_bake_file(
 			snprintf(err_buf, err_buf_sz, "%s", s_baker_last_error);
 			return 0;
 		}
+		openforge_tag_gc_invalidate_live_cache();
 		if (write_ofproj)
 			of_write_ofproj(dst_map_path, src_map_path, output_map_name, edits);
 		return 1;
@@ -3230,11 +3266,32 @@ int openforge_baker_cli_maybe_run(void)
 	}
 
 	/* Read back from disk and run full strict validator + metadata printout */
-	if (!openforge_validate_ce_map_file(dst_path, err_buf, sizeof(err_buf)) ||
-		!of_read_entire_file(dst_path, &out_bytes, &out_size))
 	{
-		fprintf(stderr, "OPENFORGE BAKE TEST VALIDATION FAIL: %s\n", err_buf);
-		exit(1);
+		int src_is_xbox = 1;
+		uint8_t *shdr = NULL;
+		uint32_t ssz = 0u;
+		char sdir[512];
+		char *sc1, *sc2, *scut;
+		if (of_read_entire_file(src_path, &shdr, &ssz))
+		{
+			if (ssz >= 0x800u && b_rs32(shdr + 0x04u) != CACHE_FILE_VERSION_XBOX)
+				src_is_xbox = 0;
+			free(shdr);
+		}
+		snprintf(sdir, sizeof(sdir), "%s", src_path);
+		sc1 = strrchr(sdir, '\\');
+		sc2 = strrchr(sdir, '/');
+		scut = (sc1 && sc2) ? ((sc1 > sc2) ? sc1 : sc2) : (sc1 ? sc1 : sc2);
+		if (scut) *scut = '\0'; else sdir[0] = '\0';
+		if (!of_read_entire_file(dst_path, &out_bytes, &out_size) ||
+			!openforge_validate_ce_map_buffer_ex(
+				out_bytes, out_size, dst_path, sdir[0] ? sdir : NULL,
+				src_is_xbox, err_buf, sizeof(err_buf)))
+		{
+			if (out_bytes) free(out_bytes);
+			fprintf(stderr, "OPENFORGE BAKE TEST VALIDATION FAIL: %s\n", err_buf[0] ? err_buf : "cannot read output");
+			exit(1);
+		}
 	}
 	{
 		int32_t ver = b_rs32(out_bytes + 0x04u);
@@ -3582,6 +3639,7 @@ int openforge_baker_cli_maybe_run(void)
 			}
 			printf("  phase6 bake+preflight+zip: pack_variant=%d preflight=%d/%d fail=%d zip=%s\n",
 				pack_variant_found, rep.pass_count, rep.check_count, rep.fail_count, zpath);
+			if (zpath[0]) remove(zpath);
 			if (!pack_variant_found || rep.fail_count > 0)
 			{
 				fprintf(stderr, "OPENFORGE PHASE6 TEST CONTRACT VIOLATION\n");

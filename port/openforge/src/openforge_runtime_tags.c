@@ -68,6 +68,8 @@ extern void custom_edition_injected_models_dispose(void);
 #include "openforge_mcc_hud_fix.h"
 #include "openforge_mcc_bitm.h"
 #include "openforge_blam_loader.h"
+#include "openforge_baker.h"
+#include "openforge_tag_gc.h"
 #include <math.h>
 
 #undef fopen
@@ -7794,11 +7796,8 @@ static void resolve_current_base_map_path(char *out_path, size_t out_sz)
 	snprintf(out_path, out_sz, "maps/bloodgulch.map");
 }
 
-/* a map made on an MCC map's level: saved as an MCC map of Forge's own
-package, mcc_maps\forge\<name> (forge_export_mcc_scenario_map), which the MCC
-MULTIPLAYER list shows in its [Forge maps] folder. None of the base map's
-resources are in it: like a Custom Edition map's bitmaps.map, sounds.map and
-loc.map, they are asked for where the base map has them (MCC's _shared) */
+	/* (an MCC map made on one of MCC's own levels: saved as an MCC map in
+	mcc_maps\<name>\<name>.map paired with <name>.ofproj via mcc_package_forge_base) */
 static int forge_ui_save_mcc(char const *name, int was_already_saved)
 {
 	char const *base_level = mcc_cache_level_name();
@@ -7806,8 +7805,12 @@ static int forge_ui_save_mcc(char const *name, int was_already_saved)
 	char level[64];
 	char base_path[128];
 	char out_path[128];
+	char base_host[512];
+	char proj_host[512];
+	char *dot;
 	FILE *existing;
 	int is_new_map;
+	int export_ok;
 
 	/* mcc_maps\<name>\<name> must stay <= 63 chars for mcc_package_name() (9 + 2*26 + 1 = 62) */
 	snprintf(clean_name, sizeof(clean_name), "%s", name);
@@ -7823,11 +7826,21 @@ static int forge_ui_save_mcc(char const *name, int was_already_saved)
 		fclose(existing);
 
 	forge_ai_saved_tags_collect();
-	if (!forge_export_mcc_scenario_map(base_path, base_level, &g_forge.edit_state, clean_name, out_path))
+	openforge_mission_get_mut()->test_start_channel = -1;
+	openforge_packs_register_placed_variants(&g_forge.edit_state);
+	export_ok = forge_export_mcc_scenario_map(base_path, base_level, &g_forge.edit_state, clean_name, out_path);
+	if (!export_ok)
 	{
 		forge_set_status("ERROR: Failed to export mcc_maps/%s/%s.map", clean_name, clean_name);
 		return 0;
 	}
+	platform_translate_path(base_path, base_host, (unsigned long)sizeof(base_host));
+	platform_translate_path(out_path, proj_host, (unsigned long)sizeof(proj_host));
+	dot = strrchr(proj_host, '.');
+	if (dot)
+		snprintf(dot, sizeof(proj_host) - (size_t)(dot - proj_host), ".ofproj");
+	openforge_baker_write_ofproj_path(proj_host, base_host, clean_name, &g_forge.edit_state);
+	openforge_tag_gc_invalidate_live_cache();
 	(void)is_new_map;
 	platform_log("Forge: saved %s on the MCC map %s with %d campaign tags for its AI, %d AI spawns", level, base_level,
 		(int)g_forge.edit_state.ai_actor_count, (int)g_forge.edit_state.ai_spawn_count);
@@ -7948,7 +7961,11 @@ void forge_trigger_save_map_action(void)
 		char const *slash = cur ? strrchr(cur, '\\') : NULL;
 		if (!slash && cur)
 			slash = strrchr(cur, '/');
-		snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%s_forge", slash ? (slash + 1) : ((cur && cur[0]) ? cur : "custom"));
+		char const *raw = slash ? (slash + 1) : ((cur && cur[0]) ? cur : "custom");
+		if (mcc_cache_level_name() != NULL)
+			snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%.20s_forge", raw);
+		else
+			snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%s_forge", raw);
 		g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 	}
 	g_forge.active_modal = _forge_modal_save_copy_as;
@@ -9804,38 +9821,19 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 		fclose(f);
 	}
 
-	/* Load Mission Studio / Environment / Tag GC state from companion .ofproj if present */
+	/* Load full Studio state (Tag GC, Env Studio, Mission Studio, Variants, Volumes, AI Routes, Map Settings, Bookmarks, Locks) from companion .ofproj */
 	{
-		extern int openforge_mission_parse_ofproj_line(char const *line);
-		extern int openforge_env_parse_ofproj_line(char const *line);
-		extern int openforge_tag_gc_parse_ofproj_line(char const *line);
 		char proj_path[560];
 		char *proj_txt = forge_read_sidecar_ofproj_text(map_name, proj_path, sizeof(proj_path));
 		if (proj_txt)
 		{
-			char *cur = proj_txt;
+			free(proj_txt);
 			forge_runtime_init();
 			snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%s", leaf);
 			g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 			g_forge.has_saved_map_once = 1;
-		openforge_autosave_unlock_clean();
-			while (*cur)
-			{
-				char *eol = strpbrk(cur, "\r\n");
-				if (eol) *eol = '\0';
-				if (cur[0])
-				{
-					if (!openforge_tag_gc_parse_ofproj_line(cur) &&
-						!openforge_env_parse_ofproj_line(cur))
-					{
-						openforge_mission_parse_ofproj_line(cur);
-					}
-				}
-				if (!eol) break;
-				cur = eol + 1;
-				while (*cur == '\r' || *cur == '\n') cur++;
-			}
-			free(proj_txt);
+			openforge_autosave_unlock_clean();
+			openforge_baker_load_ofproj_studio_state(proj_path);
 		}
 	}
 

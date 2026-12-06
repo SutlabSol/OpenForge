@@ -475,7 +475,7 @@ static int decode_wav_bytes(
 {
 	size_t pos = 12;
 	int fmt_found = 0, data_found = 0;
-	uint16_t audio_fmt = 0, channels = 0, bits = 0;
+	uint16_t audio_fmt = 0, sub_fmt = 0, eff_fmt = 0, channels = 0, bits = 0;
 	uint32_t sample_rate = 0, data_off = 0, data_sz = 0;
 
 	*out_pcm = NULL;
@@ -498,6 +498,8 @@ static int decode_wav_bytes(
 			channels = au_r16(file_data + pos + 10);
 			sample_rate = au_r32(file_data + pos + 12);
 			bits = au_r16(file_data + pos + 22);
+			if (chunk_sz >= 40 && avail >= 40)
+				sub_fmt = au_r16(file_data + pos + 8 + 24);
 			fmt_found = 1;
 		}
 		else if (memcmp(file_data + pos, "data", 4) == 0)
@@ -512,10 +514,13 @@ static int decode_wav_bytes(
 		pos += (size_t)step;
 	}
 
-	if (!fmt_found || !data_found || audio_fmt != 1 || (channels != 1 && channels != 2) ||
-		(bits != 8 && bits != 16 && bits != 24) || sample_rate < 4000 || sample_rate > 192000)
+	eff_fmt = (audio_fmt == 0xFFFEu && sub_fmt != 0u) ? sub_fmt : audio_fmt;
+	if (!fmt_found || !data_found || (channels != 1 && channels != 2) ||
+		!((eff_fmt == 1u && (bits == 8 || bits == 16 || bits == 24)) ||
+		  (eff_fmt == 3u && bits == 32)) ||
+		sample_rate < 4000 || sample_rate > 192000)
 	{
-		snprintf(err_buf, err_sz, "unsupported WAV format (need PCM 8/16/24-bit mono/stereo)");
+		snprintf(err_buf, err_sz, "unsupported WAV format (need PCM 8/16/24-bit or float32 mono/stereo)");
 		return 0;
 	}
 
@@ -541,7 +546,21 @@ static int decode_wav_bytes(
 			{
 				uint8_t const *s = file_data + data_off + (uint32_t)i * frame_bytes + (uint32_t)c * (bits / 8u);
 				int16_t sample = 0;
-				if (bits == 8)
+				if (eff_fmt == 3u && bits == 32)
+				{
+					uint32_t raw_u = au_r32(s);
+					float fv;
+					int32_t scaled;
+					memcpy(&fv, &raw_u, sizeof(fv));
+					if (fv < -1.0f) fv = -1.0f;
+					else if (fv > 1.0f) fv = 1.0f;
+					else if (!(fv >= -1.0f && fv <= 1.0f)) fv = 0.0f;
+					scaled = (int32_t)(fv * 32767.0f);
+					if (scaled < -32768) scaled = -32768;
+					if (scaled > 32767) scaled = 32767;
+					sample = (int16_t)scaled;
+				}
+				else if (bits == 8)
 				{
 					sample = (int16_t)(((int)s[0] - 128) << 8);
 				}
@@ -585,11 +604,16 @@ static int16_t *resample_linear(
 		return NULL;
 
 	ratio = (double)target_rate / (double)in_rate;
-	nframes = (int32_t)((double)in_frames * ratio);
-	if (nframes < 64)
-		nframes = 64;
-	if (nframes > 0x400000)
-		nframes = 0x400000;
+	{
+		double exact_frames = (double)in_frames * ratio;
+		uint64_t est_adpcm;
+		if (exact_frames < 64.0) exact_frames = 64.0;
+		if (exact_frames > (double)0x400000) return NULL;
+		nframes = (int32_t)exact_frames;
+		est_adpcm = ((uint64_t)(nframes + 63) / 64u) * 36u * (uint64_t)target_ch;
+		if (est_adpcm > (uint64_t)MAXIMUM_SOUND_DATA_SIZE)
+			return NULL;
+	}
 
 	dst = (int16_t *)calloc((size_t)nframes * (size_t)target_ch, sizeof(int16_t));
 	if (!dst)
@@ -601,7 +625,8 @@ static int16_t *resample_linear(
 		int32_t i0 = (int32_t)src_pos;
 		int32_t i1 = i0 + 1;
 		double frac = src_pos - (double)i0;
-		if (i0 >= in_frames) i0 = in_frames - 1;
+		if (i0 >= in_frames)
+			continue; /* Zero-padded tail beyond source duration */
 		if (i1 >= in_frames) i1 = in_frames - 1;
 
 		if (target_ch == 1)
@@ -891,7 +916,7 @@ int openforge_audio_import_file(
 	}
 
 	target_ch = is_looping_music ? ((dec_ch >= 2) ? 2 : 1) : 1;
-	target_rate = (is_looping_music && dec_rate >= 32000) ? 44100 : 22050;
+	target_rate = (is_looping_music && target_ch == 2 && dec_rate >= 32000) ? 44100 : 22050;
 	res_pcm = resample_linear(dec_pcm, dec_frames, dec_ch, dec_rate, target_ch, target_rate, &res_frames);
 	free(dec_pcm);
 	if (!res_pcm)
@@ -1199,21 +1224,36 @@ int openforge_audio_bake_into_ce(
 			uint32_t grp = c->stock_group_tag ? c->stock_group_tag : (c->is_looping_music ? 'lsnd' : 'snd!');
 			if (openforge_cb_out_find_tag(out, tag_data_offset, grp, c->tag_path) < 0)
 			{
+				char map_file[512];
+				char const *donor_src = c->stock_source_map[0] ? c->stock_source_map : NULL;
+				if (resolve_stock_sound_map_file(grp, c->tag_path, donor_src, map_file, sizeof(map_file)))
+					donor_src = map_file;
 				openforge_cb_import_donor_tag_ex(
 					out, io_tag_data_offset, scnr_off, grp, c->tag_path,
-					c->stock_source_map[0] ? c->stock_source_map : NULL, 0u);
+					donor_src, 0u);
 				tag_data_offset = *io_tag_data_offset;
 			}
 			continue;
 		}
 
-		/* Lazy reload if buffers were purged */
+		/* Lazy reload if buffers were purged (copy strings before re-import frees s_clips[i]) */
 		if (!c->adpcm_data && c->source_file[0])
 		{
+			char src_copy[512];
+			char name_copy[64];
+			char sub_copy[256];
+			float saved_gain = c->gain;
+			int saved_loop = c->is_looping_music;
 			char tmp_err[128];
 			int re_idx = -1;
-			openforge_audio_import_file(c->source_file, c->name, c->is_looping_music, c->subtitle,
-				&re_idx, tmp_err, sizeof(tmp_err));
+			snprintf(src_copy, sizeof(src_copy), "%s", c->source_file);
+			snprintf(name_copy, sizeof(name_copy), "%s", c->name);
+			snprintf(sub_copy, sizeof(sub_copy), "%s", c->subtitle);
+			if (openforge_audio_import_file(src_copy, name_copy, saved_loop, sub_copy,
+					&re_idx, tmp_err, sizeof(tmp_err)) && re_idx >= 0)
+			{
+				s_clips[re_idx].gain = saved_gain;
+			}
 			c = &s_clips[i];
 		}
 		if (!c->adpcm_data || c->adpcm_bytes == 0)
@@ -1250,7 +1290,7 @@ int openforge_audio_bake_into_ce(
 			uint8_t *sd = out->data + snd_foff;
 			memset(sd, 0, sizeof(struct sound_definition));
 			au_w16(sd + offsetof(struct sound_definition, sound_class),
-				c->is_looping_music ? 32 : 20); /* music : scripted_dialog_player */
+				c->is_looping_music ? 32 : 44); /* music : valid non-looping class */
 			au_w16(sd + offsetof(struct sound_definition, sample_rate),
 				(c->sample_rate >= 32000) ? 1 : 0);
 			au_wf32(sd + offsetof(struct sound_definition, minimum_distance), 2.0f);
@@ -1305,11 +1345,15 @@ int openforge_audio_bake_into_ce(
 			/* Samples tag_data: internal (flags=0), file_offset patched at bake end */
 			au_w32(pm + offsetof(struct sound_permutation, samples) + 0x00u, c->adpcm_bytes);
 			au_w32(pm + offsetof(struct sound_permutation, samples) + 0x04u, 0u); /* flags=0 internal! */
-			openforge_cb_queue_raw_media(
-				pm_foff + (uint32_t)offsetof(struct sound_permutation, samples) + 0x08u,
-				c->adpcm_data,
-				c->adpcm_bytes,
-				32u);
+			if (!openforge_cb_queue_raw_media(
+					pm_foff + (uint32_t)offsetof(struct sound_permutation, samples) + 0x08u,
+					c->adpcm_data,
+					c->adpcm_bytes,
+					32u))
+			{
+				if (err_buf) snprintf(err_buf, err_sz, "out of media queue space for %s", c->name);
+				return 0;
+			}
 
 			if (mouth_foff && c->mouth_data && c->mouth_bytes > 0)
 			{
@@ -1347,7 +1391,7 @@ int openforge_audio_bake_into_ce(
 				au_w32(ld + offsetof(struct looping_sound_definition, tracks) + 0x04u,
 					OF_CE_TAG_BASE + (trk_foff - tag_data_offset));
 
-				au_wf32(tr + offsetof(struct looping_sound_track, gain), c->gain > 0.0f ? c->gain : 1.0f);
+				au_wf32(tr + offsetof(struct looping_sound_track, gain), 1.0f);
 				au_wf32(tr + offsetof(struct looping_sound_track, fade_in_duration), 0.5f);
 				au_wf32(tr + offsetof(struct looping_sound_track, fade_out_duration), 1.0f);
 				au_w32(tr + offsetof(struct looping_sound_track, start_sound) + 0x00u, 'snd!');

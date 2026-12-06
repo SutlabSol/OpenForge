@@ -33,6 +33,9 @@ void openforge_test_mode_reset_on_main_menu(void);
 /* Returns non-zero if a test session launched from the editor is active. */
 int openforge_test_mode_from_editor_active(void);
 
+/* Returns non-zero if editor state is queued to restore on next frame. */
+int openforge_test_mode_has_pending_restore(void);
+
 #ifdef __cplusplus
 }
 #endif

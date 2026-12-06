@@ -40,6 +40,7 @@ class OpenForgePackCompilerApp(tk.Tk):
         self.reader: ofp.HaloMapReader | None = None
         self.loaded_map_path: Path | None = None
         self.visible_tags: list[dict] = []
+        self.checked_keys: set[tuple[str, str]] = set()
 
         self.var_map_path = tk.StringVar()
         self.var_stock_dir = tk.StringVar()
@@ -159,7 +160,7 @@ class OpenForgePackCompilerApp(tk.Tk):
         self.listbox.configure(yscrollcommand=sb.set)
         self.listbox.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
-        self.listbox.bind("<<ListboxSelect>>", lambda _e: self._update_sel_label())
+        self.listbox.bind("<<ListboxSelect>>", lambda _e: self._on_listbox_select())
 
         # Right Panel: Metadata + Compression + Output Telemetry
         right = ttk.Frame(mid, style="Card.TFrame", padding=10)
@@ -241,6 +242,7 @@ class OpenForgePackCompilerApp(tk.Tk):
             messagebox.showerror("Open Map Error", str(exc))
             return
         self.loaded_map_path = mp
+        self.checked_keys.clear()
         self.var_id.set(f"{self.reader.map_name}_pack".lower().replace(" ", "_"))
         self.var_name.set(f"{self.reader.map_name} Asset Pack")
         self._refresh_tag_listbox()
@@ -265,21 +267,38 @@ class OpenForgePackCompilerApp(tk.Tk):
                 continue
             if q and q not in t["tag_path"].lower():
                 continue
+            idx = len(self.visible_tags)
             self.visible_tags.append(t)
             self.listbox.insert("end", f"[{t['group']}] {t['tag_path']}")
+            if (t["group"], t["tag_path"]) in self.checked_keys:
+                self.listbox.select_set(idx)
+        self._update_sel_label()
+
+    def _on_listbox_select(self) -> None:
+        sel = set(self.listbox.curselection())
+        for idx, t in enumerate(self.visible_tags):
+            k = (t["group"], t["tag_path"])
+            if idx in sel:
+                self.checked_keys.add(k)
+            else:
+                self.checked_keys.discard(k)
         self._update_sel_label()
 
     def _select_all_visible(self) -> None:
         self.listbox.select_set(0, "end")
+        for t in self.visible_tags:
+            self.checked_keys.add((t["group"], t["tag_path"]))
         self._update_sel_label()
 
     def _clear_selection(self) -> None:
         self.listbox.selection_clear(0, "end")
+        for t in self.visible_tags:
+            self.checked_keys.discard((t["group"], t["tag_path"]))
         self._update_sel_label()
 
     def _update_sel_label(self) -> None:
-        sel = len(self.listbox.curselection())
-        self.lbl_tag_cnt.configure(text=f"{sel} / {len(self.visible_tags)} selected")
+        vis_sel = len(self.listbox.curselection())
+        self.lbl_tag_cnt.configure(text=f"{len(self.checked_keys)} total ({vis_sel}/{len(self.visible_tags)} shown)")
 
     def _safe_after(self, callback) -> None:
         try:
@@ -295,16 +314,19 @@ class OpenForgePackCompilerApp(tk.Tk):
         if self.loaded_map_path is not None and map_p != self.loaded_map_path:
             messagebox.showwarning("Map Path Changed", "The map path field does not match the loaded map. Browse and load the map again.")
             return
-        sel_idx = list(self.listbox.curselection())
-        if not sel_idx:
+        selected = sorted(self.checked_keys)
+        if not selected:
             if not self.visible_tags:
                 messagebox.showwarning("No Tags Selected", "No tags match the current filter to compile.")
                 return
-            if not messagebox.askyesno("No Tags Highlighted", "No specific tags highlighted — compile ALL visible tags?"):
+            if not messagebox.askyesno("No Tags Highlighted", "No specific tags checked — compile ALL visible tags?"):
                 return
             selected = [(t["group"], t["tag_path"]) for t in self.visible_tags]
-        else:
-            selected = [(self.visible_tags[i]["group"], self.visible_tags[i]["tag_path"]) for i in sel_idx]
+
+        all_idx = self.reader.indexable_tags()
+        all_keys = {(ofp.norm_group(t["group"]), t["tag_path"].lower()) for t in all_idx}
+        sel_keys = {(ofp.norm_group(g), p.lower()) for g, p in selected}
+        include_all = bool(all_keys) and sel_keys >= all_keys
 
         if not selected:
             messagebox.showwarning("No Tags Selected", "Select at least one tag to compile.")
@@ -344,8 +366,12 @@ class OpenForgePackCompilerApp(tk.Tk):
         def worker():
             try:
                 res = ofp.compile_map_to_ofpack(
-                    map_p, out_p, selected_tags=selected, stock_maps_dir=stock_dir,
+                    map_p, out_p,
+                    selected_tags=None if include_all else selected,
+                    include_all=include_all,
+                    stock_maps_dir=stock_dir,
                     meta=meta, codec_pref=codec, level=level,
+                    expand_related_tags=not include_all,
                     progress_cb=lambda m: self._safe_after(lambda msg=m: self.var_status.set(msg)),
                 )
                 ofp.validate_ofpack(out_p)

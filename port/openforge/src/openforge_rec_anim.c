@@ -226,8 +226,8 @@ int16_t openforge_rec_anim_compile(
 			ra_w16(p4 + 2, dpitch);
 			ra_push(&b, p4, 4);
 			cur_yaw_u += dyaw;
-			if (cur_yaw_u > 1000) cur_yaw_u -= 1000;
-			else if (cur_yaw_u < -1000) cur_yaw_u += 1000;
+			if (cur_yaw_u > 1000) cur_yaw_u -= 2000;
+			else if (cur_yaw_u < -1000) cur_yaw_u += 2000;
 			cur_pitch_u += dpitch;
 		}
 

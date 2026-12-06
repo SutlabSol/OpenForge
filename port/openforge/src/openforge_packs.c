@@ -28,6 +28,10 @@
 
 #ifdef _WIN32
 __declspec(dllimport) BOOL WINAPI FindClose(HANDLE hFindFile);
+__declspec(dllimport) BOOL WINAPI MoveFileExA(LPCSTR lpExistingFileName, LPCSTR lpNewFileName, DWORD dwFlags);
+#ifndef MOVEFILE_REPLACE_EXISTING
+#define MOVEFILE_REPLACE_EXISTING 0x00000001u
+#endif
 #endif
 
 #undef fopen
@@ -290,9 +294,10 @@ static int pk_read_file(char const *path, uint8_t **out_buf, uint32_t *out_sz)
 		fclose(f);
 		return 0;
 	}
-	b = (uint8_t *)malloc((size_t)sz);
+	b = (uint8_t *)malloc((size_t)sz + 1u);
 	if (!b) { fclose(f); return 0; }
 	if (fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); fclose(f); return 0; }
+	b[sz] = '\0';
 	fclose(f);
 	*out_buf = b;
 	*out_sz = (uint32_t)sz;
@@ -469,7 +474,12 @@ static int pk_cache_save(char const *cache_dir_opt)
 	pk_w32(hdr + 4, 1u);
 	pk_w32(hdr + 8, s_pk.cache_rec_count);
 	pk_w32(hdr + 12, 36u);
-	fwrite(hdr, 1, sizeof(hdr), f);
+	if (fwrite(hdr, 1, sizeof(hdr), f) != sizeof(hdr))
+	{
+		fclose(f);
+		remove(tmp);
+		return 0;
+	}
 	for (i = 0; i < s_pk.cache_rec_count; i++)
 	{
 		uint8_t rec_buf[36];
@@ -480,11 +490,27 @@ static int pk_cache_save(char const *cache_dir_opt)
 		pk_w32(rec_buf + 20, s_pk.cache_recs[i].codec);
 		pk_w64(rec_buf + 24, s_pk.cache_recs[i].offset_in_oftp);
 		pk_w32(rec_buf + 32, s_pk.cache_recs[i].ref_count);
-		fwrite(rec_buf, 1, sizeof(rec_buf), f);
+		if (fwrite(rec_buf, 1, sizeof(rec_buf), f) != sizeof(rec_buf))
+		{
+			fclose(f);
+			remove(tmp);
+			return 0;
+		}
 	}
-	fclose(f);
-	remove(ofti_path);
-	rename(tmp, ofti_path);
+	if (fclose(f) != 0)
+	{
+		remove(tmp);
+		return 0;
+	}
+	if (!MoveFileExA(tmp, ofti_path, MOVEFILE_REPLACE_EXISTING))
+	{
+		remove(ofti_path);
+		if (rename(tmp, ofti_path) != 0)
+		{
+			remove(tmp);
+			return 0;
+		}
+	}
 	return 1;
 }
 
@@ -1132,6 +1158,32 @@ int openforge_shared_pool_ingest_donor_tags_ex(
 					}
 				}
 			}
+			else
+			{
+				for (k = 0; k < root_count; k++)
+				{
+					uint32_t ti;
+					for (ti = 0; ti < tag_count; ti++)
+					{
+						uint8_t const *te = tag_buf + table_off + (size_t)ti * 32u;
+						uint32_t grp = pk_r32(te + 0x00u);
+						uint32_t name_va = pk_r32(te + 0x10u);
+						char nm[256];
+						if (grp != group_tags[k] || ctx.visited[ti])
+							continue;
+						pk_read_tag_name_lower(tag_buf, tag_buf_sz, magic_base, name_va, nm, sizeof(nm));
+						if (nm[0] && _stricmp(nm, tag_paths[k]) == 0)
+						{
+							ctx.visited[ti] = 1;
+							ctx.queue_idx[ctx.q_tail] = (int)ti;
+							ctx.queue_depth[ctx.q_tail] = 0;
+							ctx.q_tail++;
+							rep.root_tags_processed++;
+							break;
+						}
+					}
+				}
+			}
 			free(rhashes);
 			free(rnext);
 		}
@@ -1459,7 +1511,36 @@ static int pk_load_ofpack_internal(
 		}
 	}
 
-	/* Validate & deduplicate chunks into shared.ofti / shared.oftp */
+	/* Pass 1: Verify ALL chunk bounds and payloads atomically BEFORE touching shared cache */
+	for (i = 0; i < chk_cnt; i++)
+	{
+		uint8_t const *cd = raw + chk_off + i * OF_PACK_CHUNK_DESC_BYTES;
+		uint64_t fnv = pk_r64(cd + 0);
+		uint32_t crc = pk_r32(cd + 8);
+		uint32_t raw_sz = pk_r32(cd + 12);
+		uint32_t comp_sz = pk_r32(cd + 16);
+		uint32_t codec = pk_r32(cd + 20);
+		uint64_t doff = pk_r64(cd + 24);
+
+		if (doff > (uint64_t)sz || (uint64_t)comp_sz > (uint64_t)sz - doff)
+		{
+			free(chunk_stock_skip);
+			free(raw);
+			if (err_buf) snprintf(err_buf, err_sz, "chunk #%lu out of bounds", (unsigned long)i);
+			return 0;
+		}
+		if (chunk_stock_skip && chunk_stock_skip[i] == 1)
+			continue;
+		if (ingest_to_cache &&
+			!pk_verify_chunk_payload(fnv, crc, raw_sz, codec, raw + doff, comp_sz, err_buf, err_sz))
+		{
+			free(chunk_stock_skip);
+			free(raw);
+			return 0;
+		}
+	}
+
+	/* Pass 2: Deduplicate & ingest verified chunks into shared.ofti / shared.oftp */
 	if (ingest_to_cache)
 		pk_cache_batch_begin(cache_dir_opt);
 	for (i = 0; i < chk_cnt; i++)
@@ -1473,29 +1554,14 @@ static int pk_load_ofpack_internal(
 		uint64_t doff = pk_r64(cd + 24);
 		int hit = 0;
 
-		if (doff > (uint64_t)sz || (uint64_t)comp_sz > (uint64_t)sz - doff)
+		if (chunk_stock_skip && chunk_stock_skip[i] == 1)
 		{
-			if (ingest_to_cache) pk_cache_batch_end();
-			free(chunk_stock_skip);
-			free(raw);
-			if (err_buf) snprintf(err_buf, err_sz, "chunk #%lu out of bounds", (unsigned long)i);
-			return 0;
+			pk->stock_skipped++;
+			pk->stock_bytes_saved += raw_sz;
+			continue;
 		}
-		if (ingest_to_cache)
+		if (ingest_to_cache == 1)
 		{
-			if (chunk_stock_skip && chunk_stock_skip[i] == 1)
-			{
-				pk->stock_skipped++;
-				pk->stock_bytes_saved += raw_sz;
-				continue;
-			}
-			if (!pk_verify_chunk_payload(fnv, crc, raw_sz, codec, raw + doff, comp_sz, err_buf, err_sz))
-			{
-				pk_cache_batch_end();
-				free(chunk_stock_skip);
-				free(raw);
-				return 0;
-			}
 			pk_cache_ingest_chunk(cache_dir_opt, fnv, crc, raw_sz, comp_sz, codec, raw + doff, &hit);
 			if (hit)
 			{
@@ -1503,16 +1569,22 @@ static int pk_load_ofpack_internal(
 				pk->dedup_bytes_saved += comp_sz;
 			}
 		}
+		else if (ingest_to_cache == 2)
+		{
+			int32_t found_idx = pk_cache_hash_find(fnv, crc, raw_sz);
+			if (found_idx < 0)
+			{
+				pk_cache_ingest_chunk(cache_dir_opt, fnv, crc, raw_sz, comp_sz, codec, raw + doff, &hit);
+			}
+			else if (s_pk.cache_recs[found_idx].ref_count > 1u)
+			{
+				pk->dedup_hits++;
+				pk->dedup_bytes_saved += comp_sz;
+			}
+		}
 		else
 		{
-			int32_t found_idx;
-			if (chunk_stock_skip && chunk_stock_skip[i] == 1)
-			{
-				pk->stock_skipped++;
-				pk->stock_bytes_saved += raw_sz;
-				continue;
-			}
-			found_idx = pk_cache_hash_find(fnv, crc, raw_sz);
+			int32_t found_idx = pk_cache_hash_find(fnv, crc, raw_sz);
 			if (found_idx >= 0 && s_pk.cache_recs[found_idx].ref_count > 1u)
 			{
 				pk->dedup_hits++;
@@ -1694,7 +1766,7 @@ void openforge_packs_scan(int force)
 			{
 				char full[540], err[128];
 				snprintf(full, sizeof(full), "OpenForge\\packs\\%s", fd.cFileName);
-				pk_load_ofpack_internal(full, 1, NULL, err, sizeof(err));
+				pk_load_ofpack_internal(full, 2, NULL, err, sizeof(err));
 			}
 		} while (FindNextFileA(h, &fd));
 		FindClose(h);

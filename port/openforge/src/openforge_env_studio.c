@@ -1279,7 +1279,7 @@ void openforge_env_apply_live(void)
 				sk->outdoor_fog.start_distance = s_env.outdoor_start;
 				sk->outdoor_fog.opaque_distance = s_env.outdoor_opaque;
 			}
-			else if (s_cap.prev_outdoor_override && s_cap.orig_fog_valid)
+			else if (!s_env.sky_override && s_cap.prev_outdoor_override && s_cap.orig_fog_valid)
 			{
 				sk->outdoor_fog = s_cap.orig_outdoor_fog;
 			}
@@ -1292,7 +1292,7 @@ void openforge_env_apply_live(void)
 				sk->indoor_fog.start_distance = s_env.indoor_start;
 				sk->indoor_fog.opaque_distance = s_env.indoor_opaque;
 			}
-			else if (s_cap.prev_indoor_override && s_cap.orig_fog_valid)
+			else if (!s_env.sky_override && s_cap.prev_indoor_override && s_cap.orig_fog_valid)
 			{
 				sk->indoor_fog = s_cap.orig_indoor_fog;
 			}
@@ -2469,6 +2469,11 @@ void openforge_env_write_ofproj(FILE *f)
 			s_env.ssce[i].pos[0], s_env.ssce[i].pos[1], s_env.ssce[i].pos[2],
 			s_env.ssce[i].tag_path, s_env.ssce[i].source_map);
 	}
+	fprintf(f, "ENV_EXTRA|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.2f\n",
+		s_env.shadow_color[0], s_env.shadow_color[1], s_env.shadow_color[2],
+		s_env.distant0_dir[0], s_env.distant0_dir[1], s_env.distant0_dir[2],
+		s_env.rebake.sun_color[0], s_env.rebake.sun_color[1], s_env.rebake.sun_color[2],
+		s_env.rebake.sun_intensity);
 }
 
 int openforge_env_parse_ofproj_line(char const *line)
@@ -2680,6 +2685,19 @@ int openforge_env_parse_ofproj_line(char const *line)
 		}
 		return 1;
 	}
+	if (strncmp(line, "ENV_EXTRA|", 10) == 0)
+	{
+		float sc0, sc1, sc2, dd0, dd1, dd2, rc0, rc1, rc2, rint;
+		if (sscanf(line + 10, "%f|%f|%f|%f|%f|%f|%f|%f|%f|%f",
+			&sc0, &sc1, &sc2, &dd0, &dd1, &dd2, &rc0, &rc1, &rc2, &rint) >= 10)
+		{
+			s_env.shadow_color[0] = sc0; s_env.shadow_color[1] = sc1; s_env.shadow_color[2] = sc2;
+			s_env.distant0_dir[0] = dd0; s_env.distant0_dir[1] = dd1; s_env.distant0_dir[2] = dd2;
+			s_env.rebake.sun_color[0] = rc0; s_env.rebake.sun_color[1] = rc1; s_env.rebake.sun_color[2] = rc2;
+			s_env.rebake.sun_intensity = rint;
+		}
+		return 1;
+	}
 	return 0;
 }
 
@@ -2746,7 +2764,20 @@ int openforge_env_bake_into_ce(
 			uint32_t s_naddr = ev_r32(out->data + io + 0x10u);
 			int32_t sref_cnt = ev_rs32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, sky_references) + 0u);
 			uint32_t sref_addr = ev_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, sky_references) + 4u);
-			if (sref_cnt > 0 && sref_addr >= OF_CE_TAG_BASE)
+			if (sref_cnt == 0)
+			{
+				uint32_t r0 = openforge_cb_append_element(
+					out, tag_data_offset, scnr_foff,
+					(uint32_t)offsetof(struct scenario, sky_references), 16u);
+				if (r0)
+				{
+					ev_w32(out->data + r0 + 0x00u, 'sky ');
+					ev_w32(out->data + r0 + 0x04u, s_naddr);
+					ev_w32(out->data + r0 + 0x08u, 0u);
+					ev_w32(out->data + r0 + 0x0Cu, s_handle);
+				}
+			}
+			else if (sref_cnt > 0 && sref_addr >= OF_CE_TAG_BASE)
 			{
 				uint32_t r0 = tag_data_offset + (sref_addr - OF_CE_TAG_BASE);
 				ev_w32(out->data + r0 + 0x00u, 'sky ');
@@ -2853,11 +2884,11 @@ int openforge_env_bake_into_ce(
 									float ang = s_env.cloud_drift_angle_deg * EV_DEG_TO_RAD;
 									float cu = cosf(ang), su = sinf(ang);
 									float bp_u = ev_rf32(out->data + mf + 0xA8u);
-									float bp_v = ev_rf32(out->data + mf + 0xBCu);
+									float bp_v = ev_rf32(out->data + mf + 0xB8u);
 									if (fabsf(bp_u) < 0.01f) bp_u = 40.0f;
 									if (fabsf(bp_v) < 0.01f) bp_v = 40.0f;
 									ev_wf32(out->data + mf + 0xA8u, (fabsf(cu) > 0.1f) ? (bp_u / (spd * cu)) : 9999.0f);
-									ev_wf32(out->data + mf + 0xBCu, (fabsf(su) > 0.1f) ? (bp_v / (spd * su)) : 9999.0f);
+									ev_wf32(out->data + mf + 0xB8u, (fabsf(su) > 0.1f) ? (bp_v / (spd * su)) : 9999.0f);
 									ev_wf32(out->data + mf + 0x54u, ev_rf32(out->data + mf + 0x54u) * s_env.cloud_density);
 									ev_wf32(out->data + mf + 0x58u, ev_rf32(out->data + mf + 0x58u) * s_env.cloud_density);
 								}
@@ -3023,9 +3054,22 @@ int openforge_env_bake_into_ce(
 					ev_wf32(out->data + dl + 0x08u, s_env.ambient_color[2]);
 					if (dcnt > 0)
 					{
+						float ddir[3];
+						if (s_env.sun_override)
+						{
+							ev_sun_dir_from_angles(s_env.sun_azimuth_deg, s_env.sun_elevation_deg, sun_dir);
+							ddir[0] = -sun_dir[0]; ddir[1] = -sun_dir[1]; ddir[2] = -sun_dir[2];
+						}
+						else
+						{
+							ddir[0] = s_env.distant0_dir[0]; ddir[1] = s_env.distant0_dir[1]; ddir[2] = s_env.distant0_dir[2];
+						}
 						ev_wf32(out->data + dl + 0x10u, s_env.distant0_color[0] * s_env.sun_intensity);
 						ev_wf32(out->data + dl + 0x14u, s_env.distant0_color[1] * s_env.sun_intensity);
 						ev_wf32(out->data + dl + 0x18u, s_env.distant0_color[2] * s_env.sun_intensity);
+						ev_wf32(out->data + dl + 0x1Cu, ddir[0]);
+						ev_wf32(out->data + dl + 0x20u, ddir[1]);
+						ev_wf32(out->data + dl + 0x24u, ddir[2]);
 					}
 					ev_wf32(out->data + dl + sc_off + 0u, s_env.shadow_color[0]);
 					ev_wf32(out->data + dl + sc_off + 4u, s_env.shadow_color[1]);

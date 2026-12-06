@@ -25,6 +25,10 @@
 
 #ifdef _WIN32
 __declspec(dllimport) BOOL WINAPI FindClose(HANDLE hFindFile);
+__declspec(dllimport) BOOL WINAPI MoveFileExA(LPCSTR lpExistingFileName, LPCSTR lpNewFileName, DWORD dwFlags);
+#ifndef MOVEFILE_REPLACE_EXISTING
+#define MOVEFILE_REPLACE_EXISTING 0x00000001u
+#endif
 #endif
 
 #undef fopen
@@ -123,6 +127,51 @@ void openforge_preflight_run(
 	if (!out) return;
 	memset(out, 0, sizeof(*out));
 	openforge_baker_get_budget(&budget);
+	if (ce_buf && ce_size >= 0x800u)
+	{
+		uint32_t ver_b = pf_r32(ce_buf + 0x04u);
+		uint32_t toff_b = pf_r32(ce_buf + 0x10u);
+		uint32_t tsz_b = pf_r32(ce_buf + 0x14u);
+		if (toff_b < ce_size && tsz_b >= 0x28u && toff_b + tsz_b <= ce_size)
+		{
+			uint32_t arr_va = pf_r32(ce_buf + toff_b + 0x00u);
+			uint32_t base_va = (ver_b == 13u && arr_va >= 0x28u) ? (arr_va - 0x28u) : 0x40440000UL;
+			uint32_t scnr_h = pf_r32(ce_buf + toff_b + 0x04u);
+			int32_t tcnt_b = (int32_t)pf_r32(ce_buf + toff_b + 0x0Cu);
+			int32_t scnr_i = (int32_t)(scnr_h & 0xFFFFu);
+			budget.tag_limit_bytes = (ver_b == 13u) ? (512u * 1024u * 1024u) : (23u * 1024u * 1024u);
+			snprintf(budget.format_label, sizeof(budget.format_label), "%s", (ver_b == 13u) ? "MCC v13" : "CE v609");
+			budget.tag_used_bytes = tsz_b;
+			if (scnr_i >= 0 && scnr_i < tcnt_b && toff_b + 0x28u + (uint32_t)(scnr_i + 1) * 32u <= ce_size)
+			{
+				uint32_t scnr_va = pf_r32(ce_buf + toff_b + 0x28u + (uint32_t)scnr_i * 32u + 0x14u);
+				if (scnr_va >= base_va && toff_b + (scnr_va - base_va) + 0x600u <= ce_size)
+				{
+					uint32_t sf = toff_b + (scnr_va - base_va);
+					int32_t bcnt = (int32_t)pf_r32(ce_buf + sf + 0x5A4u);
+					uint32_t bva = pf_r32(ce_buf + sf + 0x5A8u);
+					uint32_t max_bsp = 0u;
+					if (bcnt > 0 && bva >= base_va)
+					{
+						uint32_t bf = toff_b + (bva - base_va);
+						int32_t bi;
+						for (bi = 0; bi < bcnt && bi < 32 && bf + (uint32_t)(bi + 1) * 32u <= ce_size; bi++)
+						{
+							uint32_t bsz = pf_r32(ce_buf + bf + (uint32_t)bi * 32u + 4u);
+							if (bsz > max_bsp) max_bsp = bsz;
+						}
+					}
+					budget.tag_used_bytes += max_bsp;
+					budget.placed_objects =
+						(int32_t)pf_r32(ce_buf + sf + 0x234u) + /* scenery */
+						(int32_t)pf_r32(ce_buf + sf + 0x24Cu) + /* bipeds */
+						(int32_t)pf_r32(ce_buf + sf + 0x264u) + /* vehicles */
+						(int32_t)pf_r32(ce_buf + sf + 0x27Cu) + /* equipment */
+						(int32_t)pf_r32(ce_buf + sf + 0x294u);  /* weapons */
+				}
+			}
+		}
+	}
 	ms = openforge_mission_get();
 	openforge_packs_get_stats(&pstats);
 
@@ -259,6 +308,7 @@ static int pf_zip_add_mem(
 {
 	uint8_t lfh[30];
 	uint16_t nlen;
+	long cur_off;
 	uint8_t *comp = NULL;
 	uint32_t comp_sz = raw_sz;
 	uint16_t method = 0; /* store fallback if raw_sz == 0 */
@@ -269,7 +319,10 @@ static int pf_zip_add_mem(
 	nlen = (uint16_t)strlen(rec->name);
 	rec->crc = raw_sz > 0 ? pf_crc32(raw, raw_sz) : 0u;
 	rec->raw_sz = raw_sz;
-	rec->local_off = (uint32_t)ftell(zf);
+	cur_off = ftell(zf);
+	if (cur_off < 0)
+		return 0;
+	rec->local_off = (uint32_t)cur_off;
 
 	if (raw_sz > 0)
 	{
@@ -313,10 +366,13 @@ static int pf_zip_add_mem(
 	pf_w32(lfh + 18, comp_sz);
 	pf_w32(lfh + 22, raw_sz);
 	pf_w16(lfh + 26, nlen);
-	fwrite(lfh, 1, sizeof(lfh), zf);
-	fwrite(rec->name, 1, nlen, zf);
-	if (comp_sz > 0)
-		fwrite(comp ? comp : raw, 1, comp_sz, zf);
+	if (fwrite(lfh, 1, sizeof(lfh), zf) != sizeof(lfh) ||
+		fwrite(rec->name, 1, nlen, zf) != nlen ||
+		(comp_sz > 0 && fwrite(comp ? comp : raw, 1, comp_sz, zf) != comp_sz))
+	{
+		free(comp);
+		return 0;
+	}
 	free(comp);
 	return 1;
 }
@@ -404,6 +460,10 @@ int openforge_preflight_package_campaign_zip(
 				if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
 					strncmp(fd.cFileName, "_openforge", 10) != 0 &&
 					strncmp(fd.cFileName, "_tmp_", 5) != 0 &&
+					_stricmp(fd.cFileName, "bitmaps.map") != 0 &&
+					_stricmp(fd.cFileName, "sounds.map") != 0 &&
+					_stricmp(fd.cFileName, "loc.map") != 0 &&
+					_stricmp(fd.cFileName, "ui.map") != 0 &&
 					map_cnt < 16)
 				{
 					snprintf(auto_maps[map_cnt], sizeof(auto_maps[0]), "custom_maps\\%s", fd.cFileName);
@@ -439,7 +499,15 @@ int openforge_preflight_package_campaign_zip(
 
 		if (!pf_read_all(maps[i], &mdata, &msz)) continue;
 		snprintf(arc, sizeof(arc), "custom_maps/%s", base);
-		pf_zip_add_mem(zf, &recs[rec_cnt++], arc, mdata, msz);
+		if (!pf_zip_add_mem(zf, &recs[rec_cnt], arc, mdata, msz))
+		{
+			free(mdata);
+			fclose(zf);
+			remove(tmp_path);
+			if (err_buf) snprintf(err_buf, err_sz, "zip write failed for %s", arc);
+			return 0;
+		}
+		rec_cnt++;
 		free(mdata);
 		maps_written++;
 
@@ -454,7 +522,15 @@ int openforge_preflight_package_campaign_zip(
 			snprintf(base_stem, sizeof(base_stem), "%s", base);
 			dot = strrchr(base_stem, '.'); if (dot) *dot = '\0';
 			snprintf(arc, sizeof(arc), "custom_maps/%s.bmp", base_stem);
-			pf_zip_add_mem(zf, &recs[rec_cnt++], arc, mdata, msz);
+			if (!pf_zip_add_mem(zf, &recs[rec_cnt], arc, mdata, msz))
+			{
+				free(mdata);
+				fclose(zf);
+				remove(tmp_path);
+				if (err_buf) snprintf(err_buf, err_sz, "zip write failed for %s", arc);
+				return 0;
+			}
+			rec_cnt++;
 			free(mdata);
 		}
 		snprintf(side, sizeof(side), "%s.txt", stem);
@@ -464,7 +540,15 @@ int openforge_preflight_package_campaign_zip(
 			snprintf(base_stem, sizeof(base_stem), "%s", base);
 			dot = strrchr(base_stem, '.'); if (dot) *dot = '\0';
 			snprintf(arc, sizeof(arc), "custom_maps/%s.txt", base_stem);
-			pf_zip_add_mem(zf, &recs[rec_cnt++], arc, mdata, msz);
+			if (!pf_zip_add_mem(zf, &recs[rec_cnt], arc, mdata, msz))
+			{
+				free(mdata);
+				fclose(zf);
+				remove(tmp_path);
+				if (err_buf) snprintf(err_buf, err_sz, "zip write failed for %s", arc);
+				return 0;
+			}
+			rec_cnt++;
 			free(mdata);
 		}
 	}
@@ -483,7 +567,15 @@ int openforge_preflight_package_campaign_zip(
 		uint32_t usz = 0;
 		if (pf_read_all("maps\\ui.map", &udata, &usz))
 		{
-			pf_zip_add_mem(zf, &recs[rec_cnt++], "maps/ui.map", udata, usz);
+			if (!pf_zip_add_mem(zf, &recs[rec_cnt], "maps/ui.map", udata, usz))
+			{
+				free(udata);
+				fclose(zf);
+				remove(tmp_path);
+				if (err_buf) snprintf(err_buf, err_sz, "zip write failed for maps/ui.map");
+				return 0;
+			}
+			rec_cnt++;
 			free(udata);
 		}
 	}
@@ -495,27 +587,59 @@ int openforge_preflight_package_campaign_zip(
 		"1. Extract custom_maps/ into your vanilla OpenCE folder.\n"
 		"2. Launch halo.exe and select your scenario.\n",
 		bname, OPENFORGE_VERSION_STRING);
-	pf_zip_add_mem(zf, &recs[rec_cnt++], "README_INSTALL.txt", (uint8_t const *)readme_txt, (uint32_t)strlen(readme_txt));
-
-	cd_off = (uint32_t)ftell(zf);
-	for (i = 0; i < rec_cnt; i++)
+	if (!pf_zip_add_mem(zf, &recs[rec_cnt], "README_INSTALL.txt", (uint8_t const *)readme_txt, (uint32_t)strlen(readme_txt)))
 	{
-		uint8_t cdh[46];
-		uint16_t nlen = (uint16_t)strlen(recs[i].name);
-		memset(cdh, 0, sizeof(cdh));
-		pf_w32(cdh + 0, 0x02014B50UL);
-		pf_w16(cdh + 4, 20u);
-		pf_w16(cdh + 6, 20u);
-		pf_w16(cdh + 10, recs[i].method);
-		pf_w32(cdh + 16, recs[i].crc);
-		pf_w32(cdh + 20, recs[i].comp_sz);
-		pf_w32(cdh + 24, recs[i].raw_sz);
-		pf_w16(cdh + 28, nlen);
-		pf_w32(cdh + 42, recs[i].local_off);
-		fwrite(cdh, 1, sizeof(cdh), zf);
-		fwrite(recs[i].name, 1, nlen, zf);
+		fclose(zf);
+		remove(tmp_path);
+		if (err_buf) snprintf(err_buf, err_sz, "zip write failed for README_INSTALL.txt");
+		return 0;
 	}
-	cd_sz = (uint32_t)ftell(zf) - cd_off;
+	rec_cnt++;
+
+	{
+		long ft_cd = ftell(zf);
+		long ft_end;
+		if (ft_cd < 0)
+		{
+			fclose(zf);
+			remove(tmp_path);
+			if (err_buf) snprintf(err_buf, err_sz, "zip ftell failed");
+			return 0;
+		}
+		cd_off = (uint32_t)ft_cd;
+		for (i = 0; i < rec_cnt; i++)
+		{
+			uint8_t cdh[46];
+			uint16_t nlen = (uint16_t)strlen(recs[i].name);
+			memset(cdh, 0, sizeof(cdh));
+			pf_w32(cdh + 0, 0x02014B50UL);
+			pf_w16(cdh + 4, 20u);
+			pf_w16(cdh + 6, 20u);
+			pf_w16(cdh + 10, recs[i].method);
+			pf_w32(cdh + 16, recs[i].crc);
+			pf_w32(cdh + 20, recs[i].comp_sz);
+			pf_w32(cdh + 24, recs[i].raw_sz);
+			pf_w16(cdh + 28, nlen);
+			pf_w32(cdh + 42, recs[i].local_off);
+			if (fwrite(cdh, 1, sizeof(cdh), zf) != sizeof(cdh) ||
+				fwrite(recs[i].name, 1, nlen, zf) != nlen)
+			{
+				fclose(zf);
+				remove(tmp_path);
+				if (err_buf) snprintf(err_buf, err_sz, "zip central directory write failed");
+				return 0;
+			}
+		}
+		ft_end = ftell(zf);
+		if (ft_end < 0 || ft_end < ft_cd)
+		{
+			fclose(zf);
+			remove(tmp_path);
+			if (err_buf) snprintf(err_buf, err_sz, "zip ftell end failed");
+			return 0;
+		}
+		cd_sz = (uint32_t)(ft_end - ft_cd);
+	}
 
 	{
 		uint8_t eocd[22];
@@ -525,15 +649,29 @@ int openforge_preflight_package_campaign_zip(
 		pf_w16(eocd + 10, (uint16_t)rec_cnt);
 		pf_w32(eocd + 12, cd_sz);
 		pf_w32(eocd + 16, cd_off);
-		fwrite(eocd, 1, sizeof(eocd), zf);
+		if (fwrite(eocd, 1, sizeof(eocd), zf) != sizeof(eocd))
+		{
+			fclose(zf);
+			remove(tmp_path);
+			if (err_buf) snprintf(err_buf, err_sz, "zip EOCD write failed");
+			return 0;
+		}
 	}
-	fclose(zf);
-	remove(zip_path);
-	if (rename(tmp_path, zip_path) != 0)
+	if (fclose(zf) != 0)
 	{
 		remove(tmp_path);
-		if (err_buf) snprintf(err_buf, err_sz, "cannot rename campaign zip");
+		if (err_buf) snprintf(err_buf, err_sz, "zip fclose failed");
 		return 0;
+	}
+	if (!MoveFileExA(tmp_path, zip_path, 0x00000001u /* MOVEFILE_REPLACE_EXISTING */))
+	{
+		remove(zip_path);
+		if (rename(tmp_path, zip_path) != 0)
+		{
+			remove(tmp_path);
+			if (err_buf) snprintf(err_buf, err_sz, "cannot rename campaign zip");
+			return 0;
+		}
 	}
 	if (out_zip_path && out_sz > 0) snprintf(out_zip_path, out_sz, "%s", zip_path);
 	return 1;

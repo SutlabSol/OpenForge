@@ -85,7 +85,14 @@ int openforge_variants_create_from_source(
 	if (!source_tag_path || !source_tag_path[0] || s_variant_count >= OPENFORGE_MAX_VARIANTS)
 		return 0;
 	if (optional_name && optional_name[0])
+	{
+		int dup = 2;
 		snprintf(name_buf, sizeof(name_buf), "%s", optional_name);
+		while (openforge_variants_find_by_name(name_buf) >= 0 && dup <= 999)
+		{
+			snprintf(name_buf, sizeof(name_buf), "%.56s_%d", optional_name, dup++);
+		}
+	}
 	else
 		build_default_variant_name(source_tag_path, name_buf, sizeof(name_buf));
 
@@ -181,6 +188,22 @@ void openforge_variants_cycle_trait(int index, int trait_id, int dir)
 	case 17: v->player_speed_mult = step_clamped_mult(v->player_speed_mult, dir, 0.1f, 0.5f, 2.5f); break;
 	case 18: v->jump_mult = step_clamped_mult(v->jump_mult, dir, 0.1f, 0.5f, 3.0f); break;
 	case 19: v->light_intensity_mult = step_clamped_mult(v->light_intensity_mult, dir, 0.25f, 0.1f, 4.0f); break;
+	case 20:
+	{
+		static short const s_respawns[10] = { -1, 0, 5, 10, 15, 30, 45, 60, 90, 120 };
+		int ri, cur_i = 0;
+		for (ri = 0; ri < 10; ri++)
+		{
+			if (s_respawns[ri] == v->respawn_seconds)
+			{
+				cur_i = ri;
+				break;
+			}
+		}
+		cur_i = (cur_i + (dir > 0 ? 1 : 9)) % 10;
+		v->respawn_seconds = s_respawns[cur_i];
+		break;
+	}
 	default: break;
 	}
 }

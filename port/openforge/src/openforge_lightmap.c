@@ -79,6 +79,7 @@ static struct
 	int initialized;
 	long bsp_tag_index;
 	long bitm_tag_index;
+	char bitm_tag_path[256];
 	int page_count;
 	struct of_lm_page_cache pages[OF_LM_MAX_PAGES];
 	int preview_before;
@@ -240,6 +241,7 @@ void openforge_lightmap_level_reset(void)
 	s_lm_cache.initialized = 0;
 	s_lm_cache.bsp_tag_index = -1;
 	s_lm_cache.bitm_tag_index = -1;
+	s_lm_cache.bitm_tag_path[0] = '\0';
 	s_lm_cache.page_count = 0;
 	s_lm_cache.preview_before = 0;
 	memset(&s_async_rebake, 0, sizeof(s_async_rebake));
@@ -1055,6 +1057,10 @@ static int lm_ensure_live_cache(void)
 	s_lm_cache.initialized = 1;
 	s_lm_cache.bsp_tag_index = (long)global_structure_bsp_index;
 	s_lm_cache.bitm_tag_index = sbsp->lightmap_group.index;
+	{
+		char const *bname = tag_get_name(sbsp->lightmap_group.index);
+		snprintf(s_lm_cache.bitm_tag_path, sizeof(s_lm_cache.bitm_tag_path), "%s", bname ? bname : "");
+	}
 	count = grp->bitmaps.count;
 	if (count > OF_LM_MAX_PAGES)
 		count = OF_LM_MAX_PAGES;
@@ -1934,14 +1940,22 @@ int openforge_lightmap_bake_into_ce(
 		uint32_t tag_cnt;
 		uint32_t bitm_foff, bd_cnt, bd_addr, bd_arr;
 		int32_t pi;
+		int is_mcc, cache_matches_tag = 0;
+		uint32_t ext_vtx_sz = 0, ext_vtx_off = 0;
 
 		if (beo + 32u > out->size)
 			break;
 		bsp_foff = lm_r32(out->data + beo + 0x00u);
 		bsp_size = lm_r32(out->data + beo + 0x04u);
 		bsp_base_va = lm_r32(out->data + beo + 0x08u);
-		if (bsp_foff < 0x800u || bsp_size < 0x200u || bsp_foff + bsp_size > out->size)
+		if (bsp_foff < 0x800u || bsp_size < 0x200u || (uint64_t)bsp_foff + (uint64_t)bsp_size > (uint64_t)out->size)
 			continue;
+		is_mcc = (lm_r32(out->data + 0x04u) == 13u && lm_r32(out->data + bsp_foff + 0x14u) == 'sbsp');
+		if (is_mcc)
+		{
+			ext_vtx_sz = lm_r32(out->data + bsp_foff + 0x04u);
+			ext_vtx_off = lm_r32(out->data + bsp_foff + 0x08u);
+		}
 		root_va = lm_r32(out->data + bsp_foff + 0x00u);
 		if (root_va < bsp_base_va || root_va - bsp_base_va + 0x200u > bsp_size)
 			continue;
@@ -1956,10 +1970,26 @@ int openforge_lightmap_bake_into_ce(
 			continue;
 		{
 			uint32_t io = tag_data_offset + 0x28u + (uint32_t)lm_bitm_idx * 32u;
+			uint32_t name_addr = lm_r32(out->data + io + 0x10u);
 			uint32_t baddr = lm_r32(out->data + io + 0x14u);
+			char const *target_bitm_name = NULL;
 			if (baddr < OF_CE_TAG_BASE)
 				continue;
 			bitm_foff = tag_data_offset + (baddr - OF_CE_TAG_BASE);
+			if (name_addr >= OF_CE_TAG_BASE)
+			{
+				uint32_t noff = tag_data_offset + (name_addr - OF_CE_TAG_BASE);
+				if (noff < out->size)
+				{
+					size_t rem = out->size - noff;
+					if (memchr(out->data + noff, '\0', rem > 260u ? 260u : rem) != NULL)
+						target_bitm_name = (char const *)(out->data + noff);
+				}
+			}
+			cache_matches_tag = (use_live_cache &&
+				s_lm_cache.bitm_tag_path[0] && target_bitm_name &&
+				_stricmp(target_bitm_name, s_lm_cache.bitm_tag_path) == 0 &&
+				(long)bspi == s_lm_cache.bsp_tag_index);
 		}
 		if (bitm_foff + 0x6Cu > out->size)
 			continue;
@@ -1982,7 +2012,8 @@ int openforge_lightmap_bake_into_ce(
 			uint8_t *rgba = NULL, *graded = NULL, *encoded = NULL;
 			uint32_t enc_sz;
 
-			if (w <= 0 || h <= 0 || w > 1024 || h > 1024 || (bflags & (1u << 8)) || px_off + px_sz > out->size)
+			if (w <= 0 || h <= 0 || w > 1024 || h > 1024 || (bflags & (1u << 8)) ||
+				(uint64_t)px_off + (uint64_t)px_sz > (uint64_t)out->size)
 				continue;
 
 			rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
@@ -1994,7 +2025,7 @@ int openforge_lightmap_bake_into_ce(
 				continue;
 			}
 
-			if (use_live_cache && (long)bspi == s_lm_cache.bsp_tag_index && pi < s_lm_cache.page_count &&
+			if (cache_matches_tag && pi < s_lm_cache.page_count &&
 				s_lm_cache.pages[pi].valid &&
 				s_lm_cache.pages[pi].width == w && s_lm_cache.pages[pi].height == h)
 			{
@@ -2010,7 +2041,10 @@ int openforge_lightmap_bake_into_ce(
 				free(graded);
 				continue;
 			}
-			else if (rebake_opts && rebake_opts->active && !((long)bspi == s_lm_cache.bsp_tag_index && use_live_cache && pi < s_lm_cache.page_count && s_lm_cache.pages[pi].has_rebake))
+
+			if (rebake_opts && rebake_opts->active &&
+				!(cache_matches_tag && pi < s_lm_cache.page_count &&
+					s_lm_cache.pages[pi].has_rebake && s_lm_cache.pages[pi].rebake_rgba))
 			{
 				/* Offline / CLI analytic rebake against CE BSP geometry */
 				int32_t lms_cnt = lm_rs32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 0u);
@@ -2041,19 +2075,36 @@ int openforge_lightmap_bake_into_ce(
 							for (mi = 0; mi < mat_cnt; mi++)
 							{
 								uint32_t m_foff = bsp_foff + (mat_va - bsp_base_va) + (uint32_t)mi * (uint32_t)sizeof(struct structure_material);
-								int32_t first_s, scnt, vc, si;
-								uint32_t uv_sz, uv_va, uv_foff;
+								int32_t first_s, scnt, vc, lvc, si;
+								uint32_t uv_sz = 0, uv_va = 0, uv_foff = 0;
+								uint32_t vo = 0, lo = 0;
 								if (m_foff + (uint32_t)sizeof(struct structure_material) > out->size) break;
 								first_s = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, first_surface_index));
 								scnt = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, surface_count));
 								vc = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, vertices) + (uint32_t)offsetof(struct vertex_buffer, count));
-								uv_sz = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 0u);
-								uv_va = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 12u);
-								if (vc <= 0 || uv_va < bsp_base_va || uv_sz < (uint32_t)vc * 76u)
+								lvc = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, lightmap_vertices) + (uint32_t)offsetof(struct vertex_buffer, count));
+								if (vc <= 0 || lvc <= 0)
 									continue;
-								uv_foff = bsp_foff + (uv_va - bsp_base_va);
-								if (uv_foff + uv_sz > out->size)
-									continue;
+								if (is_mcc)
+								{
+									vo = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, vertices) + (uint32_t)offsetof(struct vertex_buffer, offset));
+									lo = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, lightmap_vertices) + (uint32_t)offsetof(struct vertex_buffer, offset));
+									if (ext_vtx_off < 0x800u ||
+										(uint64_t)ext_vtx_off + (uint64_t)ext_vtx_sz > (uint64_t)out->size ||
+										(uint64_t)vo + (uint64_t)vc * 56u > (uint64_t)ext_vtx_sz ||
+										(uint64_t)lo + (uint64_t)lvc * 20u > (uint64_t)ext_vtx_sz)
+										continue;
+								}
+								else
+								{
+									uv_sz = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 0u);
+									uv_va = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 12u);
+									if (uv_va < bsp_base_va || (uint64_t)uv_sz < (uint64_t)vc * 56u + (uint64_t)lvc * 20u)
+										continue;
+									uv_foff = bsp_foff + (uv_va - bsp_base_va);
+									if ((uint64_t)uv_foff + (uint64_t)uv_sz > (uint64_t)out->size)
+										continue;
+								}
 								for (si = 0; si < scnt; si++)
 								{
 									int32_t s_id = first_s + si;
@@ -2065,9 +2116,18 @@ int openforge_lightmap_bake_into_ce(
 									for (k = 0; k < 3; k++)
 									{
 										uint16_t vi = lm_r16(out->data + sf_foff + (uint32_t)k * 2u);
-										uint32_t ev = uv_foff + (uint32_t)vi * 56u;
-										uint32_t lv = uv_foff + (uint32_t)vc * 56u + (uint32_t)vi * 20u;
-										if ((uint32_t)vi >= (uint32_t)vc) break;
+										uint32_t ev, lv;
+										if ((uint32_t)vi >= (uint32_t)vc || (uint32_t)vi >= (uint32_t)lvc) break;
+										if (is_mcc)
+										{
+											ev = ext_vtx_off + vo + (uint32_t)vi * 56u;
+											lv = ext_vtx_off + lo + (uint32_t)vi * 20u;
+										}
+										else
+										{
+											ev = uv_foff + (uint32_t)vi * 56u;
+											lv = uv_foff + (uint32_t)vc * 56u + (uint32_t)vi * 20u;
+										}
 										pp[k][0] = lm_rf32(out->data + ev + 0u);
 										pp[k][1] = lm_rf32(out->data + ev + 4u);
 										pp[k][2] = lm_rf32(out->data + ev + 8u);
@@ -2563,58 +2623,80 @@ int openforge_lightmap_sync_dynamic_normals_ce(
 			}
 		}
 
-		if (openforge_cb_active_is_mcc())
-			continue;
-		lms_cnt = lm_rs32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 0u);
-		lms_va = lm_r32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 4u);
-		if (lms_cnt <= 0 || lms_va < bsp_base_va) continue;
-		lms_foff = bsp_foff + (lms_va - bsp_base_va);
-
-		for (li_idx = 0; li_idx < lms_cnt && lms_foff + (uint32_t)(li_idx + 1) * 0x20u <= bsp_foff + bsp_size; li_idx++)
 		{
-			uint32_t lm_foff = lms_foff + (uint32_t)li_idx * 0x20u;
-			int32_t mat_cnt = lm_rs32(out->data + lm_foff + 0x14u);
-			uint32_t mat_va = lm_r32(out->data + lm_foff + 0x18u);
-			int32_t mi;
-			if (mat_cnt <= 0 || mat_va < bsp_base_va) continue;
-			for (mi = 0; mi < mat_cnt; mi++)
-			{
-				uint32_t m_foff = bsp_foff + (mat_va - bsp_base_va) + (uint32_t)mi * (uint32_t)sizeof(struct structure_material);
-				int32_t vc, lvc, vi;
-				uint32_t uv_sz, uv_va, cv_sz, cv_va;
-				if (m_foff + sizeof(struct structure_material) > bsp_foff + bsp_size) break;
-				vc = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, vertices) + (uint32_t)offsetof(struct vertex_buffer, count));
-				lvc = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, lightmap_vertices) + (uint32_t)offsetof(struct vertex_buffer, count));
-				if (vc <= 0 || lvc <= 0) continue;
+			int is_mcc = (lm_r32(out->data + 0x04u) == 13u && lm_r32(out->data + bsp_foff + 0x14u) == 'sbsp');
+			uint32_t ext_vtx_sz = is_mcc ? lm_r32(out->data + bsp_foff + 0x04u) : 0u;
+			uint32_t ext_vtx_off = is_mcc ? lm_r32(out->data + bsp_foff + 0x08u) : 0u;
+			lms_cnt = lm_rs32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 0u);
+			lms_va = lm_r32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 4u);
+			if (lms_cnt <= 0 || lms_va < bsp_base_va) continue;
+			lms_foff = bsp_foff + (lms_va - bsp_base_va);
 
-				uv_sz = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 0u);
-				uv_va = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 0x0Cu);
-				if (uv_va >= bsp_base_va && (uint64_t)uv_sz >= (uint64_t)vc * 56u + (uint64_t)lvc * 20u)
+			for (li_idx = 0; li_idx < lms_cnt && lms_foff + (uint32_t)(li_idx + 1) * 0x20u <= bsp_foff + bsp_size; li_idx++)
+			{
+				uint32_t lm_foff = lms_foff + (uint32_t)li_idx * 0x20u;
+				int32_t mat_cnt = lm_rs32(out->data + lm_foff + 0x14u);
+				uint32_t mat_va = lm_r32(out->data + lm_foff + 0x18u);
+				int32_t mi;
+				if (mat_cnt <= 0 || mat_va < bsp_base_va) continue;
+				for (mi = 0; mi < mat_cnt; mi++)
 				{
-					uint32_t uv_foff = bsp_foff + (uv_va - bsp_base_va);
-					if (uv_foff + uv_sz <= bsp_foff + bsp_size)
+					uint32_t m_foff = bsp_foff + (mat_va - bsp_base_va) + (uint32_t)mi * (uint32_t)sizeof(struct structure_material);
+					int32_t vc, lvc, vi;
+					uint32_t uv_sz, uv_va, cv_sz, cv_va;
+					if (m_foff + sizeof(struct structure_material) > bsp_foff + bsp_size) break;
+					vc = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, vertices) + (uint32_t)offsetof(struct vertex_buffer, count));
+					lvc = lm_rs32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, lightmap_vertices) + (uint32_t)offsetof(struct vertex_buffer, count));
+					if (vc <= 0 || lvc <= 0) continue;
+
+					if (is_mcc)
 					{
-						uint32_t lv_base = uv_foff + (uint32_t)vc * 56u;
-						for (vi = 0; vi < lvc; vi++)
+						uint32_t lo = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, lightmap_vertices) + (uint32_t)offsetof(struct vertex_buffer, offset));
+						if (ext_vtx_off >= 0x800u &&
+							(uint64_t)ext_vtx_off + (uint64_t)ext_vtx_sz <= (uint64_t)out->size &&
+							(uint64_t)lo + (uint64_t)lvc * 20u <= (uint64_t)ext_vtx_sz)
 						{
-							uint32_t lv = lv_base + (uint32_t)vi * 20u;
-							lm_wf32(out->data + lv + 0u, dir_toward[0]);
-							lm_wf32(out->data + lv + 4u, dir_toward[1]);
-							lm_wf32(out->data + lv + 8u, dir_toward[2]);
+							uint32_t lv_base = ext_vtx_off + lo;
+							for (vi = 0; vi < lvc; vi++)
+							{
+								uint32_t lv = lv_base + (uint32_t)vi * 20u;
+								lm_wf32(out->data + lv + 0u, dir_toward[0]);
+								lm_wf32(out->data + lv + 4u, dir_toward[1]);
+								lm_wf32(out->data + lv + 8u, dir_toward[2]);
+							}
+						}
+						continue;
+					}
+
+					uv_sz = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 0u);
+					uv_va = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, uncompressed_vertex_data) + 0x0Cu);
+					if (uv_va >= bsp_base_va && (uint64_t)uv_sz >= (uint64_t)vc * 56u + (uint64_t)lvc * 20u)
+					{
+						uint32_t uv_foff = bsp_foff + (uv_va - bsp_base_va);
+						if ((uint64_t)uv_foff + (uint64_t)uv_sz <= (uint64_t)(bsp_foff + bsp_size))
+						{
+							uint32_t lv_base = uv_foff + (uint32_t)vc * 56u;
+							for (vi = 0; vi < lvc; vi++)
+							{
+								uint32_t lv = lv_base + (uint32_t)vi * 20u;
+								lm_wf32(out->data + lv + 0u, dir_toward[0]);
+								lm_wf32(out->data + lv + 4u, dir_toward[1]);
+								lm_wf32(out->data + lv + 8u, dir_toward[2]);
+							}
 						}
 					}
-				}
 
-				cv_sz = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, compressed_vertex_data) + 0u);
-				cv_va = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, compressed_vertex_data) + 0x0Cu);
-				if (cv_va >= bsp_base_va && (uint64_t)cv_sz >= (uint64_t)vc * 32u + (uint64_t)lvc * 8u)
-				{
-					uint32_t cv_foff = bsp_foff + (cv_va - bsp_base_va);
-					if (cv_foff + cv_sz <= bsp_foff + bsp_size)
+					cv_sz = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, compressed_vertex_data) + 0u);
+					cv_va = lm_r32(out->data + m_foff + (uint32_t)offsetof(struct structure_material, compressed_vertex_data) + 0x0Cu);
+					if (cv_va >= bsp_base_va && (uint64_t)cv_sz >= (uint64_t)vc * 32u + (uint64_t)lvc * 8u)
 					{
-						uint32_t lv_base = cv_foff + (uint32_t)vc * 32u;
-						for (vi = 0; vi < lvc; vi++)
-							lm_w32(out->data + lv_base + (uint32_t)vi * 8u, packed_n);
+						uint32_t cv_foff = bsp_foff + (cv_va - bsp_base_va);
+						if ((uint64_t)cv_foff + (uint64_t)cv_sz <= (uint64_t)(bsp_foff + bsp_size))
+						{
+							uint32_t lv_base = cv_foff + (uint32_t)vc * 32u;
+							for (vi = 0; vi < lvc; vi++)
+								lm_w32(out->data + lv_base + (uint32_t)vi * 8u, packed_n);
+						}
 					}
 				}
 			}

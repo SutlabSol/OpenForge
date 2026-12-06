@@ -48,6 +48,7 @@ unsigned long mcc_forge_browser_model_file_offset(struct mcc_runtime const *rt);
 unsigned long mcc_forge_browser_model_vertex_bytes(struct mcc_runtime const *rt);
 unsigned long mcc_forge_browser_model_bytes(struct mcc_runtime const *rt);
 int mcc_forge_browser_read_media(struct mcc_runtime *rt, int is_sound, char const *tag_name, unsigned long item_index, int is_external, unsigned long offset, unsigned long bytes, void *out);
+int mcc_forge_browser_read_sound_media(struct mcc_runtime *rt, char const *tag_name, unsigned long pitch_range_index, unsigned long perm_index, int is_external, unsigned long offset, unsigned long bytes, void *out);
 void const *mcc_forge_browser_bitmap_pixels(struct mcc_runtime *rt, struct bitmap_data const *bitmap, unsigned long *bytes, int *coverage);
 int mcc_forge_browser_read_raw(struct mcc_runtime *rt, unsigned long offset, unsigned long bytes, void *out);
 #endif

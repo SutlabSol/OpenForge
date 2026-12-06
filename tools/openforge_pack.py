@@ -24,7 +24,21 @@ from pathlib import Path
 try:
     from compression import zstd as _zstd
 except ImportError:
-    _zstd = None
+    try:
+        import zstandard as _zstandard
+
+        class _ZstdCompat:
+            @staticmethod
+            def compress(data: bytes, level: int = 19) -> bytes:
+                return _zstandard.ZstdCompressor(level=level).compress(data)
+
+            @staticmethod
+            def decompress(data: bytes) -> bytes:
+                return _zstandard.ZstdDecompressor().decompress(data)
+
+        _zstd = _ZstdCompat()
+    except ImportError:
+        _zstd = None
 
 OF_PACK_MAGIC = b"OFPK"
 OF_PACK_VERSION = 1
@@ -634,6 +648,7 @@ def compile_map_to_ofpack(
     stock_stripped = 0
     stock_stripped_bytes = 0
     pid_clean = (meta or {}).get("id") or f"{reader.map_name}_pack"
+    used_root_paths = set()
     qpos = 0
     while qpos < len(queue):
         tidx, depth = queue[qpos]
@@ -648,12 +663,23 @@ def compile_map_to_ofpack(
             continue
 
         raw_bytes = reader.canonical_tag_payload(tidx)
-        leaf = t["tag_path"].rsplit("\\", 1)[-1]
+        norm_path = t["tag_path"].replace("/", "\\")
+        leaf = norm_path.rsplit("\\", 1)[-1]
         is_root = depth == 0
+        if is_root:
+            ng = norm_group(t["group"])
+            out_tag_path = f"openforge\\packs\\{pid_clean}\\{leaf}"
+            suffix_n = 2
+            while (ng, out_tag_path.lower()) in used_root_paths:
+                out_tag_path = f"openforge\\packs\\{pid_clean}\\{leaf}_{suffix_n}"
+                suffix_n += 1
+            used_root_paths.add((ng, out_tag_path.lower()))
+        else:
+            out_tag_path = norm_path
         items.append({
             "group": t["group"],
             "flags": (ENTRY_FLAG_PLACEABLE | ENTRY_FLAG_VALIDATED) if is_root else ENTRY_FLAG_SHARED_DEP,
-            "tag_path": f"openforge\\packs\\{pid_clean}\\{leaf}" if is_root else t["tag_path"],
+            "tag_path": out_tag_path,
             "display_name": leaf[:63],
             "source_map": reader.map_name[:63],
             "source_tag_path": t["tag_path"] if is_root else "",

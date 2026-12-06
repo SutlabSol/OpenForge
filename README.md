@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-orange?style=for-the-badge" alt="License: AGPL-3.0-or-later"></a>
 </p>
 
-**OpenForge** is an in-game 3D Forge editor, Campaign/Mission Studio, World/Environment & Lightmap Studio, Cross-Map Tag Browser & GC, Asset Pack manager, and map baker for **Halo: Combat Evolved**, built on [OpenCE](https://github.com/OpenCommunityEdition/OpenCE) (synced to OpenCE `main` `c6855d9c`).
+**OpenForge** is an in-game 3D Forge editor, Campaign/Mission Studio, World/Environment & Lightmap Studio, Cross-Map Tag Browser & GC, Asset Pack manager, and map baker for **Halo: Combat Evolved**, built on [OpenCE](https://github.com/OpenCommunityEdition/OpenCE) (synced to OpenCE `main` `f31a6545`).
 
 Instead of editing offline and restarting for every tweak, OpenForge runs directly inside the engine. You can fly around Xbox, Custom Edition, and MCC maps, place and snap objects, pull tags from other maps, author encounters and HaloScript modes, rebake lightmaps, test live in vanilla networking, and bake self-contained **Halo Custom Edition (`v609`)** or **MCC (`v13`)** `.map` files playable in vanilla OpenCE (`halo.exe`).
 
@@ -34,8 +34,8 @@ Get the latest release from the [Releases page](https://github.com/SutlabSol/Ope
 
 | Archive | Use When | Contents |
 | --- | --- | --- |
-| `OpenForge-v1.11.0-windows-x86.zip` | **Side-by-Side OpenCE Add-On** — you already have an OpenCE folder (`halo.exe`, `SDL3.dll`, `maps/`) | `OpenForge.exe` and `OpenForge/` (UI, markers, profiles, Asset Pack tools). Overwrites zero existing OpenCE files. |
-| `OpenForge-v1.11.0-windows-x86-standalone.zip` | **Standalone Package** — fresh install in its own folder | `OpenForge.exe`, `SDL3.dll`, `brokers.txt`, `masters.txt`, documentation, and `OpenForge/`. |
+| `OpenForge-v1.11.1-windows-x86.zip` | **Side-by-Side OpenCE Add-On** — you already have an OpenCE folder (`halo.exe`, `SDL3.dll`, `maps/`) | `OpenForge.exe` and `OpenForge/` (UI, markers, profiles, Asset Pack tools). Overwrites zero existing OpenCE files. |
+| `OpenForge-v1.11.1-windows-x86-standalone.zip` | **Standalone Package** — fresh install in its own folder | `OpenForge.exe`, `SDL3.dll`, `brokers.txt`, `masters.txt`, documentation, and `OpenForge/`. |
 
 All OpenForge settings (`OpenForge/openforge.toml`), asset packs (`OpenForge/packs/`), cached tags, backups, projects, and logs stay isolated inside `OpenForge/`. On first launch in a shared OpenCE folder, OpenForge seeds `OpenForge/openforge.toml` from `config.toml` if present without modifying OpenCE's settings.
 
@@ -45,7 +45,7 @@ Each release includes `SHA256SUMS`:
 
 ```powershell
 # PowerShell
-Get-FileHash OpenForge-v1.11.0-windows-x86*.zip -Algorithm SHA256
+Get-FileHash OpenForge-v1.11.1-windows-x86*.zip -Algorithm SHA256
 Get-Content SHA256SUMS
 ```
 

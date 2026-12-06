@@ -3132,8 +3132,10 @@ static int of_try_open_res_map(
 	struct resource_map *out_rmap)
 {
 	extern char const *platform_custom_edition_root(void);
-	char cand[8][560];
+	extern char const *platform_data_root(void);
+	char cand[12][560];
 	char const *ce_root;
+	char const *data_root;
 	int count = 0;
 	int i;
 
@@ -3142,6 +3144,13 @@ static int of_try_open_res_map(
 	if (source_dir && source_dir[0])
 		snprintf(cand[count++], sizeof(cand[0]), "%s/%s", source_dir, filename);
 	snprintf(cand[count++], sizeof(cand[0]), "custom_maps/%s", filename);
+	data_root = platform_data_root();
+	if (data_root && data_root[0])
+	{
+		snprintf(cand[count++], sizeof(cand[0]), "%s/custom_maps/%s", data_root, filename);
+		snprintf(cand[count++], sizeof(cand[0]), "%s/maps/%s", data_root, filename);
+		snprintf(cand[count++], sizeof(cand[0]), "%s/%s", data_root, filename);
+	}
 	ce_root = platform_custom_edition_root();
 	if (ce_root && ce_root[0])
 		snprintf(cand[count++], sizeof(cand[0]), "%s/maps/%s", ce_root, filename);
@@ -3253,9 +3262,7 @@ int openforge_validate_ce_map_buffer_ex(
 				}
 				else
 				{
-					/* Existing external-resource CE map without resource .maps on disk:
-					   header identity + tag structure already verified cleanly. */
-					ok = 1;
+					snprintf(err_buf, err_buf_sz, "required external resource map '%s' not found", res_names[rtype]);
 					goto cleanup;
 				}
 			}
@@ -3337,15 +3344,25 @@ int openforge_validate_ce_map_buffer_ex(
 	{
 		struct tag_validate_file_range ranges[2];
 		uint32_t loaded_sz = load_rep.tag_data_bytes + load_rep.resource_tag_bytes;
+		uint32_t range_sz = ce_size;
 		uint32_t scnr_va = r_u32(tag_cache + 0x28u + (uint32_t)load_rep.scenario_tag_index * 32u + 0x14u);
 		uint32_t scnr_off = scnr_va - CUSTOM_EDITION_TAG_CACHE_ADDRESS;
 		int32_t bsp_cnt = r_s32(tag_cache + scnr_off + 0x5A4u);
 		uint32_t bsp_va = r_u32(tag_cache + scnr_off + 0x5A8u);
 		int32_t bi;
 
+		if (res_types != 0)
+		{
+			for (rtype = 1; rtype < NUMBER_OF_RESOURCE_MAP_TYPES; rtype++)
+			{
+				if (res_maps[rtype] && res_files[rtype].src.size > range_sz)
+					range_sz = res_files[rtype].src.size;
+			}
+		}
+
 		memset(ranges, 0, sizeof(ranges));
 		ranges[0].offset = 0;
-		ranges[0].size = ce_size;
+		ranges[0].size = range_sz;
 		if (!tag_validate_custom_edition_tags(
 				tag_cache,
 				(long)loaded_sz,

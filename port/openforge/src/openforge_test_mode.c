@@ -222,9 +222,6 @@ static void restore_editor_snapshot(void)
 		forge_init_map_scenario_entities();
 	}
 
-	if (s_test_state.restore_ofproj_path[0])
-		openforge_baker_load_ofproj_studio_state(s_test_state.restore_ofproj_path);
-
 	if (se)
 	{
 		for (i = 0; i < (int32_t)se->default_edit_count && g_forge.edit_state.default_edit_count < FORGE_MAX_DEFAULT_OBJECT_EDITS; i++)
@@ -308,12 +305,20 @@ static void restore_editor_snapshot(void)
 		memcpy(g_forge.edit_state.ai_actors, se->ai_actors, sizeof(g_forge.edit_state.ai_actors));
 	}
 
+	if (s_test_state.restore_ofproj_path[0])
+		openforge_baker_load_ofproj_studio_state(s_test_state.restore_ofproj_path);
+
 	snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%s", s_test_state.saved_save_map_name);
 	g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 	g_forge.has_saved_map_once = s_test_state.saved_has_saved_map_once;
 	g_forge.mode = (enum forge_editor_mode)s_test_state.saved_mode;
 	g_forge.monitor_cam_initialized = 1;
 	clear_saved_editor_snapshot();
+}
+
+int openforge_test_mode_has_pending_restore(void)
+{
+	return s_test_state.restore_pending ? 1 : 0;
 }
 
 int openforge_test_mode_from_editor_active(void)
@@ -355,22 +360,27 @@ int openforge_test_mode_enter_from_channel(int channel_id)
 	forge_place_held_item();
 	forge_3d_clear_live_preview();
 	forge_ai_saved_tags_collect();
+	openforge_autosave_unlock_clean();
 
 	if (mcc_lvl && mcc_lvl[0])
 	{
 		char mcc_base[128];
 		char mcc_out[128];
+		int mcc_ok;
 		snprintf(s_test_state.editor_map, sizeof(s_test_state.editor_map), "%s", mcc_lvl);
 		s_test_state.is_mcc = 1;
 		if (!mcc_package_map_path(mcc_lvl, mcc_base) ||
-			!mcc_package_map_path("mcc_maps\\forge\\_openforge_test", mcc_out))
+			!mcc_package_map_path("mcc_maps\\_openforge_test\\_openforge_test", mcc_out))
 		{
 			forge_set_status("TEST BAKE ERROR: Cannot resolve MCC level path");
 			s_test_state.from_editor = 0;
 			return 0;
 		}
 		capture_editor_snapshot(mcc_base);
-		if (!forge_export_mcc_scenario_map(mcc_base, mcc_lvl, &g_forge.edit_state, "_openforge_test", mcc_out))
+		openforge_mission_get_mut()->test_start_channel = channel_id;
+		mcc_ok = forge_export_mcc_scenario_map(mcc_base, mcc_lvl, &g_forge.edit_state, "_openforge_test", mcc_out);
+		openforge_mission_get_mut()->test_start_channel = -1;
+		if (!mcc_ok)
 		{
 			forge_set_status("TEST BAKE ERROR: MCC test export failed");
 			clear_saved_editor_snapshot();
@@ -392,7 +402,7 @@ int openforge_test_mode_enter_from_channel(int channel_id)
 		mcc_maps_rescan();
 		forge_set_vanilla_test_slayer_variant();
 		player_ui_set_single_player_local_player_controller(0, 0);
-		main_set_map_name("mcc_maps\\forge\\_openforge_test");
+		main_set_map_name("mcc_maps\\_openforge_test\\_openforge_test");
 		main_disallow_persistent_storage();
 		main_set_difficulty(1);
 		game_connection_set(0);

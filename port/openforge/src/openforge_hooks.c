@@ -260,6 +260,7 @@ static struct
 	int first;
 	int chosen;
 	char map_leaves[FORGE_MAX_EDIT_MAPS][64];
+	char map_levels[FORGE_MAX_EDIT_MAPS][128];
 	char map_titles[FORGE_MAX_EDIT_MAPS][64];
 	char map_authors[FORGE_MAX_EDIT_MAPS][64];
 } s_forge_menu;
@@ -344,6 +345,60 @@ static int is_forge_created_map_file(char const *map_path, char const *leaf_no_e
 			user_created = 1;
 	}
 
+	/* Also check companion .ofproj (zero-FLG1 v1.11+ baked CE & MCC maps) */
+	if (!has_flg1 && map_path && map_path[0])
+	{
+		char proj_path[512];
+		char const *cands[4];
+		int ci;
+		char *dot;
+		snprintf(proj_path, sizeof(proj_path), "%s", map_path);
+		dot = strrchr(proj_path, '.');
+		if (dot)
+			snprintf(dot, sizeof(proj_path) - (size_t)(dot - proj_path), ".ofproj");
+		cands[0] = proj_path;
+		cands[1] = NULL;
+		for (ci = 0; cands[ci]; ci++)
+		{
+			FILE *pf = fopen(cands[ci], "rb");
+			if (pf)
+			{
+				char pbuf[256];
+				size_t pn = fread(pbuf, 1, sizeof(pbuf) - 1, pf);
+				pbuf[pn] = 0;
+				fclose(pf);
+				if (strstr(pbuf, "[OpenForge Project]") != NULL)
+				{
+					has_flg1 = 1;
+					user_created = 1;
+					break;
+				}
+			}
+		}
+		if (!has_flg1 && leaf_no_ext && leaf_no_ext[0])
+		{
+			snprintf(txt_path, sizeof(txt_path), "custom_maps/%s.ofproj", leaf_no_ext);
+			f = fopen(txt_path, "rb");
+			if (!f)
+			{
+				snprintf(txt_path, sizeof(txt_path), "OpenForge/maps/%s/%s.ofproj", leaf_no_ext, leaf_no_ext);
+				f = fopen(txt_path, "rb");
+			}
+			if (f)
+			{
+				char pbuf[256];
+				size_t pn = fread(pbuf, 1, sizeof(pbuf) - 1, f);
+				pbuf[pn] = 0;
+				fclose(f);
+				if (strstr(pbuf, "[OpenForge Project]") != NULL)
+				{
+					has_flg1 = 1;
+					user_created = 1;
+				}
+			}
+		}
+	}
+
 	if (out_is_user_created)
 		*out_is_user_created = user_created;
 	return has_flg1;
@@ -354,6 +409,7 @@ static int is_custom_map_leaf_forge_made(char const *leaf_no_ext)
 	char check_path[512];
 	FILE *f;
 	static char const *const s_forge_check_fmts[] = {
+		"custom_maps/%s.ofproj",
 		"OpenForge/maps/%s.map",
 		"OpenForge/maps/%s/%s.map",
 		"OpenForge/maps/%s/%s.txt",
@@ -537,6 +593,7 @@ static void scan_forge_edit_maps(int wanted_tab)
 						{
 							int idx = s_forge_menu.count++;
 							snprintf(s_forge_menu.map_leaves[idx], sizeof(s_forge_menu.map_leaves[0]), "%s", leaf);
+							snprintf(s_forge_menu.map_levels[idx], sizeof(s_forge_menu.map_levels[0]), "custom_maps\\%s", leaf);
 							snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s", leaf);
 							snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
 								is_user ? "User Created Forge Map" : "Downloaded Forge Map");
@@ -550,59 +607,116 @@ static void scan_forge_edit_maps(int wanted_tab)
 
 	/* Also scan legacy custom_maps\*.map Forge maps */
 	h = FindFirstFileA("custom_maps\\*.map", &fd);
-	if (h == INVALID_HANDLE_VALUE)
-		return;
-	do
+	if (h != INVALID_HANDLE_VALUE)
 	{
-		char full_path[512];
-		char leaf[64];
-		char author[64];
-		char *dot;
-		int is_user = 0;
-		int k, already_listed = 0;
-
-		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-			continue;
-		if (_stricmp(fd.cFileName, "bitmaps.map") == 0 ||
-			_stricmp(fd.cFileName, "sounds.map") == 0 ||
-			_stricmp(fd.cFileName, "loc.map") == 0)
+		do
 		{
-			continue;
-		}
+			char full_path[512];
+			char leaf[64];
+			char author[64];
+			char *dot;
+			int is_user = 0;
+			int k, already_listed = 0;
 
-		snprintf(leaf, sizeof(leaf), "%s", fd.cFileName);
-		dot = strrchr(leaf, '.');
-		if (dot)
-			*dot = 0;
-
-		for (k = 0; k < s_forge_menu.count; k++)
-		{
-			if (_stricmp(s_forge_menu.map_leaves[k], leaf) == 0)
+			if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				continue;
+			if (_stricmp(fd.cFileName, "bitmaps.map") == 0 ||
+				_stricmp(fd.cFileName, "sounds.map") == 0 ||
+				_stricmp(fd.cFileName, "loc.map") == 0)
 			{
-				already_listed = 1;
-				break;
+				continue;
 			}
-		}
-		if (already_listed)
-			continue;
 
-		snprintf(full_path, sizeof(full_path), "custom_maps/%s", fd.cFileName);
-		if (is_forge_created_map_file(full_path, leaf, &is_user, author, sizeof(author)))
+			snprintf(leaf, sizeof(leaf), "%s", fd.cFileName);
+			dot = strrchr(leaf, '.');
+			if (dot)
+				*dot = 0;
+
+			for (k = 0; k < s_forge_menu.count; k++)
+			{
+				if (_stricmp(s_forge_menu.map_leaves[k], leaf) == 0)
+				{
+					already_listed = 1;
+					break;
+				}
+			}
+			if (already_listed)
+				continue;
+
+			snprintf(full_path, sizeof(full_path), "custom_maps/%s", fd.cFileName);
+			if (is_forge_created_map_file(full_path, leaf, &is_user, author, sizeof(author)))
+			{
+				if ((wanted_tab == 0 && is_user) || (wanted_tab == 1 && !is_user))
+				{
+					if (s_forge_menu.count < FORGE_MAX_EDIT_MAPS)
+					{
+						int idx = s_forge_menu.count++;
+						snprintf(s_forge_menu.map_leaves[idx], sizeof(s_forge_menu.map_leaves[0]), "%s", leaf);
+						snprintf(s_forge_menu.map_levels[idx], sizeof(s_forge_menu.map_levels[0]), "custom_maps\\%s", leaf);
+						snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s", leaf);
+						snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
+							is_user ? "User Created Forge Map" : "Downloaded Forge Map");
+					}
+				}
+			}
+		} while (FindNextFileA(h, &fd));
+		CloseHandle(h);
+	}
+
+	/* Scan MCC Forge maps in mcc_maps\<pkg>\<pkg>.map paired with <pkg>.ofproj */
+	h = FindFirstFileA("mcc_maps\\*", &fd);
+	if (h != INVALID_HANDLE_VALUE)
+	{
+		do
 		{
+			char full_path[512];
+			char leaf[64];
+			char author[64];
+			int is_user = 0;
+			int k, already_listed = 0;
+			FILE *mf;
+
+			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+				continue;
+			if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0 ||
+				_stricmp(fd.cFileName, "_openforge_test") == 0 || _stricmp(fd.cFileName, "_shared") == 0)
+				continue;
+
+			snprintf(leaf, sizeof(leaf), "%s", fd.cFileName);
+			snprintf(full_path, sizeof(full_path), "mcc_maps/%s/%s.map", leaf, leaf);
+			mf = fopen(full_path, "rb");
+			if (!mf)
+				continue;
+			fclose(mf);
+
+			if (!is_forge_created_map_file(full_path, leaf, &is_user, author, sizeof(author)))
+				continue;
+			for (k = 0; k < s_forge_menu.count; k++)
+			{
+				if (_stricmp(s_forge_menu.map_levels[k], leaf) == 0 ||
+					_stricmp(s_forge_menu.map_leaves[k], leaf) == 0)
+				{
+					already_listed = 1;
+					break;
+				}
+			}
+			if (already_listed)
+				continue;
 			if ((wanted_tab == 0 && is_user) || (wanted_tab == 1 && !is_user))
 			{
 				if (s_forge_menu.count < FORGE_MAX_EDIT_MAPS)
 				{
 					int idx = s_forge_menu.count++;
 					snprintf(s_forge_menu.map_leaves[idx], sizeof(s_forge_menu.map_leaves[0]), "%s", leaf);
-					snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s", leaf);
+					snprintf(s_forge_menu.map_levels[idx], sizeof(s_forge_menu.map_levels[0]), "mcc_maps\\%s\\%s", leaf, leaf);
+					snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s [MCC]", leaf);
 					snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
-						is_user ? "User Created Forge Map" : "Downloaded Forge Map");
+						is_user ? "User Created MCC Map" : "Downloaded MCC Map");
 				}
 			}
-		}
-	} while (FindNextFileA(h, &fd));
-	CloseHandle(h);
+		} while (FindNextFileA(h, &fd));
+		CloseHandle(h);
+	}
 }
 
 static void update_forge_edit_maps_widget(struct forge_widget_instance *list)
@@ -1684,7 +1798,7 @@ boolean pc_menu_event_function_invoke(
 				{
 					char level_path[128];
 					g_forge_session_enabled = 1;
-					snprintf(level_path, sizeof(level_path), "custom_maps\\%s", s_forge_menu.map_leaves[s_forge_menu.chosen]);
+					snprintf(level_path, sizeof(level_path), "%s", s_forge_menu.map_levels[s_forge_menu.chosen]);
 					return forge_start_ask(widget_ptr, widget_deleted, _forge_start_solo, level_path);
 				}
 				ui_play_audio_feedback_sound(4);
@@ -3673,7 +3787,7 @@ void menu_tags_loaded(char const *map_name)
 			g_forge_session_enabled = 1;
 		}
 		forge_reset_transient_session_state(1);
-		if (g_forge_session_enabled)
+		if (g_forge_session_enabled && !openforge_test_mode_has_pending_restore())
 			openforge_autosave_check_crash_recovery();
 		if (game_connection() == 0 /* _game_connection_local */ || !network_game_is_active())
 		{

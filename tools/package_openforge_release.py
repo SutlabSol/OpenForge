@@ -49,7 +49,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.11.0"
+    return "1.11.1"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -67,6 +67,11 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.11.1:\n"
+        "- Synced Engine Base to OpenCE main (f31a6545): integrated latest upstream updates cleanly\n"
+        "- Hardened CE & MCC Map Export, Tag GC & Loose 'blam' Pipeline: fixed atomic Xbox virtual path saves, MCC sound/bitmap/BSP rebasing, external resource-map guards, Tag GC syntax/closure/extent tracking, and pack extract/replace safety\n"
+        "- Fixed 3D Forge, Variants, Networking & Test Mode Workflows: fixed Co-Op grab lease routing (!FG:) and hex auth guards (!FA:/!FJ:), MCC .ofproj persistence & 26-char name clamping, Edit Maps discovery for zero-FLG1 CE and MCC maps, Variant Tuner trait indexing, Bake Light HUD hold/cancel, Tool Undo/Redo, and Prefab/Timeline polish\n"
+        "- Fixed Studio Modules & Lightmap Baking: fixed Audio float/extensible WAV & resample bounds, HS Compiler argument/stub/safety checks, Mission/Env/Profile persistence & preflight bugs, and MCC external BSP lightmap rebake/normals\n\n"
         "New in v1.11.0:\n"
         "- Vanilla OpenCE Compatibility Overhaul for CE v609 Bakes: fixed tag name relocation, palette strides (ai_actor_palette 16B), zero-initialized tag references, Xbox/CE donor shader types, lightmap bitmap header offsets, unswizzled bitmap flags, netgame flags, and HaloScript node compilation/Remix/named_objects/Pack-a-Punch/loose 'blam' ('mode'->'mod2', shader types, vertex/node clamping) so baked CE maps pass vanilla OpenCE loading and strict schema validation without warnings\n"
         "- Tag GC Vanilla Safety: added tagc/devc schemas, object_names index compaction on object removal, hs_syntax_data dependency scanning & handle remapping, matg critical UI/player root protection, and Tier 3 internal bitmap/sound pool rebasing\n"

@@ -30,6 +30,9 @@
 #undef realloc
 #undef free
 
+extern void platform_translate_path(char const *request, char *buffer, unsigned long size);
+extern void openforge_3d_history_note_placed(int32_t live_idx);
+
 static struct openforge_tools_state s_tools;
 static int s_tools_init = 0;
 static int s_mirror_spawning = 0;
@@ -198,7 +201,10 @@ void openforge_tools_on_object_placed(int32_t live_idx)
 	s_mirror_spawning = 0;
 
 	if (spawned >= 0)
+	{
+		openforge_3d_history_note_placed(spawned);
 		s_tools.mirror_count_session++;
+	}
 }
 
 /* ---------- Multi-select group */
@@ -387,7 +393,10 @@ int openforge_tools_multiselect_duplicate_group(float dx, float dy, float dz)
 			s_mirror_spawning = 0;
 			g_forge_next_spawn_scale = 0.0f;
 			if (ni >= 0)
+			{
+				openforge_3d_history_note_placed(ni);
 				new_sel[new_cnt++] = ni;
+			}
 		}
 	}
 	openforge_3d_history_end_group();
@@ -545,9 +554,12 @@ int openforge_tools_save_prefab_to_file(
 	}
 	else
 	{
-		CreateDirectoryA("OpenForge", NULL);
-		CreateDirectoryA("OpenForge\\templates", NULL);
-		snprintf(full_path, sizeof(full_path), "OpenForge\\templates\\%s.oftpl", slug);
+		char base_dir[512], tmpl_dir[512];
+		platform_translate_path("d:\\OpenForge", base_dir, (unsigned long)sizeof(base_dir));
+		platform_translate_path("d:\\OpenForge\\templates", tmpl_dir, (unsigned long)sizeof(tmpl_dir));
+		CreateDirectoryA(base_dir, NULL);
+		CreateDirectoryA(tmpl_dir, NULL);
+		snprintf(full_path, sizeof(full_path), "%s\\%s.oftpl", tmpl_dir, slug);
 	}
 
 	f = fopen(full_path, "wb");
@@ -628,17 +640,21 @@ void openforge_tools_scan_prefabs(void)
 {
 	WIN32_FIND_DATAA fd;
 	HANDLE h;
+	char base_dir[512], tmpl_dir[512], pat[540];
 	s_prefab_count = 0;
-	CreateDirectoryA("OpenForge", NULL);
-	CreateDirectoryA("OpenForge\\templates", NULL);
-	h = FindFirstFileA("OpenForge\\templates\\*.oftpl", &fd);
+	platform_translate_path("d:\\OpenForge", base_dir, (unsigned long)sizeof(base_dir));
+	platform_translate_path("d:\\OpenForge\\templates", tmpl_dir, (unsigned long)sizeof(tmpl_dir));
+	CreateDirectoryA(base_dir, NULL);
+	CreateDirectoryA(tmpl_dir, NULL);
+	snprintf(pat, sizeof(pat), "%s\\*.oftpl", tmpl_dir);
+	h = FindFirstFileA(pat, &fd);
 	if (h == INVALID_HANDLE_VALUE) return;
 	do
 	{
 		if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && s_prefab_count < OF_TOOLS_MAX_PREFABS)
 		{
-			char full[540], err[64];
-			snprintf(full, sizeof(full), "OpenForge\\templates\\%s", fd.cFileName);
+			char full[560], err[64];
+			snprintf(full, sizeof(full), "%s\\%s", tmpl_dir, fd.cFileName);
 			if (openforge_tools_load_prefab_file(full, &s_prefabs[s_prefab_count], err, sizeof(err)))
 				s_prefab_count++;
 		}
@@ -677,6 +693,7 @@ int openforge_tools_stamp_prefab(int prefab_index, float ox, float oy, float oz,
 		g_forge_next_spawn_scale = 0.0f;
 		if (live_idx >= 0)
 		{
+			openforge_3d_history_note_placed(live_idx);
 			openforge_tools_multiselect_toggle(live_idx);
 			spawned++;
 		}
@@ -806,7 +823,11 @@ int openforge_tools_scatter_burst_aim(void)
 		live_idx = forge_3d_spawn_object_at(group_tag, tag_path, scid, wx, wy, wz, yaw, pitch, roll, 0, 1);
 		s_mirror_spawning = 0;
 		g_forge_next_spawn_scale = 0.0f;
-		if (live_idx >= 0) placed++;
+		if (live_idx >= 0)
+		{
+			openforge_3d_history_note_placed(live_idx);
+			placed++;
+		}
 	}
 	openforge_3d_history_end_group();
 	forge_set_status("Scattered %d x '%s' (r=%.1f)", placed, tag_path, s_tools.scatter_radius);
