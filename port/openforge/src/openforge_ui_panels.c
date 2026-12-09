@@ -567,6 +567,7 @@ int openforge_ui_clearance_run_self_test(void)
 		{ "Center Co-Op & Wiring (5-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 5, 0, 1 },
 		{ "Center Pack Vault (3-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 3, 0, 1 },
 		{ "Center Script Profiles (3-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 3, 0, 1 },
+		{ "Center Credits Viewer (4-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 4, 0, 1 },
 		{ "Center Map Optimizer (4-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 4, 0, 1 },
 		{ "Bottom Cutscene Timeline (3-tab)", OF_PANEL_BOTTOM_TIMELINE, 3, 0, 0 }
 	};

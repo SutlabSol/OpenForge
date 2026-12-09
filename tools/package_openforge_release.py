@@ -18,6 +18,7 @@ FORBIDDEN_VANILLA_ROOT_FILES = {
     "README.md",
     "LICENSE",
     "AUTHORS.md",
+    "CREDITS.md",
     "credits.md",
     "openforge_markers.bin",
     "openforge.toml",
@@ -51,7 +52,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.12.0"
+    return "1.13.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -69,6 +70,9 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.13.0:\n"
+        "- Main Menu Credits & Provenance Viewer: added a Main Menu CREDITS button with category tabs (All Credits, Core & Halo, Libraries, Art & Audio), smooth auto-scroll, and keyboard/gamepad/mouse-wheel scrolling\n"
+        "- Traced Author Attribution (CREDITS.md & OpenForge/credits.md): traced OpenForge, OpenCE, GulchCE, bnunu/halo-1, punpckhdq/halo, vendored third-party libraries (zstd, bcdec, stb_vorbis, stb_truetype, zlib, tomlc17, monocypher, SDL3, musl-math, expat, opus, kcp, mbedtls, miniupnpc, jsmn, SMAA, GT7, LZMA, DualSense/TriggerEffectGenerator), community Halo reverse-engineering specs (OpenSauce, Chimera, Invader, Halo PC Restored), artwork, fonts, voice clips, and word lists back to their original authors and exact modules\n\n"
         "New in v1.12.0:\n"
         "- Synced Engine Base to OpenCE main (cda675c8): Modern Shadows with adjustable sun shadow detail range and firing/outline fixes, Custom Edition HD HUD artwork & corrected ammo counter spacing, independent reticle scaling, DualSense adaptive triggers & lightbar, Talking Timer voice cues (talking-timer.bin), compressed map-sharing transfers, and 4K redrawn main menu Halo logo\n"
         "- OpenForge Engine Parity: migrated hashing & compression to upstream unified SHA-256 and prefixed zlib 1.3.2, kept OpenForge's main menu & PC-menu lock aligned with upstream's menu switcher, and updated live texture invalidation for upstream's texture lookup cache\n\n"
@@ -198,14 +202,10 @@ def _write_openforge_runtime_tree(zf: zipfile.ZipFile, markers: Path, ver: str, 
     )
     zf.writestr("OpenForge/tools/Launch_Asset_Pack_Compiler.bat", bat_text)
 
-    credits_text = (
-        f"# OpenForge v{ver} Credits\n"
-        "Built atop OpenCE (AGPL-3.0-or-later). See LICENSE and AUTHORS.md (or your OpenCE folder).\n\n"
-        "Third-Party Libraries Used:\n"
-        "- stb_vorbis (Public Domain / MIT) — Sean Barrett & contributors (port/third_party/stb_vorbis/stb_vorbis.c)\n"
-        "- bcdec (Public Domain / Unlicense / MIT) — BC1..BC7 block decoder (port/third_party/bcdec/bcdec.h)\n"
-    )
-    zf.writestr("OpenForge/credits.md", credits_text)
+    credits_md = ROOT / "CREDITS.md"
+    if not credits_md.is_file():
+        raise FileNotFoundError(f"Missing required provenance credits file: {credits_md}")
+    zf.write(credits_md, "OpenForge/credits.md")
     zf.writestr("OpenForge/README_OpenForge.md", readme_header + _build_changelog_text())
 
 
@@ -278,7 +278,7 @@ def build_standalone_zip(out_zip: Path) -> None:
         raise FileNotFoundError(f"Missing required talking timer license: {talking_timer_license}")
 
     root_docs = {}
-    for doc_name in ("README.md", "LICENSE", "AUTHORS.md"):
+    for doc_name in ("README.md", "LICENSE", "AUTHORS.md", "CREDITS.md"):
         doc_path = ROOT / doc_name
         if not doc_path.is_file():
             raise FileNotFoundError(f"Missing required repository document: {doc_path}")
@@ -307,7 +307,7 @@ def build_standalone_zip(out_zip: Path) -> None:
     with zipfile.ZipFile(out_zip, "r") as zf:
         names = set(zf.namelist())
         _verify_openforge_runtime_tree(names)
-        for req in ("SDL3.dll", "brokers.txt", "masters.txt", "talking-timer.bin", "talking-timer-voice-LICENSE.txt", "README.md", "LICENSE", "AUTHORS.md"):
+        for req in ("SDL3.dll", "brokers.txt", "masters.txt", "talking-timer.bin", "talking-timer-voice-LICENSE.txt", "README.md", "LICENSE", "AUTHORS.md", "CREDITS.md"):
             assert req in names, f"Standalone archive missing {req}"
         forbidden_present = sorted(names & FORBIDDEN_STANDALONE_ENTRIES)
         assert not forbidden_present, f"Standalone archive contains forbidden files: {forbidden_present}"

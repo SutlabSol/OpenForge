@@ -44,6 +44,7 @@
 #include "openforge_env_studio.h"
 #include "openforge_lightmap.h"
 #include "openforge_profiles.h"
+#include "openforge_credits.h"
 
 #undef fopen
 #undef fclose
@@ -1666,6 +1667,11 @@ int openforge_handle_menu_event(char const *name)
 		openforge_profiles_enter(0);
 		return 1;
 	}
+	if (!strcmp(name, "openforge credits open"))
+	{
+		openforge_credits_enter();
+		return 1;
+	}
 	if (!strcmp(name, "openforge tag browser"))
 	{
 		openforge_tag_browser_enter();
@@ -1716,6 +1722,12 @@ boolean pc_menu_event_function_invoke(
 		strstr(w_name, "openforge_item_script_profiles") != NULL)
 	{
 		openforge_profiles_enter(0);
+		return TRUE;
+	}
+	if (fn_name && !strcmp(fn_name, "openforge menu noop") &&
+		strstr(w_name, "openforge_item_credits") != NULL)
+	{
+		openforge_credits_enter();
 		return TRUE;
 	}
 	if (fn_name && openforge_handle_menu_event(fn_name))
@@ -2456,6 +2468,7 @@ static void forge_reset_transient_session_state(int clear_saved_map_state)
 	}
 	openforge_tag_browser_close();
 	openforge_profiles_exit();
+	openforge_credits_exit();
 	openforge_tag_preview_clear();
 }
 
@@ -2925,6 +2938,11 @@ void network_chat_update(void)
 			}
 			openforge_profiles_exit();
 		}
+		if (openforge_credits_active())
+		{
+			openforge_credits_update(0.016f);
+			return;
+		}
 		if (openforge_tag_browser_active())
 		{
 			if (openforge_tag_browser_is_main_menu())
@@ -3002,6 +3020,7 @@ void network_chat_update(void)
 			if (global_scenario_try_and_get() != NULL)
 				openforge_mission_set_campaign_sandbox(0, 0, 0, 0, 0);
 		}
+		openforge_credits_exit();
 		g_forge.active_modal = _forge_modal_none;
 		g_forge.mode = _forge_mode_play;
 		return;
@@ -3024,6 +3043,7 @@ void network_chat_update(void)
 		snprintf(g_last_forge_map_name, sizeof(g_last_forge_map_name), "%s", cur_map);
 		openforge_tag_browser_close();
 		openforge_profiles_exit();
+		openforge_credits_exit();
 		g_forge.active_modal = _forge_modal_none;
 		if (had_previous_map)
 			forge_reset_transient_session_state(1);
@@ -3347,10 +3367,11 @@ void render_ui_widgets(short local_player_index, rectangle2d const *window_bound
 	{
 		int packs_act = openforge_packs_active();
 		int prof_act = openforge_profiles_active();
+		int cred_act = openforge_credits_active();
 		int tag_act = openforge_tag_browser_active();
 		int crash_act = openforge_hooks_crash_banner_active(system_milliseconds());
 
-		if (packs_act || prof_act || tag_act || crash_act)
+		if (packs_act || prof_act || cred_act || tag_act || crash_act)
 		{
 			extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 			rectangle2d window = render.camera.window_bounds;
@@ -3361,13 +3382,15 @@ void render_ui_widgets(short local_player_index, rectangle2d const *window_bound
 			/* Un-center UI offset so full-screen backdrop and Studio modals align across entire viewport */
 			halo_screen_ui_offset(FALSE);
 			rasterizer_hud_begin();
-			if (packs_act || prof_act || tag_act)
+			if (packs_act || prof_act || cred_act || tag_act)
 				openforge_ui_draw_rect(0, 0, vp_w, vp_h, 0xB0020610u);
 
 			if (packs_act)
 				openforge_packs_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
 			else if (prof_act)
 				openforge_profiles_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
+			else if (cred_act)
+				openforge_credits_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
 			else if (tag_act)
 				openforge_tag_browser_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
 
@@ -3717,6 +3740,7 @@ void menu_tags_unloaded(void)
 
 	openforge_tag_browser_close();
 	openforge_profiles_exit();
+	openforge_credits_exit();
 	openforge_tag_preview_clear();
 	forge_sections_level_reset();
 	openforge_stock_mission_reset();
@@ -3777,6 +3801,7 @@ void menu_tags_loaded(char const *map_name)
 		if (!network_game_is_active())
 			forge_variant_give_back();
 		g_forge.mode = _forge_mode_play;
+		openforge_credits_exit();
 		g_forge.active_modal = _forge_modal_none;
 		forge_menu_custom_edition_maps_look_again();
 	}
@@ -4774,6 +4799,20 @@ short forge_key_state(int vk)
 #endif
 }
 
+static int s_credits_wheel_accum = 0;
+static int s_credits_rclick_accum = 0;
+
+int openforge_hooks_poll_ui_wheel_and_rclick(int *out_wheel, int *out_rclick)
+{
+	int w = s_credits_wheel_accum;
+	int r = s_credits_rclick_accum;
+	s_credits_wheel_accum = 0;
+	s_credits_rclick_accum = 0;
+	if (out_wheel) *out_wheel = w;
+	if (out_rclick) *out_rclick = r;
+	return (w != 0 || r != 0) ? 1 : 0;
+}
+
 BOOL platform_ui_pointer_read(struct forge_sdl_ui_pointer *pointer)
 {
 	BOOL active = orig_platform_ui_pointer_read(pointer);
@@ -4787,6 +4826,16 @@ BOOL platform_ui_pointer_read(struct forge_sdl_ui_pointer *pointer)
 			pointer->wheel_steps = 0;
 			pointer->downs = 0;
 		}
+		return FALSE;
+	}
+	if (openforge_credits_active() && pointer)
+	{
+		s_credits_wheel_accum += pointer->wheel_steps;
+		s_credits_rclick_accum += pointer->right_clicks;
+		pointer->left_clicks = 0;
+		pointer->right_clicks = 0;
+		pointer->wheel_steps = 0;
+		pointer->downs = 0;
 		return FALSE;
 	}
 	return active;

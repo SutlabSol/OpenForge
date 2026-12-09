@@ -26,6 +26,10 @@
 		<frame png="ce/port/openforge/menu_settings__0.png" width="320" height="64"/>
 		<frame png="ce/port/openforge/menu_settings__1.png" width="320" height="64"/>
 	</bitmap>
+	<bitmap name="openforge/menu_credits">
+		<frame png="ce/port/openforge/menu_credits__0.png" width="320" height="64"/>
+		<frame png="ce/port/openforge/menu_credits__1.png" width="320" height="64"/>
+	</bitmap>
 	<bitmap name="openforge/menu_quit">
 		<frame png="ce/port/openforge/menu_quit__0.png" width="320" height="64"/>
 		<frame png="ce/port/openforge/menu_quit__1.png" width="320" height="64"/>
@@ -72,7 +76,7 @@
 	</bitmap>
 
 	<!-- Main Menu Root -->
-	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v1.12.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
+	<widget name="main_menu/openforge_subtitle" type="text" controller="1" left="170" top="182" width="300" height="22" text="OPENFORGE MAP STUDIO v1.13.0" font="ui\small_ui" color="#FF6EC6FF" align="center">
 	</widget>
 	<widget name="main_menu/openforge_main_menu" width="640" height="480" flags="pass_unhandled_to_focused_child">
 		<on event="created" run="main menu intialize" label="ring_loop"/>
@@ -121,6 +125,11 @@
 		<on event="left_mouse" run="mouse emit accept event"/>
 		<conditional widget="main_menu/profile_manager/settings_creating_profile" if_failed="true"/>
 	</widget>
+	<widget name="main_menu/openforge_item_credits" type="text" width="320" height="33" bitmap="openforge/menu_credits">
+		<on event="a" run="openforge menu noop"/>
+		<on event="start" run="openforge menu noop"/>
+		<on event="left_mouse" run="mouse emit accept event"/>
+	</widget>
 	<widget name="main_menu/openforge_item_quit" type="text" width="320" height="33" bitmap="openforge/menu_quit">
 		<on event="start" open="main_menu/quit_select/quit_screen"/>
 		<on event="a" open="main_menu/quit_select/quit_screen"/>
@@ -129,12 +138,13 @@
 
 	<widget name="main_menu/openforge_select_list" type="column_list" width="640" height="480" flags="pass_unhandled_to_focused_child up_down_tabs_items">
 		<child widget="main_menu/openforge_item_edit_map" x="160" y="204"/>
-		<child widget="main_menu/openforge_item_coop_forge" x="160" y="236"/>
-		<child widget="main_menu/openforge_item_test_map" x="160" y="268"/>
-		<child widget="main_menu/openforge_item_asset_packs" x="160" y="300"/>
-		<child widget="main_menu/openforge_item_script_profiles" x="160" y="332"/>
-		<child widget="main_menu/openforge_item_settings" x="160" y="364"/>
-		<child widget="main_menu/openforge_item_quit" x="160" y="396"/>
+		<child widget="main_menu/openforge_item_coop_forge" x="160" y="233"/>
+		<child widget="main_menu/openforge_item_test_map" x="160" y="262"/>
+		<child widget="main_menu/openforge_item_asset_packs" x="160" y="291"/>
+		<child widget="main_menu/openforge_item_script_profiles" x="160" y="320"/>
+		<child widget="main_menu/openforge_item_settings" x="160" y="349"/>
+		<child widget="main_menu/openforge_item_credits" x="160" y="378"/>
+		<child widget="main_menu/openforge_item_quit" x="160" y="407"/>
 	</widget>
 
 	<!-- Co-Op Forge Host/Join Screen (isolated OPENFORGE_NETWORK_VERSION) -->

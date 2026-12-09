@@ -55,6 +55,7 @@ extern void platform_translate_path(char const *request, char *buffer, unsigned 
 #include "openforge_debug.h"
 #include "openforge_lightmap.h"
 #include "openforge_profiles.h"
+#include "openforge_credits.h"
 #include "openforge_blam_loader.h"
 
 #include <math.h>
@@ -1715,6 +1716,17 @@ int openforge_baker_cli_maybe_run(void)
 					exit(1);
 				}
 				printf("OPENFORGE UI CLEARANCE TEST PASS\n");
+				exit(0);
+			}
+			if (strcmp(argv[i], "--openforge-credits-test") == 0)
+			{
+				int pass = openforge_credits_run_self_test();
+				free(copy);
+				if (!pass)
+				{
+					fprintf(stderr, "OPENFORGE CREDITS TEST FAIL\n");
+					exit(1);
+				}
 				exit(0);
 			}
 			if (strcmp(argv[i], "--openforge-mcc-hud-test") == 0)

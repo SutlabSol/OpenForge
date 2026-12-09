@@ -34,8 +34,8 @@ Get the latest release from the [Releases page](https://github.com/SutlabSol/Ope
 
 | Archive | Use When | Contents |
 | --- | --- | --- |
-| `OpenForge-v1.12.0-windows-x86.zip` | **Side-by-Side OpenCE Add-On** — you already have an OpenCE folder (`halo.exe`, `SDL3.dll`, `maps/`) | `OpenForge.exe` and `OpenForge/` (UI, markers, profiles, Asset Pack tools). Overwrites zero existing OpenCE files. |
-| `OpenForge-v1.12.0-windows-x86-standalone.zip` | **Standalone Package** — fresh install in its own folder | `OpenForge.exe`, `SDL3.dll`, `brokers.txt`, `masters.txt`, `talking-timer.bin`, documentation, and `OpenForge/`. |
+| `OpenForge-v1.13.0-windows-x86.zip` | **Side-by-Side OpenCE Add-On** — you already have an OpenCE folder (`halo.exe`, `SDL3.dll`, `maps/`) | `OpenForge.exe` and `OpenForge/` (UI, markers, profiles, Asset Pack tools, `credits.md`). Overwrites zero existing OpenCE files. |
+| `OpenForge-v1.13.0-windows-x86-standalone.zip` | **Standalone Package** — fresh install in its own folder | `OpenForge.exe`, `SDL3.dll`, `brokers.txt`, `masters.txt`, `talking-timer.bin`, documentation (`CREDITS.md`), and `OpenForge/`. |
 
 All OpenForge settings (`OpenForge/openforge.toml`), asset packs (`OpenForge/packs/`), cached tags, backups, projects, and logs stay isolated inside `OpenForge/`. On first launch in a shared OpenCE folder, OpenForge seeds `OpenForge/openforge.toml` from `config.toml` if present without modifying OpenCE's settings.
 
@@ -45,7 +45,7 @@ Each release includes `SHA256SUMS`:
 
 ```powershell
 # PowerShell
-Get-FileHash OpenForge-v1.12.0-windows-x86*.zip -Algorithm SHA256
+Get-FileHash OpenForge-v1.13.0-windows-x86*.zip -Algorithm SHA256
 Get-Content SHA256SUMS
 ```
 
@@ -63,6 +63,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 - **Test Map** — Launches a baked map in Solo, Co-Op, or Multiplayer (matching the in-game `[F6]` Test Mode toggle). Test Mode dynamically switches to vanilla OpenCE network versions (`43–44`) so players running stock `halo.exe` can join.
 - **Asset Packs** — Opens the Cross-Map Tag Browser, rebuilds the stock Xbox tag cache, opens `OpenForge/packs/`, and rescans installed `.ofpack` packs.
 - **Script Profiles** — Opens the `.ofprofile` Community Script & Game-Mode Profile Hub to browse, install, configure, or export declarative game-mode templates.
+- **Credits** — Opens a scrollable in-game Credits & Provenance viewer tracing OpenForge, OpenCE, borrowed libraries, format references, artwork, fonts, and audio back to their original authors.
 
 ---
 
@@ -167,10 +168,7 @@ python tools/package_openforge_release.py --both
 
 ## Credits
 
-- **OpenCE** ([OpenCommunityEdition/OpenCE](https://github.com/OpenCommunityEdition/OpenCE)): upstream cross-platform Halo: Combat Evolved port, netcode, renderer, Custom Edition, and MCC map support.
-- **Halo Decompilation**: forked from [bnunu/halo-1](https://github.com/bnunu/halo-1) and [punpckhdq/halo](https://github.com/punpckhdq/halo) (Xbox build `01.01.14.2342`, `cachebeta.exe`).
-- **Art**: high-resolution UI, HUD, icon, and button redraws credited in [AUTHORS.md](AUTHORS.md).
-- **Third-Party Libraries**: vendored libraries under `port/third_party/` (including SDL3, Zstd, stb_vorbis, bcdec, zlib, expat, tomlc17, mbedtls, miniupnpc, kcp, monocypher, opus, and musl-math) under their respective licenses.
+See [CREDITS.md](CREDITS.md) (also available in-game from **Main Menu -> CREDITS** and shipped as `OpenForge/credits.md`) for full traced-to-origin provenance covering **Mota-lev (SutlabSol)** (OpenForge), **OpenCE**, **GulchCE**, **bnunu/halo-1**, **punpckhdq/halo**, all borrowed libraries under `port/third_party/`, community Halo specs (OpenSauce, Chimera, Invader, Halo PC Restored), artwork ([AUTHORS.md](AUTHORS.md)), fonts, voice audio, and word lists.
 
 ## Licence
 
