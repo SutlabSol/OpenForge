@@ -56,6 +56,7 @@ extern void platform_translate_path(char const *request, char *buffer, unsigned 
 #include "openforge_lightmap.h"
 #include "openforge_profiles.h"
 #include "openforge_credits.h"
+#include "openforge_migrator.h"
 #include "openforge_blam_loader.h"
 
 #include <math.h>
@@ -1725,6 +1726,17 @@ int openforge_baker_cli_maybe_run(void)
 				if (!pass)
 				{
 					fprintf(stderr, "OPENFORGE CREDITS TEST FAIL\n");
+					exit(1);
+				}
+				exit(0);
+			}
+			if (strcmp(argv[i], "--openforge-migrate-test") == 0)
+			{
+				int pass = openforge_migrator_run_self_test();
+				free(copy);
+				if (!pass)
+				{
+					fprintf(stderr, "OPENFORGE MIGRATE TEST FAIL\n");
 					exit(1);
 				}
 				exit(0);

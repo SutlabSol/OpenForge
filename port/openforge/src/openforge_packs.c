@@ -14,6 +14,7 @@
 #include "openforge_ui_panels.h"
 #include "openforge_stock_index.h"
 #include "openforge_packs.h"
+#include "openforge_faberlive.h"
 #include "../../linux/game/mcc_cache.h"
 #include "../../linux/src/sha256.h"
 #include "../../linux/game/tag_schema.h"
@@ -29,6 +30,7 @@
 #ifdef _WIN32
 __declspec(dllimport) BOOL WINAPI FindClose(HANDLE hFindFile);
 __declspec(dllimport) BOOL WINAPI MoveFileExA(LPCSTR lpExistingFileName, LPCSTR lpNewFileName, DWORD dwFlags);
+__declspec(dllimport) DWORD WINAPI GetModuleFileNameA(HANDLE hModule, LPSTR lpFilename, DWORD nSize);
 #ifndef MOVEFILE_REPLACE_EXISTING
 #define MOVEFILE_REPLACE_EXISTING 0x00000001u
 #endif
@@ -304,16 +306,96 @@ static int pk_read_file(char const *path, uint8_t **out_buf, uint32_t *out_sz)
 	return 1;
 }
 
+char const *openforge_shared_root(void)
+{
+	static char s_root[512] = "";
+	char const *env_v;
+	char exe[512];
+	DWORD len;
+	char *sl;
+	char probe[540];
+
+	if (s_root[0])
+		return s_root;
+	env_v = getenv("HALO_FORGE_SHARED_ROOT");
+	if (env_v && env_v[0])
+	{
+		snprintf(s_root, sizeof(s_root), "%s", env_v);
+		return s_root;
+	}
+#ifdef _WIN32
+	len = GetModuleFileNameA(NULL, exe, (DWORD)sizeof(exe));
+	if (len > 0 && len < sizeof(exe))
+	{
+		sl = strrchr(exe, '\\');
+		if (sl)
+		{
+			*sl = '\0';
+			snprintf(probe, sizeof(probe), "%s\\..\\SharedForge", exe);
+			if (GetFileAttributesA(probe) != 0xFFFFFFFFUL)
+			{
+				snprintf(s_root, sizeof(s_root), "%s", probe);
+				return s_root;
+			}
+			snprintf(probe, sizeof(probe), "%s\\..\\..\\FaberOnline.exe", exe);
+			if (GetFileAttributesA(probe) != 0xFFFFFFFFUL)
+			{
+				snprintf(s_root, sizeof(s_root), "%s\\..\\SharedForge", exe);
+				CreateDirectoryA(s_root, NULL);
+				return s_root;
+			}
+			snprintf(probe, sizeof(probe), "%s\\..\\..\\FaberSuite.exe", exe);
+			if (GetFileAttributesA(probe) != 0xFFFFFFFFUL)
+			{
+				snprintf(s_root, sizeof(s_root), "%s\\..\\SharedForge", exe);
+				CreateDirectoryA(s_root, NULL);
+				return s_root;
+			}
+			snprintf(probe, sizeof(probe), "%s\\..\\..\\GAME MAPS", exe);
+			if (GetFileAttributesA(probe) != 0xFFFFFFFFUL)
+			{
+				snprintf(s_root, sizeof(s_root), "%s\\..\\SharedForge", exe);
+				CreateDirectoryA(s_root, NULL);
+				return s_root;
+			}
+			snprintf(probe, sizeof(probe), "%s\\..\\..\\SharedForge", exe);
+			if (GetFileAttributesA(probe) != 0xFFFFFFFFUL)
+			{
+				snprintf(s_root, sizeof(s_root), "%s", probe);
+				return s_root;
+			}
+			snprintf(probe, sizeof(probe), "%s\\SharedForge", exe);
+			if (GetFileAttributesA(probe) != 0xFFFFFFFFUL)
+			{
+				snprintf(s_root, sizeof(s_root), "%s", probe);
+				return s_root;
+			}
+		}
+	}
+#endif
+	if (GetFileAttributesA("SharedForge") != 0xFFFFFFFFUL)
+	{
+		snprintf(s_root, sizeof(s_root), "SharedForge");
+		return s_root;
+	}
+	snprintf(s_root, sizeof(s_root), "OpenForge");
+	return s_root;
+}
+
 static void pk_ensure_dirs(char const *cache_dir_opt)
 {
+	char const *sr = openforge_shared_root();
+	char sub[540];
 	if (cache_dir_opt && cache_dir_opt[0])
 	{
 		CreateDirectoryA(cache_dir_opt, NULL);
 		return;
 	}
+	CreateDirectoryA(sr, NULL);
+	snprintf(sub, sizeof(sub), "%s\\packs", sr); CreateDirectoryA(sub, NULL);
+	snprintf(sub, sizeof(sub), "%s\\cache", sr); CreateDirectoryA(sub, NULL);
+	snprintf(sub, sizeof(sub), "%s\\xbox_cache", sr); CreateDirectoryA(sub, NULL);
 	CreateDirectoryA("OpenForge", NULL);
-	CreateDirectoryA("OpenForge\\packs", NULL);
-	CreateDirectoryA("OpenForge\\cache", NULL);
 	CreateDirectoryA("OpenForge\\templates", NULL);
 	CreateDirectoryA("OpenForge\\exports", NULL);
 }
@@ -357,7 +439,17 @@ static void pk_parse_manifest_kv(char const *txt, uint32_t len, struct openforge
 
 static void pk_cache_paths(char const *cache_dir_opt, char *out_ofti, size_t sz1, char *out_oftp, size_t sz2)
 {
-	char const *dir = (cache_dir_opt && cache_dir_opt[0]) ? cache_dir_opt : "OpenForge\\cache";
+	char def_dir[540];
+	char const *dir;
+	if (cache_dir_opt && cache_dir_opt[0])
+	{
+		dir = cache_dir_opt;
+	}
+	else
+	{
+		snprintf(def_dir, sizeof(def_dir), "%s\\cache", openforge_shared_root());
+		dir = def_dir;
+	}
 	snprintf(out_ofti, sz1, "%s\\shared.ofti", dir);
 	snprintf(out_oftp, sz2, "%s\\shared.oftp", dir);
 }
@@ -1757,19 +1849,31 @@ void openforge_packs_scan(int force)
 	s_pk.pack_count = 0;
 	s_pk.entry_count = 0;
 
-	h = FindFirstFileA("OpenForge\\packs\\*.ofpack", &fd);
-	if (h != INVALID_HANDLE_VALUE)
 	{
-		do
+		char const *sr = openforge_shared_root();
+		char pat[540];
+		int pass;
+		for (pass = 0; pass < 2; pass++)
 		{
-			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+			char const *base = (pass == 0) ? sr : "OpenForge";
+			if (pass == 1 && _stricmp(sr, "OpenForge") == 0)
+				continue;
+			snprintf(pat, sizeof(pat), "%s\\packs\\*.ofpack", base);
+			h = FindFirstFileA(pat, &fd);
+			if (h != INVALID_HANDLE_VALUE)
 			{
-				char full[540], err[128];
-				snprintf(full, sizeof(full), "OpenForge\\packs\\%s", fd.cFileName);
-				pk_load_ofpack_internal(full, 2, NULL, err, sizeof(err));
+				do
+				{
+					if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+					{
+						char full[540], err[128];
+						snprintf(full, sizeof(full), "%s\\packs\\%s", base, fd.cFileName);
+						pk_load_ofpack_internal(full, 2, NULL, err, sizeof(err));
+					}
+				} while (FindNextFileA(h, &fd));
+				FindClose(h);
 			}
-		} while (FindNextFileA(h, &fd));
-		FindClose(h);
+		}
 	}
 	pk_scan_catalog_json();
 }
@@ -2084,7 +2188,8 @@ int openforge_packs_export_selection(
 	sha256_end(&sha, digest);
 	memcpy(buf + 64u, digest, 32u);
 
-	snprintf(full_path, sizeof(full_path), "OpenForge\\packs\\%s-v1.0.0.ofpack", pid);
+	pk_ensure_dirs(NULL);
+	snprintf(full_path, sizeof(full_path), "%s\\packs\\%s-v1.0.0.ofpack", openforge_shared_root(), pid);
 	f = fopen(full_path, "wb");
 	if (!f || fwrite(buf, 1, total_sz, f) != total_sz)
 	{
@@ -2099,6 +2204,7 @@ int openforge_packs_export_selection(
 	if (out_path && out_sz > 0) snprintf(out_path, out_sz, "%s", full_path);
 	openforge_packs_scan(1);
 	forge_runtime_reload_catalogs();
+	openforge_faberlive_record_event("pack_built", pid, (int)ent_cnt);
 	return 1;
 }
 

@@ -1111,14 +1111,40 @@ boolean synchronize_metadata_display_name_with_profile_name(
 
 								if (filename)
 								{
+									/* port: create fresh persistent storage when source save lacks it,
+									   and copy optional firefight_records.txt / settings.toml companions */
+									struct file_reference old_ps_ref;
 									*filename = 0;
 									csstrncat(old_persistent_storage_path,
 										game_state_get_persistent_storage_filename(), MAXIMUM_FILENAME_LENGTH);
 									old_persistent_storage_path[MAXIMUM_FILENAME_LENGTH] = 0;
 									_snprintf(new_persistent_storage_path, MAXIMUM_FILENAME_LENGTH, "%s%s",
 										save_game_directory, game_state_get_persistent_storage_filename());
-									success = (boolean)CopyFileA(
-										old_persistent_storage_path, new_persistent_storage_path, TRUE);
+									if (file_reference_create_from_path(&old_ps_ref, old_persistent_storage_path, FALSE) &&
+										file_exists(&old_ps_ref))
+									{
+										success = (boolean)CopyFileA(
+											old_persistent_storage_path, new_persistent_storage_path, TRUE);
+									}
+									else
+									{
+										game_state_create_persistent_storage(save_game_directory);
+										success = TRUE;
+									}
+									*filename = 0;
+									csstrncat(old_persistent_storage_path, "firefight_records.txt", MAXIMUM_FILENAME_LENGTH);
+									old_persistent_storage_path[MAXIMUM_FILENAME_LENGTH] = 0;
+									_snprintf(new_persistent_storage_path, MAXIMUM_FILENAME_LENGTH, "%s%s",
+										save_game_directory, "firefight_records.txt");
+									if (success == TRUE)
+										CopyFileA(old_persistent_storage_path, new_persistent_storage_path, TRUE);
+									*filename = 0;
+									csstrncat(old_persistent_storage_path, "settings.toml", MAXIMUM_FILENAME_LENGTH);
+									old_persistent_storage_path[MAXIMUM_FILENAME_LENGTH] = 0;
+									_snprintf(new_persistent_storage_path, MAXIMUM_FILENAME_LENGTH, "%s%s",
+										save_game_directory, "settings.toml");
+									if (success == TRUE)
+										CopyFileA(old_persistent_storage_path, new_persistent_storage_path, TRUE);
 								}
 								else
 								{

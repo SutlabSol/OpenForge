@@ -1221,9 +1221,21 @@ static int load_binary_cache_unchecked(char const *path)
 	return 1;
 }
 
+static void ofsi_shared_cache_path(char *out, size_t cap)
+{
+	char const *sr = openforge_shared_root();
+	if (_stricmp(sr, "OpenForge") == 0)
+		snprintf(out, cap, "%s", OFSI_CACHE_FILE);
+	else
+		snprintf(out, cap, "%s/stock_index_v1.bin", sr);
+}
+
 static int load_binary_cache(uint64_t fingerprint)
 {
-	if (!load_binary_cache_unchecked(OFSI_CACHE_FILE))
+	char shared_path[540];
+	ofsi_shared_cache_path(shared_path, sizeof(shared_path));
+	if (!load_binary_cache_unchecked(shared_path) &&
+		!load_binary_cache_unchecked(OFSI_CACHE_FILE))
 		return 0;
 	if (s_last_fingerprint != fingerprint)
 	{
@@ -1239,9 +1251,12 @@ static int load_binary_cache(uint64_t fingerprint)
 
 int openforge_stock_index_load_cached_only(void)
 {
+	char shared_path[540];
 	if (s_scanned)
 		return 1;
-	if (load_binary_cache_unchecked(OFSI_CACHE_FILE) ||
+	ofsi_shared_cache_path(shared_path, sizeof(shared_path));
+	if (load_binary_cache_unchecked(shared_path) ||
+		load_binary_cache_unchecked(OFSI_CACHE_FILE) ||
 		load_binary_cache_unchecked(OFSI_LEGACY_CACHE_FILE))
 	{
 		load_manual_binary_cache_and_merge();
@@ -1261,6 +1276,7 @@ static void write_binary_cache_and_dropships(uint64_t fingerprint, uint32_t flag
 	int i;
 
 #ifdef _WIN32
+	CreateDirectoryA(openforge_shared_root(), NULL);
 	CreateDirectoryA("OpenForge", NULL);
 	CreateDirectoryA("OpenForge/cached_tags", NULL);
 #endif
@@ -1290,7 +1306,13 @@ static void write_binary_cache_and_dropships(uint64_t fingerprint, uint32_t flag
 				hdr.flags = flags;
 				hdr.raw_bytes = (uint32_t)raw_sz;
 				hdr.comp_bytes = comp_sz;
-				f = (FILE *)forge_host_fopen(OFSI_CACHE_FILE, "wb");
+				{
+					char shared_path[540];
+					ofsi_shared_cache_path(shared_path, sizeof(shared_path));
+					f = (FILE *)forge_host_fopen(shared_path, "wb");
+					if (!f)
+						f = (FILE *)forge_host_fopen(OFSI_CACHE_FILE, "wb");
+				}
 				if (f)
 				{
 					fwrite(&hdr, 1, sizeof(hdr), f);

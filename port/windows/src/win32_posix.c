@@ -35,9 +35,56 @@ int crash_reporter_process(void);
 /* mcc_memory.c retains failures from before the log was available. */
 void mcc_memory_log_startup(void);
 
+#ifdef OPENFORGE_BUILD
+void openforge_migrator_run(void);
+
+static int openforge_parse_cmdline_and_cwd(void)
+{
+	const char *cmd = GetCommandLineA();
+	int is_cli_test = 0;
+	char path[MAX_PATH];
+	DWORD length = GetModuleFileNameA(NULL, path, sizeof(path));
+	char *slash = (length && length < sizeof(path)) ? strrchr(path, '\\') : NULL;
+
+	if (cmd && strstr(cmd, "--openforge-") != NULL)
+		is_cli_test = 1;
+	if (!is_cli_test && slash)
+	{
+		*slash = '\0';
+		SetCurrentDirectoryA(path);
+		*slash = '\\';
+	}
+	if (!cmd)
+		return is_cli_test;
+	while (*cmd)
+	{
+		char tok[256];
+		size_t n = 0;
+		BOOL quoted = FALSE;
+		while (*cmd == ' ' || *cmd == '\t') cmd++;
+		if (!*cmd) break;
+		while (*cmd && (quoted || (*cmd != ' ' && *cmd != '\t')))
+		{
+			if (*cmd == '"') quoted = !quoted;
+			else if (n + 1 < sizeof(tok)) tok[n++] = *cmd;
+			cmd++;
+		}
+		tok[n] = '\0';
+		if (_stricmp(tok, "--studio") == 0)
+			_putenv_s("HALO_OPENFORGE_STUDIO", "1");
+	}
+	return is_cli_test;
+}
+#endif
+
 __attribute__((constructor))
 static void windows_startup(void)
 {
+#ifdef OPENFORGE_BUILD
+	int of_cli_test = openforge_parse_cmdline_and_cwd();
+	if (!of_cli_test && !crash_reporter_process())
+		openforge_migrator_run();
+#endif
 	/* files are binary unless opened otherwise, as on the Xbox (the C
 	runtime's default text mode would translate line ends) */
 	_set_fmode(_O_BINARY);

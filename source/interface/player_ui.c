@@ -142,6 +142,12 @@ symbols in this file:
 
 /* ---------- headers */
 
+/* port: std headers for FaberOnline gamertag sync */
+#include <ctype.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+
 #include "cseries/cseries.h"
 #include "cseries/errors.h"
 #include "game/game.h"
@@ -225,6 +231,8 @@ static void clear_profile_edit_data(
 /* ---------- globals */
 
 static long player1_last_used_profile_index = NONE;
+/* port: cache load state for last-used P1 profile lookup */
+static boolean player1_last_used_profile_loaded = FALSE;
 struct player_ui_globals player_ui_globals = { 0 };
 /* port: the PC options (game_engine.h) of the gametype being edited, as
 edit_profile's variant, and of the multiplayer gametype */
@@ -685,12 +693,38 @@ void player_ui_set_single_player_local_player_controller(
 long player_ui_get_player1_last_used_profile_index(
 	void)
 {
-	if (!player1_profile_path[0] &&
-		saved_game_file_retrieve_player1_last_used_profile_directory(
-			player1_profile_path))
+	/* port: load last-used P1 profile once, falling back to first writable profile */
+	if (!player1_last_used_profile_loaded)
 	{
-		player1_last_used_profile_index = saved_game_file_find_profile_index_for_directory_path(
-			player1_profile_path, _saved_game_file_type_player_profile);
+		player1_last_used_profile_loaded = TRUE;
+		if (!player1_profile_path[0] &&
+			saved_game_file_retrieve_player1_last_used_profile_directory(
+				player1_profile_path))
+		{
+			player1_last_used_profile_index = saved_game_file_find_profile_index_for_directory_path(
+				player1_profile_path, _saved_game_file_type_player_profile);
+		}
+		if (player1_last_used_profile_index == NONE)
+		{
+			long indices[32];
+			word count = 32;
+			word i;
+
+			player_profiles_enumerate_available_to_local_player_index(NONE, &count, indices, FALSE);
+			for (i = 0; i < count; i++)
+			{
+				if ((unsigned long)indices[i] & 0x80000000UL)
+				{
+					player1_last_used_profile_index = indices[i];
+					if (player_profile_get_enclosing_directory_path(indices[i], player1_profile_path) &&
+						player1_profile_path[0])
+					{
+						saved_game_file_remember_player1_last_used_profile_directory(player1_profile_path);
+					}
+					break;
+				}
+			}
+		}
 	}
 	return player1_last_used_profile_index;
 }
@@ -761,24 +795,209 @@ boolean player_ui_edit_profile_is_default_profile(
 void player_ui_remember_player1_profile(
 	boolean save)
 {
-	if (player1_last_used_profile_index != player_ui_globals.local_players[0].active_profile_index)
-	{
-		if (player_ui_globals.local_players[0].active_profile_index==NONE ||
-			!player_profile_get_enclosing_directory_path(
-				player_ui_globals.local_players[0].active_profile_index,
-				player1_profile_path))
-		{
-			error(_error_silent, "player 1 has no active player profile assigned");
-		}
+	/* port: wait for any pending profile write and handle NONE P1 index safely */
+	long active_idx = player_ui_globals.local_players[0].active_profile_index;
 
-		player1_last_used_profile_index = player_ui_globals.local_players[0].active_profile_index;
+	if (active_idx == NONE)
+	{
+		error(_error_silent, "player 1 has no active player profile assigned");
+		player1_last_used_profile_index = NONE;
+		player1_profile_path[0] = 0;
+		return;
 	}
+
+	player_profile_wait_for_pending_write();
+	if (!player_profile_get_enclosing_directory_path(active_idx, player1_profile_path))
+	{
+		error(_error_silent, "player 1 active profile directory lookup failed");
+	}
+	player1_last_used_profile_index = active_idx;
+	player1_last_used_profile_loaded = TRUE;
 
 	if (save && player1_profile_path[0])
 		saved_game_file_remember_player1_last_used_profile_directory(
 			player1_profile_path);
 
 	return;
+}
+
+/* port: optional FaberOnline Hub / Lite DLL gamertag sync onto P1 profile */
+static boolean player_ui_wide_names_equal_ci(
+	wchar_t const *a,
+	wchar_t const *b)
+{
+	if (!a || !b)
+		return FALSE;
+	while (*a && *b)
+	{
+		wchar_t ca = *a++;
+		wchar_t cb = *b++;
+		if (ca >= L'A' && ca <= L'Z') ca = (wchar_t)(ca + 32);
+		if (cb >= L'A' && cb <= L'Z') cb = (wchar_t)(cb + 32);
+		if (ca != cb)
+			return FALSE;
+	}
+	return *a == 0 && *b == 0;
+}
+
+static void player_ui_read_desired_faberlive_name(
+	char *out_name,
+	size_t cap)
+{
+	char const *env_prof;
+	char const *env_file;
+
+	if (!out_name || !cap)
+		return;
+	out_name[0] = 0;
+	env_prof = getenv("HALO_FABER_PROFILE_NAME");
+	if (!env_prof || !env_prof[0])
+		env_prof = getenv("HALO_FABER_GAMERTAG");
+	if (env_prof && env_prof[0])
+	{
+		snprintf(out_name, cap, "%s", env_prof);
+		return;
+	}
+	env_file = getenv("HALO_FABER_PROFILE_FILE");
+	if (env_file && env_file[0])
+	{
+		extern FILE *platform_fopen_host(char const *path, char const *mode);
+		FILE *fp = platform_fopen_host(env_file, "r");
+		if (fp)
+		{
+			char line[160];
+			while (fgets(line, sizeof(line), fp))
+			{
+				if (!strncmp(line, "gamertag=", 9))
+				{
+					size_t ln = strlen(line);
+					while (ln > 0 && (line[ln - 1] == '\r' || line[ln - 1] == '\n'))
+						line[--ln] = 0;
+					if (line[9])
+						snprintf(out_name, cap, "%s", line + 9);
+					break;
+				}
+			}
+			fclose(fp);
+		}
+	}
+#ifdef OPENFORGE_BUILD
+	if (!out_name[0])
+	{
+		extern int openforge_faberlive_get_gamertag(char *out_buf, size_t cap);
+		openforge_faberlive_get_gamertag(out_name, cap);
+	}
+#endif
+}
+
+void player_ui_sync_faberlive_profile(
+	void)
+{
+	static boolean synced = FALSE;
+	char raw_name[64];
+	char cleaned_a[MAXIMUM_PLAYER_PROFILE_NAME_LENGTH];
+	wchar_t desired_w[MAXIMUM_PLAYER_PROFILE_NAME_LENGTH];
+	long indices[32];
+	word count = 32;
+	word valid_count = 0;
+	word i;
+	long target_idx = NONE;
+	struct player_profile prof;
+
+	if (synced)
+		return;
+	synced = TRUE;
+
+	player_ui_read_desired_faberlive_name(raw_name, sizeof(raw_name));
+	if (!raw_name[0])
+	{
+		long last_idx = player_ui_get_player1_last_used_profile_index();
+		if (last_idx != NONE &&
+			player_ui_get_active_player_profile_index(0) == NONE &&
+			player_profile_get(last_idx, &prof))
+		{
+			player_ui_set_active_player_profile(0, last_idx, &prof);
+			player_ui_remember_player1_profile(TRUE);
+		}
+		return;
+	}
+
+	{
+		char const *p = raw_name;
+		unsigned long len = 0;
+		while (*p && (*p == ' ' || *p == '\t'))
+			p++;
+		while (*p && len + 1 < MAXIMUM_PLAYER_PROFILE_NAME_LENGTH)
+		{
+			unsigned char ch = (unsigned char)*p++;
+			if (ch >= 0x20 && ch <= 0x7E)
+				cleaned_a[len++] = (char)ch;
+		}
+		while (len > 0 && cleaned_a[len - 1] == ' ')
+			len--;
+		cleaned_a[len] = 0;
+		if (!cleaned_a[0])
+		{
+			snprintf(cleaned_a, sizeof(cleaned_a), "%s", "Spartan");
+			len = (unsigned long)strlen(cleaned_a);
+		}
+		for (i = 0; i < (word)len && i + 1 < MAXIMUM_PLAYER_PROFILE_NAME_LENGTH; i++)
+			desired_w[i] = (wchar_t)(unsigned char)cleaned_a[i];
+		desired_w[i] = 0;
+	}
+
+	player_profiles_enumerate_available_to_local_player_index(NONE, &count, indices, FALSE);
+	for (i = 0; i < count; i++)
+	{
+		if ((unsigned long)indices[i] & 0x80000000UL)
+			indices[valid_count++] = indices[i];
+	}
+
+	for (i = 0; i < valid_count; i++)
+	{
+		if (player_profile_get(indices[i], &prof) &&
+			player_ui_wide_names_equal_ci(prof.player_name, desired_w))
+		{
+			player_ui_set_active_player_profile(0, indices[i], &prof);
+			player_ui_remember_player1_profile(TRUE);
+			return;
+		}
+	}
+
+	if (valid_count > 0)
+	{
+		long last_idx = player_ui_get_player1_last_used_profile_index();
+		for (i = 0; i < valid_count; i++)
+		{
+			if (indices[i] == last_idx)
+			{
+				target_idx = last_idx;
+				break;
+			}
+		}
+		if (target_idx == NONE)
+			target_idx = indices[0];
+		if (player_profile_get(target_idx, &prof))
+		{
+			csmemset(prof.player_name, 0, sizeof(prof.player_name));
+			ustrncpy(prof.player_name, desired_w, MAXIMUM_PLAYER_PROFILE_NAME_LENGTH - 1);
+			prof.player_name[MAXIMUM_PLAYER_PROFILE_NAME_LENGTH - 1] = 0;
+			player_profile_save_synchronous(target_idx, &prof);
+			if (player_profile_get(target_idx, &prof))
+			{
+				player_ui_set_active_player_profile(0, target_idx, &prof);
+				player_ui_remember_player1_profile(TRUE);
+				return;
+			}
+		}
+	}
+
+	target_idx = player_profile_new(0, desired_w);
+	if (target_idx != NONE && player_profile_get(target_idx, &prof))
+	{
+		player_ui_set_active_player_profile(0, target_idx, &prof);
+		player_ui_remember_player1_profile(TRUE);
+	}
 }
 
 void player_ui_begin_editing_profile(
@@ -860,7 +1079,8 @@ boolean player_ui_save_profile(
 				error(_error_silent, "### WARNING: saving player profile even though it hasn't been changed");
 			}
 
-			player_profile_save(
+			/* port: save synchronously and keep player1 last-used profile remembered */
+			player_profile_save_synchronous(
 				player_ui_globals.edit_profile_index,
 				&player_ui_globals.edit_profile.current.player);
 			/* port: a local player playing with the profile gets its
@@ -868,6 +1088,7 @@ boolean player_ui_save_profile(
 			inversion), not when the profile is next chosen */
 			{
 				short local_player_index;
+				boolean matched_p1 = FALSE;
 
 				for (local_player_index = 0; local_player_index < MAXIMUM_NUMBER_OF_LOCAL_PLAYERS; local_player_index++)
 				{
@@ -878,8 +1099,20 @@ boolean player_ui_save_profile(
 							local_player_index,
 							player_ui_globals.edit_profile_index,
 							&player_ui_globals.edit_profile.current.player);
+						if (local_player_index == 0)
+							matched_p1 = TRUE;
 					}
 				}
+				if (!matched_p1 && player_ui_globals.local_players[0].active_profile_index == NONE)
+				{
+					player_ui_set_active_player_profile(
+						0,
+						player_ui_globals.edit_profile_index,
+						&player_ui_globals.edit_profile.current.player);
+					matched_p1 = TRUE;
+				}
+				if (matched_p1)
+					player_ui_remember_player1_profile(TRUE);
 			}
 			result = TRUE;
 			break;
@@ -1372,6 +1605,12 @@ void player_ui_saved_game_file_removed(
 	player1_last_used_profile_index = saved_game_file_index_after_removal(
 		player1_last_used_profile_index,
 		removed_index);
+	/* port: clear cached P1 path when the remembered profile is removed */
+	if (player1_last_used_profile_index == NONE)
+	{
+		player1_last_used_profile_loaded = FALSE;
+		player1_profile_path[0] = 0;
+	}
 
 	return;
 }

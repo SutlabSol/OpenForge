@@ -700,6 +700,11 @@ FILE *_fdopen(int handle, const char *mode)
 	return fdopen(handle, mode);
 }
 
+FILE *platform_fopen_host(const char *path, const char *mode)
+{
+	return fopen(path, mode);
+}
+
 int _fileno(FILE *stream)
 {
 	return fileno(stream);

@@ -8979,10 +8979,18 @@ static int32_t s_cw_door_idx = -1;
 static int s_cw_tvol = 0;
 static int s_cw_enc = 0;
 
+static int of_studio_only(void)
+{
+	char const *s = getenv("HALO_OPENFORGE_STUDIO");
+	return (s && strcmp(s, "1") == 0) ? 1 : 0;
+}
+
 void openforge_coop_wiring_open(void)
 {
 	s_cw_row = 0;
 	s_cw_scroll = 0;
+	if (of_studio_only() && s_cw_tab == 0)
+		s_cw_tab = 1;
 	g_forge.active_modal = _forge_modal_coop_wiring;
 }
 
@@ -9241,8 +9249,8 @@ static void forge_coop_wiring_input(int up, int down, int left, int right, int t
 		g_forge.active_modal = _forge_modal_none;
 		return;
 	}
-	if (tab_prev) { s_cw_tab = (s_cw_tab + 4) % 5; s_cw_row = 0; s_cw_scroll = 0; }
-	if (tab_next) { s_cw_tab = (s_cw_tab + 1) % 5; s_cw_row = 0; s_cw_scroll = 0; }
+	if (tab_prev) { s_cw_tab = (s_cw_tab + 4) % 5; if (of_studio_only() && s_cw_tab == 0) s_cw_tab = 4; s_cw_row = 0; s_cw_scroll = 0; }
+	if (tab_next) { s_cw_tab = (s_cw_tab + 1) % 5; if (of_studio_only() && s_cw_tab == 0) s_cw_tab = 1; s_cw_row = 0; s_cw_scroll = 0; }
 	rows = cw_tab_rows(s_cw_tab);
 	if (up) s_cw_row = (s_cw_row + rows - 1) % rows;
 	if (down) s_cw_row = (s_cw_row + 1) % rows;
@@ -9407,7 +9415,9 @@ static void forge_coop_wiring_draw(short wx0, short wy0, short wx1, short wy1, l
 	int r, vis, first_row = 0, rows = cw_tab_rows(s_cw_tab);
 
 	of_panel_compute_layout(wx0, wy0, wx1, wy1, OF_PANEL_CENTER_BROWSER, 5, 0, 1, &lay);
-	of_panel_draw_frame(&lay, font_index, "CO-OP PERMS & MISSION WIRING [F11]", NULL, s_cw_tabs, s_cw_tab,
+	of_panel_draw_frame(&lay, font_index,
+		of_studio_only() ? "MAP STUDIO WIRING & LOGIC [F11]" : "CO-OP PERMS & MISSION WIRING [F11]",
+		NULL, s_cw_tabs, s_cw_tab,
 		NULL, footer_str);
 	openforge_ui_draw_str_box(0, font_index, (short)(lay.subbar_rect.x0 + 8), lay.subbar_rect.y0,
 		(short)(lay.subbar_rect.x1 - 8), lay.subbar_rect.y1, 0,
@@ -10475,6 +10485,8 @@ void forge_3d_update(float dt)
 	}
 
 	cur_f1 = forge_action_down(FORGE_BIND_TOGGLE_MODE);
+	if (GetAsyncKeyState(0x12) & 0x8000) /* Alt+F1 opens FaberOnline Guide/Overlay, never Monitor Mode */
+		cur_f1 = 0;
 	cur_f2 = forge_action_down(FORGE_BIND_PALETTE);
 	cur_f4 = forge_action_down(FORGE_BIND_THIRD_PERSON);
 	cur_f5 = forge_action_down(FORGE_BIND_QUICK_SAVE);

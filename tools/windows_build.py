@@ -476,6 +476,8 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
             elif source.name == "openforge_profiles_io.c":
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
+            elif source.name in ("faber_lite_loader.c", "openforge_migrator.c"):
+                add_object(source, f"{win32_cflags} -I{OPENFORGE_DIR / 'include'}")
             elif source.name == "openforge_zstd.c":
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'} -Iport/third_party/zstd/lib -Iport/third_party/zstd/lib/common -w")
             else:
@@ -590,5 +592,13 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     data_stamp = BUILD / "openforge_data.stamp"
     asset_inputs = sorted(p for p in (OPENFORGE_DIR / "assets").rglob("*") if p.is_file()) if (OPENFORGE_DIR / "assets").is_dir() else []
     n.build(outputs=data_stamp, rule="openforge_stage_data", inputs=asset_inputs)
-    n.build(outputs="windows", rule="phony", inputs=[output, sdl_dll, brokers, masters, timer, data_stamp])
+    win_targets = [output, sdl_dll, brokers, masters, timer, data_stamp]
+    faber_lite_src = Path(os.environ.get("FABERONLINE_LITE_DLL", ""))
+    if not faber_lite_src.is_file():
+        faber_lite_src = Path("../FaberSuite/build/windows/FaberOnlineLite.dll")
+    if faber_lite_src.is_file():
+        faber_lite_dst = BUILD / "FaberOnlineLite.dll"
+        n.build(outputs=faber_lite_dst, rule="windows_copy", inputs=faber_lite_src)
+        win_targets.append(faber_lite_dst)
+    n.build(outputs="windows", rule="phony", inputs=win_targets)
     n.newline()

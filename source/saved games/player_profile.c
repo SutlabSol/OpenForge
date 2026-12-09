@@ -542,6 +542,20 @@ void player_profiles_initialize(
 	return;
 }
 
+/* port: join any background profile write thread before reusing player_profile_globals */
+void player_profile_wait_for_pending_write(
+	void)
+{
+	if (player_profile_globals.thread)
+	{
+		while (!thread_has_exited(player_profile_globals.thread))
+		{
+		}
+		dispose_thread(player_profile_globals.thread);
+		player_profile_globals.thread = NULL;
+	}
+}
+
 void player_profile_save(
 	long player_profile_index,
 	struct player_profile *profile)
@@ -554,6 +568,15 @@ void player_profile_save(
 	}
 
 	return;
+}
+
+/* port: save profile and wait synchronously for completion */
+void player_profile_save_synchronous(
+	long player_profile_index,
+	struct player_profile *profile)
+{
+	player_profile_save(player_profile_index, profile);
+	player_profile_wait_for_pending_write();
 }
 
 void player_profile_save_last_level_played(

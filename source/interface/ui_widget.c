@@ -5179,6 +5179,8 @@ static unsigned long __stdcall filesystem_initialization_thread_proc(
 
 		playlist_profiles_enumerate_available_to_local_player_index(NONE, &number_of_profiles, &profile_index);
 		player_profiles_enumerate_available_to_local_player_index(NONE, &number_of_profiles, &profile_index, TRUE);
+		/* port: sync active P1 profile with FaberOnline or remembered local profile */
+		player_ui_sync_faberlive_profile();
 		player_ui_get_player1_last_used_profile_index();
 	}
 

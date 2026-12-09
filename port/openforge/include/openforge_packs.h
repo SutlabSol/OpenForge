@@ -156,6 +156,7 @@ int openforge_shared_pool_ingest_donor_tags_ex(
 	openforge_ingest_progress_fn progress_cb,
 	void *progress_user);
 void openforge_shared_pool_flush(char const *cache_dir_opt);
+char const *openforge_shared_root(void);
 
 int openforge_packs_count(void);
 struct openforge_pack_info const *openforge_packs_get(int index);

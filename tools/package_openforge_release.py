@@ -2,6 +2,8 @@
 """Packages Windows OpenForge release archives (side-by-side OpenCE add-on and standalone) with strict manifest verification."""
 
 import argparse
+import os
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -52,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.13.0"
+    return "1.14.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -70,6 +72,11 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.14.0:\n"
+        "- FaberOnline v3.0.0 Lite SDK Integration (FaberOnlineLite.dll): loads FaberOnlineLite.dll on demand when launched standalone for [F1] Main Menu / [Alt+F1] in-game Guide, Account sync, and telemetry while running 100% cleanly offline when signed out or when the DLL is absent; stays dormant under FaberOnline (HALO_FABERLIVE_OVERLAY=1) and forwards [Alt+F1] overlay events to the host hub\n"
+        "- SharedForge Interoperability & Profile/Binary-I/O Fixes: shares SharedForge (packs/, xbox_cache/, stock_index_v1.bin) via HALO_FORGE_SHARED_ROOT when hosted while cleanly falling back to OpenForge/ standalone; enforces strict standalone map-root precedence (HALO_DATA_ROOT -> <exe_dir>\\maps -> GAME MAPS fallback), O_BINARY file flags, synchronous profile writes, and FaberOnline gamertag profile sync\n"
+        "- GitHub Self-Updater Targeting SutlabSol/OpenForge: checks SemVer releases with OpenForge-windows-standalone.zip, honors HALO_UPDATE_AUTO=false and HALO_DISABLE_SELF_UPDATE=1, supports nested OpenForge/ updates, and protects sibling vanilla OpenCE files when co-located\n"
+        "- Standalone Directory Auto-Migrator: automatically migrates legacy OpenForge_data/ and stray root packs/*.ofpack into OpenForge/ at startup using atomic MoveFileExA (with cross-volume verification), collision backups (*.pre_v2.bak), OpenForge/layout_version.txt, and OpenForge/migration_v2.log while never modifying HALO_DATA_ROOT or existing projects/maps/saves\n\n"
         "New in v1.13.0:\n"
         "- Main Menu Credits & Provenance Viewer: added a Main Menu CREDITS button with category tabs (All Credits, Core & Halo, Libraries, Art & Audio), smooth auto-scroll, and keyboard/gamepad/mouse-wheel scrolling\n"
         "- Traced Author Attribution (CREDITS.md & OpenForge/credits.md): traced OpenForge, OpenCE, GulchCE, bnunu/halo-1, punpckhdq/halo, vendored third-party libraries (zstd, bcdec, stb_vorbis, stb_truetype, zlib, tomlc17, monocypher, SDL3, musl-math, expat, opus, kcp, mbedtls, miniupnpc, jsmn, SMAA, GT7, LZMA, DualSense/TriggerEffectGenerator), community Halo reverse-engineering specs (OpenSauce, Chimera, Invader, Halo PC Restored), artwork, fonts, voice clips, and word lists back to their original authors and exact modules\n\n"
@@ -263,11 +270,26 @@ def _resolve_runtime_file(name: str, fallback: Path) -> Path:
     raise FileNotFoundError(f"Missing required standalone runtime file: {built} (or {fallback})")
 
 
+def _resolve_faber_lite_dll() -> Path:
+    candidates = [BUILD_WIN / "FaberOnlineLite.dll"]
+    env_dll = os.environ.get("FABERONLINE_LITE_DLL", "").strip()
+    if env_dll:
+        candidates.append(Path(env_dll))
+    candidates.append(ROOT.parent / "FaberSuite/build/windows/FaberOnlineLite.dll")
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(
+        "Missing required FaberOnlineLite.dll (checked build/windows, FABERONLINE_LITE_DLL, ../FaberSuite/build/windows)"
+    )
+
+
 def build_standalone_zip(out_zip: Path) -> None:
     exe_path, markers = _resolve_core_inputs()
     sdl_dll = BUILD_WIN / "SDL3.dll"
     if not sdl_dll.is_file():
         raise FileNotFoundError(f"Missing required runtime DLL: {sdl_dll}")
+    faber_lite_dll = _resolve_faber_lite_dll()
     brokers = _resolve_runtime_file("brokers.txt", ROOT / "port/assets/network/brokers.txt")
     masters = _resolve_runtime_file("masters.txt", ROOT / "port/assets/network/masters.txt")
     talking_timer = BUILD_WIN / "talking-timer.bin"
@@ -296,6 +318,7 @@ def build_standalone_zip(out_zip: Path) -> None:
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.write(exe_path, "OpenForge.exe")
         zf.write(sdl_dll, "SDL3.dll")
+        zf.write(faber_lite_dll, "FaberOnlineLite.dll")
         zf.write(brokers, "brokers.txt")
         zf.write(masters, "masters.txt")
         zf.write(talking_timer, "talking-timer.bin")
@@ -307,10 +330,11 @@ def build_standalone_zip(out_zip: Path) -> None:
     with zipfile.ZipFile(out_zip, "r") as zf:
         names = set(zf.namelist())
         _verify_openforge_runtime_tree(names)
-        for req in ("SDL3.dll", "brokers.txt", "masters.txt", "talking-timer.bin", "talking-timer-voice-LICENSE.txt", "README.md", "LICENSE", "AUTHORS.md", "CREDITS.md"):
+        for req in ("SDL3.dll", "FaberOnlineLite.dll", "brokers.txt", "masters.txt", "talking-timer.bin", "talking-timer-voice-LICENSE.txt", "README.md", "LICENSE", "AUTHORS.md", "CREDITS.md"):
             assert req in names, f"Standalone archive missing {req}"
         forbidden_present = sorted(names & FORBIDDEN_STANDALONE_ENTRIES)
         assert not forbidden_present, f"Standalone archive contains forbidden files: {forbidden_present}"
+        assert not any("nameplates/" in n.lower() for n in names), "Standalone archive must not bundle nameplates/ PNGs"
         leaked_user = sorted(n for n in names if n.startswith(FORBIDDEN_USER_PREFIXES))
         assert not leaked_user, f"Standalone archive leaked user/map files: {leaked_user}"
         bad = zf.testzip()
@@ -332,10 +356,18 @@ def main() -> None:
         if args.out is not None:
             ap.error("--out cannot be used with --both")
         build_release_zip(BUILD_WIN / f"OpenForge-v{ver}-windows-x86.zip")
-        build_standalone_zip(BUILD_WIN / f"OpenForge-v{ver}-windows-x86-standalone.zip")
+        standalone_ver = BUILD_WIN / f"OpenForge-v{ver}-windows-x86-standalone.zip"
+        standalone_alias = BUILD_WIN / "OpenForge-windows-standalone.zip"
+        build_standalone_zip(standalone_ver)
+        shutil.copyfile(standalone_ver, standalone_alias)
+        print(f"Created stable FaberOnline Downloads alias: {standalone_alias}")
     elif args.standalone:
         out_zip = args.out or (BUILD_WIN / f"OpenForge-v{ver}-windows-x86-standalone.zip")
         build_standalone_zip(out_zip)
+        if args.out is None:
+            standalone_alias = BUILD_WIN / "OpenForge-windows-standalone.zip"
+            shutil.copyfile(out_zip, standalone_alias)
+            print(f"Created stable FaberOnline Downloads alias: {standalone_alias}")
     else:
         out_zip = args.out or (BUILD_WIN / f"OpenForge-v{ver}-windows-x86.zip")
         build_release_zip(out_zip)

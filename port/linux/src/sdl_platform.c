@@ -135,6 +135,12 @@ void dsound_sdl_output_device_check(void);
 /* updater.c's: the desktop self-updater */
 void updater_start(void);
 void updater_poll(SDL_Window *window);
+#if defined(OPENFORGE_BUILD) && defined(_WIN32)
+void openforge_faberlive_init(void);
+void openforge_faberlive_poll(void);
+int openforge_faberlive_open_guide(int initial_tab);
+int forge_is_main_menu_active(void);
+#endif
 #ifndef HALO_GLES
 /* the windows' icon, a PNG (tools/embed_assets.py, from port/assets/icon) */
 extern const unsigned int platform_window_icon[];
@@ -315,6 +321,9 @@ BOOL platform_sdl_initialize(void)
 	if (!halo_server_mode())
 	{
 		updater_start();
+#if defined(OPENFORGE_BUILD) && defined(_WIN32)
+		openforge_faberlive_init();
+#endif
 		/* (a player's public game on the master servers too, with a
 		publisher key: server_master.c) */
 		server_master_start_host();
@@ -2344,6 +2353,9 @@ void platform_pump_events(void)
 #if !defined(HALO_ANDROID) && !defined(HALO_WEB)
 	BOOL mouse_needs_warp = FALSE;
 #endif
+#if defined(OPENFORGE_BUILD) && defined(_WIN32)
+	int open_faber_guide = 0;
+#endif
 	static int null_renderer = -1;
 
 	if (!platform_window)
@@ -2363,6 +2375,9 @@ void platform_pump_events(void)
 #endif
 #ifndef HALO_ANDROID
 	updater_poll(platform_window);
+#if defined(OPENFORGE_BUILD) && defined(_WIN32)
+	openforge_faberlive_poll();
+#endif
 	/* (Settings > Audio's output device, as it changes: dsound_sdl.c) */
 	dsound_sdl_output_device_check();
 #endif
@@ -2391,6 +2406,18 @@ void platform_pump_events(void)
 			exit(EXIT_SUCCESS);
 		case SDL_EVENT_KEY_DOWN:
 		case SDL_EVENT_KEY_UP:
+#if defined(OPENFORGE_BUILD) && defined(_WIN32)
+			/* [F1] on the Main Menu and [Alt+F1] everywhere open the FaberOnline Guide/Overlay
+			   without stealing in-game [F1] Forge Monitor/Player Mode toggle. */
+			if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
+				binding_capture != _binding_capture_waiting &&
+				event.key.scancode == SDL_SCANCODE_F1 && !halo_server_mode() &&
+				((event.key.mod & SDL_KMOD_ALT) != 0 || forge_is_main_menu_active()))
+			{
+				open_faber_guide = 1;
+				break;
+			}
+#endif
 			if (event.key.scancode < SDL_SCANCODE_COUNT)
 			{
 				input_state.keys[event.key.scancode] = event.key.down;
@@ -2428,6 +2455,18 @@ void platform_pump_events(void)
 				platform_window_set_fullscreen(!platform_window_fullscreen());
 			}
 #endif
+			if (event.key.down && !event.key.repeat &&
+				(event.key.scancode == SDL_SCANCODE_F9 || event.key.scancode == SDL_SCANCODE_F6) &&
+				!halo_server_mode())
+			{
+				const char *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
+				if (ext_lp && strcmp(ext_lp, "1") == 0)
+				{
+					pthread_mutex_unlock(&input_lock);
+					platform_log("F9: returning to FaberOnline");
+					exit(EXIT_SUCCESS);
+				}
+			}
 			break;
 		case SDL_EVENT_MOUSE_MOTION:
 #ifndef HALO_ANDROID
@@ -2709,6 +2748,10 @@ void platform_pump_events(void)
 	}
 #endif
 	pthread_mutex_unlock(&input_lock);
+#if defined(OPENFORGE_BUILD) && defined(_WIN32)
+	if (open_faber_guide)
+		openforge_faberlive_open_guide(0);
+#endif
 	/* a DualSense's adaptive triggers, lightbar and player lights: what
 	changed since the last frame (dualsense.c) */
 	dualsense_frame();

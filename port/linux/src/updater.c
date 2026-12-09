@@ -56,7 +56,16 @@ update.h's: posix_update.c on Linux, win32_update.c on Windows.
 #endif
 #define UPDATE_ASSET "halo-" UPDATE_PLATFORM "-" HALO_BUILD_FLAVOR ".zip"
 #define UPDATE_DIRECTORY "update.partial"
+#ifdef OPENFORGE_BUILD
+#include "openforge_version.h"
+#undef UPDATE_REPOSITORY
+#define UPDATE_REPOSITORY "SutlabSol/OpenForge"
+#undef UPDATE_ASSET
+#define UPDATE_ASSET "OpenForge-windows-standalone.zip"
+#define MAXIMUM_UPDATE_FILES 128
+#else
 #define MAXIMUM_UPDATE_FILES 32
+#endif
 /* the most a download may be: GitHub's answer about the latest release, a
 release's zip (about 30 MB) */
 #define MAXIMUM_CHECK_SIZE (1024ULL * 1024)
@@ -79,18 +88,168 @@ static long updater_latest_network_version;
 static long updater_release_network_version;
 static char updater_directory[1024];
 static char updater_executable[1024];
+#ifdef OPENFORGE_BUILD
+static char updater_latest_tag[64];
+#endif
 
 /* ---------- paths */
 
 static void updater_path(char *path, size_t size, const char *name)
 {
 	snprintf(path, size, "%s" PATH_SEPARATOR "%s", updater_directory, name);
+#ifdef OPENFORGE_BUILD
+	{
+		size_t i;
+		for (i = 0; path[i]; i++)
+		{
+			if (path[i] == '/')
+				path[i] = PATH_SEPARATOR[0];
+		}
+	}
+#endif
 }
 
 static void updater_partial_path(char *path, size_t size, const char *name)
 {
 	snprintf(path, size, "%s" PATH_SEPARATOR UPDATE_DIRECTORY PATH_SEPARATOR "%s", updater_directory, name);
+#ifdef OPENFORGE_BUILD
+	{
+		size_t i;
+		for (i = 0; path[i]; i++)
+		{
+			if (path[i] == '/')
+				path[i] = PATH_SEPARATOR[0];
+		}
+	}
+#endif
 }
+
+#ifdef OPENFORGE_BUILD
+static int of_env_is_truthy(const char *name)
+{
+	const char *v = getenv(name);
+
+	if (!v || !v[0])
+		return 0;
+	if (!SDL_strcasecmp(v, "0") || !SDL_strcasecmp(v, "false") ||
+		!SDL_strcasecmp(v, "no") || !SDL_strcasecmp(v, "off"))
+	{
+		return 0;
+	}
+	return 1;
+}
+
+static int of_parse_semver(const char *tag, int *out_maj, int *out_min, int *out_pat)
+{
+	const char *p = tag;
+	char *end = NULL;
+	long maj, min, pat = 0;
+
+	if (!p)
+		return 0;
+	if (*p == 'v' || *p == 'V')
+		p++;
+	if (*p < '0' || *p > '9')
+		return 0;
+	maj = strtol(p, &end, 10);
+	if (!end || *end != '.')
+		return 0;
+	p = end + 1;
+	if (*p < '0' || *p > '9')
+		return 0;
+	min = strtol(p, &end, 10);
+	if (end && *end == '.')
+	{
+		p = end + 1;
+		if (*p < '0' || *p > '9')
+			return 0;
+		pat = strtol(p, &end, 10);
+	}
+	if (maj < 0 || min < 0 || pat < 0)
+		return 0;
+	*out_maj = (int)maj;
+	*out_min = (int)min;
+	*out_pat = (int)pat;
+	return 1;
+}
+
+static void of_ensure_parent_dirs(const char *file_path)
+{
+	char buf[1200];
+	size_t i, start;
+
+	snprintf(buf, sizeof(buf), "%s", file_path);
+	start = strlen(updater_directory);
+	for (i = start; buf[i]; i++)
+	{
+		if ((buf[i] == '/' || buf[i] == '\\') && i > 0)
+		{
+			char saved = buf[i];
+			buf[i] = '\0';
+			update_make_directory(buf);
+			buf[i] = saved;
+		}
+	}
+}
+
+static int of_sibling_halo_exists(void)
+{
+	char halo_path[1200];
+
+	updater_path(halo_path, sizeof(halo_path), "halo.exe");
+	return SDL_GetPathInfo(halo_path, NULL) ? 1 : 0;
+}
+
+static int of_should_skip_replace_side_by_side(const char *name)
+{
+	static const char *const vanilla_root_files[] =
+	{
+		"SDL3.dll", "brokers.txt", "masters.txt", "talking-timer.bin",
+		"talking-timer-voice-LICENSE.txt", "README.md", "LICENSE", "AUTHORS.md",
+	};
+	size_t i;
+
+	if (!of_sibling_halo_exists())
+		return 0;
+	for (i = 0; i < sizeof(vanilla_root_files) / sizeof(vanilla_root_files[0]); i++)
+	{
+		if (!SDL_strcasecmp(name, vanilla_root_files[i]))
+			return 1;
+	}
+	return 0;
+}
+
+static SDL_EnumerationResult SDLCALL of_clean_tree_cb(void *userdata, const char *dirname, const char *fname)
+{
+	int old_only = *(int *)userdata;
+	char full[1400];
+	SDL_PathInfo info;
+
+	if (!fname || !fname[0] || !strcmp(fname, ".") || !strcmp(fname, ".."))
+		return SDL_ENUM_CONTINUE;
+	snprintf(full, sizeof(full), "%s%s%s", dirname, PATH_SEPARATOR, fname);
+	if (SDL_GetPathInfo(full, &info))
+	{
+		if (info.type == SDL_PATHTYPE_DIRECTORY)
+		{
+			SDL_EnumerateDirectory(full, of_clean_tree_cb, userdata);
+			if (!old_only)
+				update_delete_file(full);
+		}
+		else if (!old_only)
+		{
+			update_delete_file(full);
+		}
+		else
+		{
+			size_t len = strlen(fname);
+			if (len > 4 && !SDL_strcasecmp(fname + len - 4, ".old"))
+				update_delete_file(full);
+		}
+	}
+	return SDL_ENUM_CONTINUE;
+}
+#endif
 
 /* ---------- the zip file (the release's), stored or deflated entries */
 
@@ -236,6 +395,35 @@ zip's top, named with letters, digits and . _ + - (a folder, or a name that
 could leave update.partial/ or mean something else to the system, is not) */
 static int zip_name_allowed(const char *name)
 {
+#ifdef OPENFORGE_BUILD
+	const char *c;
+	int depth = 0;
+
+	if (!*name || *name == '.' || *name == '/' || *name == '\\')
+		return 0;
+	for (c = name; *c; c++)
+	{
+		if (*c == '\\' || *c == ':' || (unsigned char)*c < 0x20u)
+			return 0;
+		if (*c == '/')
+		{
+			if (*(c + 1) == '\0' || *(c + 1) == '/' || *(c + 1) == '.')
+				return 0;
+			depth++;
+			continue;
+		}
+		if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') ||
+			*c == '.' || *c == '_' || *c == '+' || *c == '-' || *c == ' '))
+		{
+			return 0;
+		}
+	}
+	if (strstr(name, "..") != NULL)
+		return 0;
+	if (depth > 0 && SDL_strncasecmp(name, "OpenForge/", 10) != 0)
+		return 0;
+	return 1;
+#else
 	const char *c;
 
 	if (!*name || *name == '.')
@@ -249,6 +437,7 @@ static int zip_name_allowed(const char *name)
 		}
 	}
 	return 1;
+#endif
 }
 
 /* the zip's files (a flat folder) into update.partial/, their names in names */
@@ -326,6 +515,9 @@ static int zip_extract(SDL_IOStream *zip, char names[][256], int *name_count, ch
 				goto done;
 			}
 			updater_partial_path(path, sizeof(path), name);
+#ifdef OPENFORGE_BUILD
+			of_ensure_parent_dirs(path);
+#endif
 			if (!zip_extract_entry(zip, zip_long(header + 42), method, zip_long(header + 20), zip_long(header + 24),
 				zip_long(header + 16), path, reason, sizeof(reason)))
 			{
@@ -369,13 +561,30 @@ static long updater_latest_release(void)
 	update_delete_file(path);
 	if (!text)
 		return 0;
-	/* "tag_name": "build-<number>" */
+	/* "tag_name": "build-<number>" or OpenForge SemVer "vX.Y.Z" */
 	tag = strstr(text, "\"tag_name\"");
 	if (tag)
 	{
 		tag = strchr(tag + 10, '"');
+#ifdef OPENFORGE_BUILD
+		if (tag && tag[0] == '"')
+		{
+			const char *endq = strchr(tag + 1, '"');
+			size_t tlen = endq ? (size_t)(endq - (tag + 1)) : 0;
+			int maj = 0, min = 0, pat = 0;
+
+			if (tlen > 0 && tlen < sizeof(updater_latest_tag))
+			{
+				memcpy(updater_latest_tag, tag + 1, tlen);
+				updater_latest_tag[tlen] = '\0';
+				if (of_parse_semver(updater_latest_tag, &maj, &min, &pat))
+					build = (long)maj * 10000L + (long)min * 100L + (long)pat;
+			}
+		}
+#else
 		if (tag && !strncmp(tag, "\"build-", 7))
 			build = strtol(tag + 7, NULL, 10);
+#endif
 	}
 	/* (and the network version its notes give, "Network version: <n>") */
 	{
@@ -392,6 +601,27 @@ static int SDLCALL updater_check_thread(void *context)
 	long latest = updater_latest_release();
 
 	(void)context;
+#ifdef OPENFORGE_BUILD
+	{
+		long current = (long)OPENFORGE_VERSION_MAJOR * 10000L +
+			(long)OPENFORGE_VERSION_MINOR * 100L + (long)OPENFORGE_VERSION_PATCH;
+
+		if (latest > current && updater_latest_tag[0])
+		{
+			platform_log("update: OpenForge %s is available (current is v%s)", updater_latest_tag,
+				OPENFORGE_VERSION_STRING);
+			updater_latest_build = latest;
+			updater_latest_network_version = updater_release_network_version;
+			SDL_SetAtomicInt(&updater_state, _updater_available);
+		}
+		else
+		{
+			if (latest > 0)
+				platform_log("update: OpenForge v%s is up to date", OPENFORGE_VERSION_STRING);
+			SDL_SetAtomicInt(&updater_state, _updater_handled);
+		}
+	}
+#else
 	if (latest > HALO_BUILD_NUMBER)
 	{
 		platform_log("update: build %ld is available (this is build %d)", latest, HALO_BUILD_NUMBER);
@@ -405,6 +635,7 @@ static int SDLCALL updater_check_thread(void *context)
 			platform_log("update: this is the latest build (%d)", HALO_BUILD_NUMBER);
 		SDL_SetAtomicInt(&updater_state, _updater_handled);
 	}
+#endif
 	return 0;
 }
 
@@ -448,8 +679,13 @@ static int SDLCALL updater_download_thread(void *context)
 /* the release's zip's address */
 static void updater_zip_url(char *url, size_t size)
 {
+#ifdef OPENFORGE_BUILD
+	snprintf(url, size, "https://github.com/" UPDATE_REPOSITORY "/releases/download/%s/" UPDATE_ASSET,
+		updater_latest_tag);
+#else
 	snprintf(url, size, "https://github.com/" UPDATE_REPOSITORY "/releases/download/build-%ld/" UPDATE_ASSET,
 		updater_latest_build);
+#endif
 }
 
 /* downloads the release's zip, showing how far it has got in a window of its
@@ -473,7 +709,11 @@ static int updater_download_zip(const char *zip_path, char *error, size_t error_
 		snprintf(error, error_size, "could not start the download");
 		return 0;
 	}
+#ifdef OPENFORGE_BUILD
+	window = SDL_CreateWindow("OpenForge Updater", 640, 150, 0);
+#else
 	window = SDL_CreateWindow("Halo", 640, 150, 0);
+#endif
 	if (window)
 		renderer = SDL_CreateRenderer(window, SDL_SOFTWARE_RENDERER);
 	while (!finished)
@@ -502,8 +742,13 @@ static int updater_download_zip(const char *zip_path, char *error, size_t error_
 			SDL_SetRenderScale(renderer, 2.0f, 2.0f);
 			SDL_RenderDebugText(renderer, 10.0f, 10.0f, "Downloading the new version...");
 			SDL_SetRenderScale(renderer, 1.0f, 1.0f);
+#ifdef OPENFORGE_BUILD
+			snprintf(line, sizeof(line), "%s  (%llu of %llu MB)", updater_latest_tag, received >> 20,
+				total >> 20);
+#else
 			snprintf(line, sizeof(line), "build %ld  (%llu of %llu MB)", updater_latest_build, received >> 20,
 				total >> 20);
+#endif
 			SDL_RenderDebugText(renderer, 20.0f, 70.0f, line);
 			SDL_SetRenderDrawColor(renderer, 60, 66, 72, 255);
 			SDL_RenderFillRect(renderer, &bar);
@@ -598,9 +843,16 @@ static int updater_replace_files(char names[][256], int name_count, char *error,
 	{
 		char path[1200], new_path[1200], old_path[1300];
 
+#ifdef OPENFORGE_BUILD
+		if (of_should_skip_replace_side_by_side(names[index]))
+			continue;
+#endif
 		updater_path(path, sizeof(path), names[index]);
 		updater_partial_path(new_path, sizeof(new_path), names[index]);
 		snprintf(old_path, sizeof(old_path), "%s.old", path);
+#ifdef OPENFORGE_BUILD
+		of_ensure_parent_dirs(path);
+#endif
 		if (!update_replace_file(path, new_path, old_path))
 		{
 			/* (that one is as it was: update_replace_file) */
@@ -643,6 +895,10 @@ static int updater_install(int windowed, char *error, size_t error_size)
 		updater_unpack(zip_path, names, &name_count, error, error_size) &&
 		updater_replace_files(names, name_count, error, error_size))
 	{
+#ifdef OPENFORGE_BUILD
+		int remove_all = 0;
+		SDL_EnumerateDirectory(partial, of_clean_tree_cb, &remove_all);
+#endif
 		update_delete_file(partial);
 		return 1;
 	}
@@ -680,6 +936,10 @@ static void updater_clean_up(void)
 		"halo.old", "halo.exe.old", "SDL3.dll.old", "libSDL3.so.0.old", "SDL3-LICENSE.txt.old",
 		"extract-xiso-LICENSE.txt.old", "mbedtls-LICENSE.txt.old", "LICENSE.txt.old",
 		"extract-xiso-LICENSE.txt",
+#ifdef OPENFORGE_BUILD
+		"OpenForge.exe.old", "FaberOnlineLite.dll.old", "talking-timer.bin.old",
+		"CREDITS.md.old", "brokers.txt.old", "masters.txt.old",
+#endif
 	};
 	char path[1200];
 	size_t index;
@@ -689,6 +949,15 @@ static void updater_clean_up(void)
 		updater_path(path, sizeof(path), names[index]);
 		update_delete_file(path);
 	}
+#ifdef OPENFORGE_BUILD
+	{
+		int old_only = 1, remove_all = 0;
+		updater_path(path, sizeof(path), "OpenForge");
+		SDL_EnumerateDirectory(path, of_clean_tree_cb, &old_only);
+		updater_path(path, sizeof(path), UPDATE_DIRECTORY);
+		SDL_EnumerateDirectory(path, of_clean_tree_cb, &remove_all);
+	}
+#endif
 	updater_partial_path(path, sizeof(path), UPDATE_ASSET);
 	update_delete_file(path);
 	updater_path(path, sizeof(path), UPDATE_DIRECTORY);
@@ -700,9 +969,6 @@ static void updater_clean_up(void)
 /* at start-up (sdl_platform.c): looks for a new version, in the background */
 void updater_start(void)
 {
-#ifdef OPENFORGE_BUILD
-	return;
-#else
 	char *slash;
 
 	if (!update_executable_path(updater_executable, sizeof(updater_executable)))
@@ -713,6 +979,13 @@ void updater_start(void)
 		return;
 	*slash = 0;
 	updater_clean_up();
+#ifdef OPENFORGE_BUILD
+	if (of_env_is_truthy("HALO_DISABLE_SELF_UPDATE"))
+	{
+		platform_log("update: suppressed by HALO_DISABLE_SELF_UPDATE=1");
+		return;
+	}
+#else
 	/* (not for builds without a number, the player's no, or runs nobody is
 	watching, but for a test with its answer) */
 	if (HALO_BUILD_NUMBER <= 0)
@@ -721,6 +994,7 @@ void updater_start(void)
 			"number)");
 		return;
 	}
+#endif
 	if (!config_boolean("update.auto"))
 	{
 		platform_log("update: not looked for: update.auto is false");
@@ -740,7 +1014,6 @@ void updater_start(void)
 		else
 			SDL_SetAtomicInt(&updater_state, _updater_handled);
 	}
-#endif
 }
 
 /* ---------- a dedicated server's (server.auto_update: server_director.c) */
@@ -949,10 +1222,17 @@ void updater_poll(SDL_Window *window)
 	fullscreen = window && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
 	if (fullscreen)
 		SDL_SetWindowFullscreen(window, false);
+#ifdef OPENFORGE_BUILD
+	snprintf(message, sizeof(message),
+		"A new version of OpenForge was detected (%s; this is v%s).\n\n"
+		"Do you want to update? OpenForge will close and start the new version.",
+		updater_latest_tag, OPENFORGE_VERSION_STRING);
+#else
 	snprintf(message, sizeof(message),
 		"A new version of Halo was detected (build %ld; this is build %d).\n\n"
 		"Do you want to update? The game will close and start the new version.",
 		updater_latest_build, HALO_BUILD_NUMBER);
+#endif
 	{
 		SDL_MessageBoxData question = { SDL_MESSAGEBOX_INFORMATION, window, "Halo: new version", message,
 			3, question_buttons, NULL };

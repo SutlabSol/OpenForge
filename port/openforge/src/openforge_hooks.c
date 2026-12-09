@@ -1745,6 +1745,14 @@ boolean pc_menu_event_function_invoke(
 			g_forge_session_enabled = 1;
 			forge_runtime_init();
 		}
+		else if (w_name && strcmp(w_name, "forge_item_multiplayer") == 0 &&
+		         getenv("HALO_OPENFORGE_STUDIO") && strcmp(getenv("HALO_OPENFORGE_STUDIO"), "1") == 0)
+		{
+			platform_show_message("OpenForge Map Studio",
+				"Multiplayer Forge runs in FaberCE. Exit Map Studio to return to FaberCE's Multiplayer Forge menu.");
+			ui_play_audio_feedback_sound(4);
+			return TRUE;
+		}
 		else if (firefight_active() || multiplayer_firefight_mode())
 		{
 			g_forge_session_enabled = 0;

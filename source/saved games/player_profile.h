@@ -103,6 +103,13 @@ boolean player_profile_get(
 void player_profile_save(
 	long player_profile_index,
 	struct player_profile *profile);
+/* port: wait for any in-flight profile save before switching or remembering profiles */
+void player_profile_wait_for_pending_write(
+	void);
+/* port: synchronous save variant used during profile UI edits and FaberOnline sync */
+void player_profile_save_synchronous(
+	long player_profile_index,
+	struct player_profile *profile);
 void player_profile_get_highest_completed_solo_level(
 	struct player_profile *profile,
 	short *level,

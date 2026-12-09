@@ -64,6 +64,7 @@ extern void custom_edition_injected_models_dispose(void);
 #include "openforge_env_studio.h"
 #include "openforge_mission.h"
 #include "openforge_ai_routes.h"
+#include "openforge_faberlive.h"
 #include "openforge_packs.h"
 #include "openforge_mcc_hud_fix.h"
 #include "openforge_mcc_bitm.h"
@@ -2172,18 +2173,32 @@ static int ensure_xbox_map_decompressed_cache(
 		return 0;
 	}
 
-	/* 1. Check if OpenCE's Xbox hard-drive cache (z:\cache000.map .. z:\cache005.map or z:\cache_donor.map)
-	 * already holds this decompressed Xbox map; if so, use it directly without duplicating! */
-	for (slot = 0; slot <= 6; slot++)
+	/* 1. Check SharedForge/xbox_cache/<map>.map (or local OpenForge/cached_tags/xbox_cache/<map>.map)
+	 * or OpenCE's Xbox hard-drive cache (z:\cache000.map .. z:\cache005.map or z:\cache_donor.map)
+	 * to reuse existing decompressed Xbox maps without duplicating! */
+	for (slot = -1; slot <= 6; slot++)
 	{
 		char z_xbox[64];
 		char z_path[512];
 		FILE *zf;
-		if (slot < 6)
-			snprintf(z_xbox, sizeof(z_xbox), "z:\\cache00%d.map", slot);
+		if (slot == -1)
+		{
+			char const *sr = openforge_shared_root();
+			if (!map_internal_name[0])
+				continue;
+			if (_stricmp(sr, "OpenForge") == 0)
+				snprintf(z_path, sizeof(z_path), "OpenForge/cached_tags/xbox_cache/%s.map", map_internal_name);
+			else
+				snprintf(z_path, sizeof(z_path), "%s/xbox_cache/%s.map", sr, map_internal_name);
+		}
 		else
-			snprintf(z_xbox, sizeof(z_xbox), "z:\\cache_donor.map");
-		platform_translate_path(z_xbox, z_path, sizeof(z_path));
+		{
+			if (slot < 6)
+				snprintf(z_xbox, sizeof(z_xbox), "z:\\cache00%d.map", slot);
+			else
+				snprintf(z_xbox, sizeof(z_xbox), "z:\\cache_donor.map");
+			platform_translate_path(z_xbox, z_path, sizeof(z_path));
+		}
 		zf = fopen(z_path, "rb");
 		if (zf)
 		{
@@ -2230,8 +2245,29 @@ static int ensure_xbox_map_decompressed_cache(
 		fseek(in_fp, 2048L, SEEK_SET);
 	}
 
-	/* 3. Stream-decompress the Xbox v5 map into the scratch file z:\cache_donor.map, which goes with the level */
-	platform_translate_path("z:\\cache_donor.map", out_cache_path, out_cache_sz);
+	/* 3. Stream-decompress the Xbox v5 map into SharedForge/xbox_cache/<stem>.map (or OpenForge/cached_tags/xbox_cache/<stem>.map when standalone) */
+	if (map_internal_name[0])
+	{
+		char const *sr = openforge_shared_root();
+		char xc_dir[512];
+		if (_stricmp(sr, "OpenForge") == 0)
+		{
+			CreateDirectoryA("OpenForge", NULL);
+			CreateDirectoryA("OpenForge/cached_tags", NULL);
+			snprintf(xc_dir, sizeof(xc_dir), "OpenForge/cached_tags/xbox_cache");
+		}
+		else
+		{
+			CreateDirectoryA(sr, NULL);
+			snprintf(xc_dir, sizeof(xc_dir), "%s/xbox_cache", sr);
+		}
+		CreateDirectoryA(xc_dir, NULL);
+		snprintf(out_cache_path, out_cache_sz, "%s/%s.map", xc_dir, map_internal_name);
+	}
+	else
+	{
+		platform_translate_path("z:\\cache_donor.map", out_cache_path, out_cache_sz);
+	}
 	{
 		FILE *tmp_out = fopen(out_cache_path, "wb");
 		z_stream strm;
@@ -4270,6 +4306,17 @@ static FILE *open_sibling_resource_map(char const *map_path, char const *leaf_ma
 			fp = fopen(cand, "rb");
 			if (fp) return fp;
 		}
+	}
+	{
+		char xbox_p[512];
+		snprintf(xbox_p, sizeof(xbox_p), "d:\\custom_maps\\%s", leaf_map);
+		platform_translate_path(xbox_p, cand, sizeof(cand));
+		fp = fopen(cand, "rb");
+		if (fp) return fp;
+		snprintf(xbox_p, sizeof(xbox_p), "d:\\maps\\%s", leaf_map);
+		platform_translate_path(xbox_p, cand, sizeof(cand));
+		fp = fopen(cand, "rb");
+		if (fp) return fp;
 	}
 	snprintf(cand, sizeof(cand), "custom_maps/%s", leaf_map);
 	fp = fopen(cand, "rb");
@@ -7665,6 +7712,24 @@ static int try_resolve_clean_ce_map_by_stem(char const *stem, char *out_path, si
 		return 1;
 	}
 
+	{
+		char d_cand[256];
+		snprintf(d_cand, sizeof(d_cand), "d:\\custom_maps\\%s.map", stem);
+		platform_translate_path(d_cand, candidate, sizeof(candidate));
+		if (is_ce_v609_map_file(candidate) && !extract_embedded_forge_base_map_stem(candidate, dummy_stem, sizeof(dummy_stem)))
+		{
+			snprintf(out_path, out_sz, "%s", candidate);
+			return 1;
+		}
+		snprintf(d_cand, sizeof(d_cand), "d:\\maps\\%s.map", stem);
+		platform_translate_path(d_cand, candidate, sizeof(candidate));
+		if (is_ce_v609_map_file(candidate) && !extract_embedded_forge_base_map_stem(candidate, dummy_stem, sizeof(dummy_stem)))
+		{
+			snprintf(out_path, out_sz, "%s", candidate);
+			return 1;
+		}
+	}
+
 	snprintf(candidate, sizeof(candidate), "custom_maps/%s.map", stem);
 	if (is_ce_v609_map_file(candidate) && !extract_embedded_forge_base_map_stem(candidate, dummy_stem, sizeof(dummy_stem)))
 	{
@@ -7721,7 +7786,22 @@ static void resolve_current_base_map_path(char *out_path, size_t out_sz)
 
 	if (ce_loaded && ce_loaded[0])
 	{
+		char host_ce[512];
 		char const *rel_ce = ce_loaded;
+		platform_translate_path(ce_loaded, host_ce, sizeof(host_ce));
+		if (is_ce_v609_map_file(host_ce))
+		{
+			if (extract_embedded_forge_base_map_stem(host_ce, base_stem, sizeof(base_stem)) &&
+				_stricmp(base_stem, host_ce) != 0 &&
+				try_resolve_clean_ce_map_by_stem(base_stem, clean_candidate, sizeof(clean_candidate)) &&
+				map_file_has_equal_tag_count(host_ce, clean_candidate))
+			{
+				snprintf(out_path, out_sz, "%s", clean_candidate);
+				return;
+			}
+			snprintf(out_path, out_sz, "%s", host_ce);
+			return;
+		}
 		if ((rel_ce[0] == 'd' || rel_ce[0] == 'D') && rel_ce[1] == ':' && (rel_ce[2] == '\\' || rel_ce[2] == '/'))
 			rel_ce += 3;
 		if (is_ce_v609_map_file(rel_ce))
@@ -7750,6 +7830,17 @@ static void resolve_current_base_map_path(char *out_path, size_t out_sz)
 		if (slash)
 			map_leaf = slash + 1;
 
+		{
+			char d_cand[256];
+			snprintf(d_cand, sizeof(d_cand), "d:\\maps\\%s.map", map_leaf);
+			platform_translate_path(d_cand, candidate, sizeof(candidate));
+			if ((f = fopen(candidate, "rb")) != NULL)
+			{
+				fclose(f);
+				snprintf(out_path, out_sz, "%s", candidate);
+				return;
+			}
+		}
 		snprintf(candidate, sizeof(candidate), "maps/%s.map", map_leaf);
 		if ((f = fopen(candidate, "rb")) != NULL)
 		{
@@ -7784,6 +7875,16 @@ static void resolve_current_base_map_path(char *out_path, size_t out_sz)
 
 	if (try_resolve_clean_ce_map_by_stem("bloodgulch", out_path, out_sz))
 		return;
+	{
+		char bg_host[512];
+		platform_translate_path("d:\\maps\\bloodgulch.map", bg_host, sizeof(bg_host));
+		if ((f = fopen(bg_host, "rb")) != NULL)
+		{
+			fclose(f);
+			snprintf(out_path, out_sz, "%s", bg_host);
+			return;
+		}
+	}
 	if ((f = fopen("maps/bloodgulch.map", "rb")) != NULL)
 	{
 		fclose(f);
@@ -7846,6 +7947,7 @@ static int forge_ui_save_mcc(char const *name, int was_already_saved)
 	g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 	g_forge.has_saved_map_once = 1;
 	openforge_autosave_unlock_clean();
+	openforge_faberlive_record_event("map_saved", clean_name, (int)g_forge.edit_state.placed_object_count);
 	if (was_already_saved)
 	{
 		forge_set_status("Updated saved map 'mcc_maps/%s/%s.map' (%d placed, %d default edits)!", clean_name,
@@ -7917,6 +8019,7 @@ int forge_ui_save_copy_as(char const *new_map_name)
 		g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 		g_forge.has_saved_map_once = 1;
 		openforge_autosave_unlock_clean();
+		openforge_faberlive_record_event("map_saved", clean_name, (int)g_forge.edit_state.placed_object_count);
 
 		if (was_already_saved)
 		{
@@ -8039,7 +8142,7 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 			snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%s", leaf);
 			g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 			g_forge.has_saved_map_once = 1;
-		openforge_autosave_unlock_clean();
+			openforge_autosave_unlock_clean();
 		}
 		else if (strcmp(line, "[ForgeState]") == 0)
 		{
@@ -9796,7 +9899,7 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 				snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%s", leaf);
 				g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
 				g_forge.has_saved_map_once = 1;
-		openforge_autosave_unlock_clean();
+				openforge_autosave_unlock_clean();
 				if (state_off >= 0x800u && state_sz > 0 && state_sz < 4u * 1024u * 1024u)
 				{
 					char *buf = (char *)malloc(state_sz + 1u);

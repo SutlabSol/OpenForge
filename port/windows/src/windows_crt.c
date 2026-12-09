@@ -29,6 +29,11 @@ FILE *halo_windows_fopen(const char *path, const char *mode)
 	return fopen(translated(path, host_path, sizeof(host_path)), mode);
 }
 
+FILE *platform_fopen_host(const char *path, const char *mode)
+{
+	return fopen(path, mode);
+}
+
 FILE *halo_windows_freopen(const char *path, const char *mode, FILE *stream)
 {
 	char host_path[1024];

@@ -1809,6 +1809,8 @@ static boolean new_campaign_decision(
 					if (player_profile_get(profile_index, &profile))
 					{
 						player_ui_set_active_player_profile(0, profile_index, &profile);
+						/* port: persist P1 last-used profile immediately */
+						player_ui_remember_player1_profile(TRUE);
 						result = TRUE;
 					}
 					else
@@ -2177,7 +2179,8 @@ static boolean switch_from_main_menu_to_single_player(
 {
 	game_connection_set(0);
 	main_menu_switch_to_single_player();
-	player_ui_remember_player1_profile(0);
+	/* port: save P1 last-used profile directory to disk */
+	player_ui_remember_player1_profile(TRUE);
 	return TRUE;
 }
 
@@ -2267,7 +2270,8 @@ static boolean start_new_game(
 	main_set_map_name(event_handler_functions.map_name);
 	game_connection_set(0);
 	main_menu_switch_to_single_player();
-	player_ui_remember_player1_profile(0);
+	/* port: save P1 last-used profile directory to disk */
+	player_ui_remember_player1_profile(TRUE);
 	return TRUE;
 }
 
@@ -2964,6 +2968,16 @@ static boolean create_and_begin_editing_new_player_profile(
 		profile_index = player_profile_new(controller_index, name);
 		if (profile_index != NONE)
 		{
+			/* port: auto-assign first created profile as P1 and remember it */
+			if (player_ui_get_active_player_profile_index(0) == NONE)
+			{
+				struct player_profile active_prof;
+				if (player_profile_get(profile_index, &active_prof))
+				{
+					player_ui_set_active_player_profile(0, profile_index, &active_prof);
+					player_ui_remember_player1_profile(TRUE);
+				}
+			}
 			player_ui_begin_editing_profile(profile_index);
 			profile = player_ui_get_edit_player_profile();
 			if (profile)
@@ -4183,6 +4197,9 @@ static boolean player_profile_set_for_game_1wide(
 			return FALSE;
 		}
 		player_ui_set_active_player_profile(controller_index, available_profiles[spinner_list->data3C.selected_index], &profile);
+		/* port: save P1 last-used profile directory when chosen from 1-wide list */
+		if (controller_index == 0)
+			player_ui_remember_player1_profile(TRUE);
 		return TRUE;
 	}
 	error(2, "failed to retrieve user selected player profile");
@@ -4416,7 +4433,8 @@ static boolean solo_level_set_next_map_name(
 		player_profile_get_highest_completed_solo_level(&profile, &highest_level, &highest_difficulty);
 		if (profile.single_player_map_flags[list_widget->data3C.selected_index] || list_widget->data3C.selected_index == highest_level + 1 || list_widget->data3C.selected_index == 0)
 			result = TRUE;
-		player_ui_remember_player1_profile(0);
+		/* port: save P1 last-used profile directory on solo level pick */
+		player_ui_remember_player1_profile(TRUE);
 	case 2:
 		{
 			short local_player_index;
@@ -4611,6 +4629,9 @@ static boolean player_profile_set_for_game_3wide(
 				local_player_index,
 				profile_indices[spinner->data3C.selected_index],
 				&profile);
+			/* port: save P1 last-used profile directory when chosen from 3-wide list */
+			if (local_player_index == 0)
+				player_ui_remember_player1_profile(TRUE);
 			return TRUE;
 		}
 		error(2, "failed to retrieve user selected player profile");

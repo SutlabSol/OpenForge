@@ -34,8 +34,8 @@ Get the latest release from the [Releases page](https://github.com/SutlabSol/Ope
 
 | Archive | Use When | Contents |
 | --- | --- | --- |
-| `OpenForge-v1.13.0-windows-x86.zip` | **Side-by-Side OpenCE Add-On** — you already have an OpenCE folder (`halo.exe`, `SDL3.dll`, `maps/`) | `OpenForge.exe` and `OpenForge/` (UI, markers, profiles, Asset Pack tools, `credits.md`). Overwrites zero existing OpenCE files. |
-| `OpenForge-v1.13.0-windows-x86-standalone.zip` | **Standalone Package** — fresh install in its own folder | `OpenForge.exe`, `SDL3.dll`, `brokers.txt`, `masters.txt`, `talking-timer.bin`, documentation (`CREDITS.md`), and `OpenForge/`. |
+| `OpenForge-v1.14.0-windows-x86.zip` | **Side-by-Side OpenCE Add-On** — you already have an OpenCE folder (`halo.exe`, `SDL3.dll`, `maps/`) | `OpenForge.exe` and `OpenForge/` (UI, markers, profiles, Asset Pack tools, `credits.md`). Overwrites zero existing OpenCE files. |
+| `OpenForge-v1.14.0-windows-x86-standalone.zip` (`OpenForge-windows-standalone.zip`) | **Standalone Package** — fresh install in its own folder & `FaberOnline` Downloads alias | `OpenForge.exe`, `SDL3.dll`, `FaberOnlineLite.dll`, `brokers.txt`, `masters.txt`, `talking-timer.bin`, documentation (`CREDITS.md`), and `OpenForge/`. |
 
 All OpenForge settings (`OpenForge/openforge.toml`), asset packs (`OpenForge/packs/`), cached tags, backups, projects, and logs stay isolated inside `OpenForge/`. On first launch in a shared OpenCE folder, OpenForge seeds `OpenForge/openforge.toml` from `config.toml` if present without modifying OpenCE's settings.
 
@@ -45,7 +45,7 @@ Each release includes `SHA256SUMS`:
 
 ```powershell
 # PowerShell
-Get-FileHash OpenForge-v1.13.0-windows-x86*.zip -Algorithm SHA256
+Get-FileHash OpenForge-v1.14.0-windows-x86*.zip,OpenForge-windows-standalone.zip -Algorithm SHA256
 Get-Content SHA256SUMS
 ```
 

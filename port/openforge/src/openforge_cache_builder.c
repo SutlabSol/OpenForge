@@ -3758,10 +3758,21 @@ static int cb_find_xbox_donor_map_for_tag(
 								{
 									char tmp_donor[512];
 									FILE *df;
-									FORGE_MKDIR("OpenForge/cached_tags");
-									FORGE_MKDIR("OpenForge/cached_tags/xbox_cache");
+									char const *sr = openforge_shared_root();
+									char xc_dir[512];
+									if (_stricmp(sr, "OpenForge") == 0)
+									{
+										FORGE_MKDIR("OpenForge/cached_tags");
+										snprintf(xc_dir, sizeof(xc_dir), "OpenForge/cached_tags/xbox_cache");
+									}
+									else
+									{
+										FORGE_MKDIR(sr);
+										snprintf(xc_dir, sizeof(xc_dir), "%s/xbox_cache", sr);
+									}
+									FORGE_MKDIR(xc_dir);
 									snprintf(tmp_donor, sizeof(tmp_donor),
-										"OpenForge/cached_tags/xbox_cache/_fxtg_bake_donor.map");
+										"%s/_fxtg_bake_donor.map", xc_dir);
 									df = fopen(tmp_donor, "wb");
 									if (df)
 									{
