@@ -320,7 +320,15 @@ char const *openforge_shared_root(void)
 	env_v = getenv("HALO_FORGE_SHARED_ROOT");
 	if (env_v && env_v[0])
 	{
+		size_t slen;
 		snprintf(s_root, sizeof(s_root), "%s", env_v);
+		slen = strlen(s_root);
+		while (slen > 1 && (s_root[slen - 1] == '/' || s_root[slen - 1] == '\\'))
+		{
+			if (slen == 3 && s_root[1] == ':')
+				break;
+			s_root[--slen] = '\0';
+		}
 		return s_root;
 	}
 #ifdef _WIN32

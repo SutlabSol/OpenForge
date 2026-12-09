@@ -90,6 +90,7 @@ static char updater_directory[1024];
 static char updater_executable[1024];
 #ifdef OPENFORGE_BUILD
 static char updater_latest_tag[64];
+static int updater_latest_semver[3];
 #endif
 
 /* ---------- paths */
@@ -165,6 +166,8 @@ static int of_parse_semver(const char *tag, int *out_maj, int *out_min, int *out
 			return 0;
 		pat = strtol(p, &end, 10);
 	}
+	if (end && *end != '\0')
+		return 0;
 	if (maj < 0 || min < 0 || pat < 0)
 		return 0;
 	*out_maj = (int)maj;
@@ -224,10 +227,15 @@ static SDL_EnumerationResult SDLCALL of_clean_tree_cb(void *userdata, const char
 	int old_only = *(int *)userdata;
 	char full[1400];
 	SDL_PathInfo info;
+	size_t dlen;
 
-	if (!fname || !fname[0] || !strcmp(fname, ".") || !strcmp(fname, ".."))
+	if (!dirname || !fname || !fname[0] || !strcmp(fname, ".") || !strcmp(fname, ".."))
 		return SDL_ENUM_CONTINUE;
-	snprintf(full, sizeof(full), "%s%s%s", dirname, PATH_SEPARATOR, fname);
+	dlen = strlen(dirname);
+	if (dlen > 0 && (dirname[dlen - 1] == '/' || dirname[dlen - 1] == '\\'))
+		snprintf(full, sizeof(full), "%s%s", dirname, fname);
+	else
+		snprintf(full, sizeof(full), "%s%s%s", dirname, PATH_SEPARATOR, fname);
 	if (SDL_GetPathInfo(full, &info))
 	{
 		if (info.type == SDL_PATHTYPE_DIRECTORY)
@@ -567,6 +575,8 @@ static long updater_latest_release(void)
 	{
 		tag = strchr(tag + 10, '"');
 #ifdef OPENFORGE_BUILD
+		updater_latest_tag[0] = '\0';
+		updater_latest_semver[0] = updater_latest_semver[1] = updater_latest_semver[2] = 0;
 		if (tag && tag[0] == '"')
 		{
 			const char *endq = strchr(tag + 1, '"');
@@ -577,8 +587,14 @@ static long updater_latest_release(void)
 			{
 				memcpy(updater_latest_tag, tag + 1, tlen);
 				updater_latest_tag[tlen] = '\0';
-				if (of_parse_semver(updater_latest_tag, &maj, &min, &pat))
-					build = (long)maj * 10000L + (long)min * 100L + (long)pat;
+				if (of_parse_semver(updater_latest_tag, &maj, &min, &pat) &&
+					strstr(text, "\"" UPDATE_ASSET "\"") != NULL)
+				{
+					updater_latest_semver[0] = maj;
+					updater_latest_semver[1] = min;
+					updater_latest_semver[2] = pat;
+					build = 1;
+				}
 			}
 		}
 #else
@@ -603,10 +619,19 @@ static int SDLCALL updater_check_thread(void *context)
 	(void)context;
 #ifdef OPENFORGE_BUILD
 	{
-		long current = (long)OPENFORGE_VERSION_MAJOR * 10000L +
-			(long)OPENFORGE_VERSION_MINOR * 100L + (long)OPENFORGE_VERSION_PATCH;
+		int is_newer = 0;
 
-		if (latest > current && updater_latest_tag[0])
+		if (latest > 0 && updater_latest_tag[0])
+		{
+			int maj = updater_latest_semver[0];
+			int min = updater_latest_semver[1];
+			int pat = updater_latest_semver[2];
+
+			is_newer = (maj > OPENFORGE_VERSION_MAJOR) ||
+				(maj == OPENFORGE_VERSION_MAJOR && min > OPENFORGE_VERSION_MINOR) ||
+				(maj == OPENFORGE_VERSION_MAJOR && min == OPENFORGE_VERSION_MINOR && pat > OPENFORGE_VERSION_PATCH);
+		}
+		if (is_newer)
 		{
 			platform_log("update: OpenForge %s is available (current is v%s)", updater_latest_tag,
 				OPENFORGE_VERSION_STRING);
@@ -811,6 +836,10 @@ static void updater_put_back(char names[][256], int count)
 	{
 		char path[1200], new_path[1200], old_path[1300];
 
+#ifdef OPENFORGE_BUILD
+		if (of_should_skip_replace_side_by_side(names[index]))
+			continue;
+#endif
 		updater_path(path, sizeof(path), names[index]);
 		updater_partial_path(new_path, sizeof(new_path), names[index]);
 		snprintf(old_path, sizeof(old_path), "%s.old", path);
@@ -885,7 +914,11 @@ static int updater_install(int windowed, char *error, size_t error_size)
 
 	updater_path(partial, sizeof(partial), UPDATE_DIRECTORY);
 	updater_partial_path(zip_path, sizeof(zip_path), UPDATE_ASSET);
+#ifdef OPENFORGE_BUILD
+	platform_log("update: downloading %s (" UPDATE_ASSET ")", updater_latest_tag[0] ? updater_latest_tag : "release");
+#else
 	platform_log("update: downloading build %ld (" UPDATE_ASSET ")", updater_latest_build);
+#endif
 	if (!update_make_directory(partial))
 	{
 		snprintf(error, error_size, "could not make %s (is the game's folder read-only?)", partial);
@@ -913,7 +946,11 @@ static void updater_update(void)
 
 	if (updater_install(1, error, sizeof(error)))
 	{
+#ifdef OPENFORGE_BUILD
+		platform_log("update: starting %s", updater_latest_tag[0] ? updater_latest_tag : "new version");
+#else
 		platform_log("update: starting build %ld", updater_latest_build);
+#endif
 		if (update_launch(updater_executable))
 			exit(EXIT_SUCCESS);
 		snprintf(error, sizeof(error), "the new version is in place, but could not be started: start it again");
@@ -923,7 +960,11 @@ static void updater_update(void)
 		char message[800];
 
 		snprintf(message, sizeof(message), "The update failed:\n\n%s", error);
+#ifdef OPENFORGE_BUILD
+		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OpenForge", message, NULL);
+#else
 		SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Halo", message, NULL);
+#endif
 	}
 }
 
@@ -938,7 +979,8 @@ static void updater_clean_up(void)
 		"extract-xiso-LICENSE.txt",
 #ifdef OPENFORGE_BUILD
 		"OpenForge.exe.old", "FaberOnlineLite.dll.old", "talking-timer.bin.old",
-		"CREDITS.md.old", "brokers.txt.old", "masters.txt.old",
+		"talking-timer-voice-LICENSE.txt.old", "CREDITS.md.old", "brokers.txt.old",
+		"masters.txt.old", "README.md.old", "LICENSE.old", "AUTHORS.md.old",
 #endif
 	};
 	char path[1200];
@@ -1214,8 +1256,13 @@ void updater_poll(SDL_Window *window)
 	with debug.update_answer) */
 	if (updater_gamescope())
 	{
+#ifdef OPENFORGE_BUILD
+		platform_log("update: OpenForge %s is out (this is v%s); not asking under gamescope (Steam Deck Game Mode)",
+			updater_latest_tag, OPENFORGE_VERSION_STRING);
+#else
 		platform_log("update: build %ld is out (this is build %d); not asking under gamescope (Steam Deck Game Mode)",
 			updater_latest_build, HALO_BUILD_NUMBER);
+#endif
 		return;
 	}
 	/* (a dialog cannot show above a fullscreen game) */
@@ -1234,26 +1281,44 @@ void updater_poll(SDL_Window *window)
 		updater_latest_build, HALO_BUILD_NUMBER);
 #endif
 	{
+#ifdef OPENFORGE_BUILD
+		SDL_MessageBoxData question = { SDL_MESSAGEBOX_INFORMATION, window, "OpenForge: new version", message,
+			3, question_buttons, NULL };
+#else
 		SDL_MessageBoxData question = { SDL_MESSAGEBOX_INFORMATION, window, "Halo: new version", message,
 			3, question_buttons, NULL };
+#endif
 
 		if (!SDL_ShowMessageBox(&question, &answer))
 			answer = 0;
 	}
 	if (answer == 2)
 	{
+#ifdef OPENFORGE_BUILD
+		SDL_MessageBoxData confirm = { SDL_MESSAGEBOX_WARNING, window, "OpenForge: new version",
+			"Stop asking about new versions?\n\n"
+			"To ask again, set auto = true in the [update] section of OpenForge/openforge.toml.",
+			2, confirm_buttons, NULL };
+#else
 		SDL_MessageBoxData confirm = { SDL_MESSAGEBOX_WARNING, window, "Halo: new version",
 			"Stop asking about new versions?\n\n"
 			"To ask again, set auto = true in the [update] section of config.toml.",
 			2, confirm_buttons, NULL };
+#endif
 		int confirmed = 0;
 
 		if (SDL_ShowMessageBox(&confirm, &confirmed) && confirmed == 1)
 		{
 			if (config_write_boolean("update.auto", 0))
+#ifdef OPENFORGE_BUILD
+				platform_log("update: update.auto = false written to OpenForge/openforge.toml");
+			else
+				platform_log("update: could not write update.auto to OpenForge/openforge.toml");
+#else
 				platform_log("update: update.auto = false written to config.toml");
 			else
 				platform_log("update: could not write update.auto to config.toml");
+#endif
 		}
 	}
 	else if (answer == 1)

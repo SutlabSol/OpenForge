@@ -2414,6 +2414,7 @@ void platform_pump_events(void)
 				event.key.scancode == SDL_SCANCODE_F1 && !halo_server_mode() &&
 				((event.key.mod & SDL_KMOD_ALT) != 0 || forge_is_main_menu_active()))
 			{
+				input_state.keys[SDL_SCANCODE_F1] = 0;
 				open_faber_guide = 1;
 				break;
 			}
@@ -2750,7 +2751,10 @@ void platform_pump_events(void)
 	pthread_mutex_unlock(&input_lock);
 #if defined(OPENFORGE_BUILD) && defined(_WIN32)
 	if (open_faber_guide)
+	{
+		platform_mouse_capture(FALSE);
 		openforge_faberlive_open_guide(0);
+	}
 #endif
 	/* a DualSense's adaptive triggers, lightbar and player lights: what
 	changed since the last frame (dualsense.c) */

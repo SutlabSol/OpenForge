@@ -944,6 +944,14 @@ void player_ui_sync_faberlive_profile(
 		for (i = 0; i < (word)len && i + 1 < MAXIMUM_PLAYER_PROFILE_NAME_LENGTH; i++)
 			desired_w[i] = (wchar_t)(unsigned char)cleaned_a[i];
 		desired_w[i] = 0;
+		/* port: reject gamertags that fail Halo's multiplayer player_name_valid check */
+		if (!player_name_valid(desired_w, MAXIMUM_PLAYER_PROFILE_NAME_LENGTH))
+		{
+			char const *fallback = "Spartan";
+			for (i = 0; fallback[i] && i + 1 < MAXIMUM_PLAYER_PROFILE_NAME_LENGTH; i++)
+				desired_w[i] = (wchar_t)(unsigned char)fallback[i];
+			desired_w[i] = 0;
+		}
 	}
 
 	player_profiles_enumerate_available_to_local_player_index(NONE, &count, indices, FALSE);

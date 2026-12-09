@@ -67,8 +67,14 @@ static BOOL has_maps(const char *directory)
 
 static void trim_separators(char *path)
 {
-	while (strlen(path) > 1 && path[strlen(path) - 1] == '/')
-		path[strlen(path) - 1] = '\0';
+	size_t len = strlen(path);
+
+	while (len > 1 && (path[len - 1] == '/' || path[len - 1] == '\\'))
+	{
+		if (len == 3 && path[1] == ':')
+			break;
+		path[--len] = '\0';
+	}
 }
 
 const char *platform_data_root(void)
@@ -191,8 +197,15 @@ const char *platform_data_root(void)
 			int level;
 
 			executable[length] = '\0';
-			for (level = 0; level < 3 && (slash = strrchr(executable, '/')); level++)
+			for (level = 0; level < 3; level++)
+			{
+				char *s_fwd = strrchr(executable, '/');
+				char *s_bck = strrchr(executable, '\\');
+				slash = (s_fwd && (!s_bck || s_fwd > s_bck)) ? s_fwd : s_bck;
+				if (!slash)
+					break;
 				*slash = '\0';
+			}
 			if (level == 3 && strlen(executable) + sizeof("/assets") <= sizeof(executable))
 			{
 				strcat(executable, "/assets");

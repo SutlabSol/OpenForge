@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.14.0"
+    return "1.14.1"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,8 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.14.1:\n"
+        "- Bug Sweep & Polish: protected side-by-side vanilla OpenCE root files during self-updater rollbacks, enforced strict SemVer release/asset validation with OpenForge branding and complete .old cleanup, hardened Directory Auto-Migrator file-vs-directory and internal state handling, released mouse capture cleanly when opening the [F1]/[Alt+F1] FaberOnline Guide, enforced TLS 1.2/1.3 + JSON sanitization in telemetry, trimmed trailing slashes in HALO_DATA_ROOT/HALO_FORGE_SHARED_ROOT, and validated synced FaberOnline gamertags with player_name_valid\n\n"
         "New in v1.14.0:\n"
         "- FaberOnline v3.0.0 Lite SDK Integration (FaberOnlineLite.dll): loads FaberOnlineLite.dll on demand when launched standalone for [F1] Main Menu / [Alt+F1] in-game Guide, Account sync, and telemetry while running 100% cleanly offline when signed out or when the DLL is absent; stays dormant under FaberOnline (HALO_FABERLIVE_OVERLAY=1) and forwards [Alt+F1] overlay events to the host hub\n"
         "- SharedForge Interoperability & Profile/Binary-I/O Fixes: shares SharedForge (packs/, xbox_cache/, stock_index_v1.bin) via HALO_FORGE_SHARED_ROOT when hosted while cleanly falling back to OpenForge/ standalone; enforces strict standalone map-root precedence (HALO_DATA_ROOT -> <exe_dir>\\maps -> GAME MAPS fallback), O_BINARY file flags, synchronous profile writes, and FaberOnline gamertag profile sync\n"

@@ -123,13 +123,25 @@ static int of_mig_move_or_copy(char const *src, char const *dst)
 	{
 		long long s_sz = of_mig_file_size(src);
 		long long d_sz = of_mig_file_size(dst);
-		if (s_sz >= 0 && s_sz == d_sz)
-		{
-			if (DeleteFileA(src))
-				return 1;
+		if (s_sz >= 0 && s_sz == d_sz && DeleteFileA(src))
 			return 1;
-		}
-		DeleteFileA(dst);
+		if (s_sz < 0 || s_sz != d_sz)
+			DeleteFileA(dst);
+	}
+	return 0;
+}
+
+static int of_mig_is_internal_state_file(char const *fname)
+{
+	if (!fname || !fname[0])
+		return 0;
+	if (_stricmp(fname, "layout_version.txt") == 0)
+		return 1;
+	if (_strnicmp(fname, "migration_v", 11) == 0)
+	{
+		size_t len = strlen(fname);
+		if (len > 4 && _stricmp(fname + len - 4, ".log") == 0)
+			return 1;
 	}
 	return 0;
 }
@@ -145,7 +157,20 @@ static void of_mig_move_file_safe(
 {
 	char bak[680], log_entry[1536];
 
-	if (!of_mig_file_exists(d_item))
+	if (of_mig_dir_exists(d_item))
+	{
+		int attempt;
+		snprintf(bak, sizeof(bak), "%s.pre_v%d.bak", d_item, to_ver);
+		for (attempt = 1; attempt <= 99 && (of_mig_file_exists(bak) || of_mig_dir_exists(bak)); attempt++)
+			snprintf(bak, sizeof(bak), "%s.pre_v%d.%d.bak", d_item, to_ver, attempt);
+		if (!of_mig_file_exists(bak) && !of_mig_dir_exists(bak) && of_mig_move_or_copy(s_item, bak))
+		{
+			(*out_backed_up)++;
+			snprintf(log_entry, sizeof(log_entry), "BACKUP_COLLISION %s -> %s (destination is a directory)", s_item, bak);
+			of_mig_log_line(logf, log_entry);
+		}
+	}
+	else if (!of_mig_file_exists(d_item))
 	{
 		if (of_mig_move_or_copy(s_item, d_item))
 		{
@@ -167,9 +192,9 @@ static void of_mig_move_file_safe(
 	{
 		int attempt;
 		snprintf(bak, sizeof(bak), "%s.pre_v%d.bak", d_item, to_ver);
-		for (attempt = 1; attempt <= 99 && of_mig_file_exists(bak); attempt++)
+		for (attempt = 1; attempt <= 99 && (of_mig_file_exists(bak) || of_mig_dir_exists(bak)); attempt++)
 			snprintf(bak, sizeof(bak), "%s.pre_v%d.%d.bak", d_item, to_ver, attempt);
-		if (!of_mig_file_exists(bak) && of_mig_move_or_copy(s_item, bak))
+		if (!of_mig_file_exists(bak) && !of_mig_dir_exists(bak) && of_mig_move_or_copy(s_item, bak))
 		{
 			(*out_backed_up)++;
 			snprintf(log_entry, sizeof(log_entry), "BACKUP_COLLISION %s -> %s", s_item, bak);
@@ -211,6 +236,8 @@ static void of_mig_merge_dir_recursive(
 		}
 		else
 		{
+			if (of_mig_is_internal_state_file(fd.cFileName))
+				continue;
 			of_mig_move_file_safe(s_item, d_item, to_ver, logf, out_moved, out_dedup, out_backed_up);
 		}
 	} while (FindNextFileA(h, &fd));
@@ -422,6 +449,13 @@ int openforge_migrator_run_self_test(void)
 	ok &= of_mig_write_text(p, "IDENTICAL_BYTES");
 	snprintf(p, sizeof(p), "%s\\OpenForge_data\\custom\\moved.txt", root);
 	ok &= of_mig_write_text(p, "MOVED_OK");
+	snprintf(p, sizeof(p), "%s\\OpenForge\\existing_dir", root); of_mig_ensure_dir(p);
+	snprintf(p, sizeof(p), "%s\\OpenForge_data\\existing_dir", root);
+	ok &= of_mig_write_text(p, "DIR_FILE_COLLISION");
+	snprintf(p, sizeof(p), "%s\\OpenForge_data\\layout_version.txt", root);
+	ok &= of_mig_write_text(p, "999");
+	snprintf(p, sizeof(p), "%s\\OpenForge_data\\migration_v2.log", root);
+	ok &= of_mig_write_text(p, "STALE_LOG");
 	snprintf(p, sizeof(p), "%s\\packs\\stray.ofpack", root);
 	ok &= of_mig_write_text(p, "STRY");
 	snprintf(p, sizeof(p), "%s\\maps\\ui.map", root);
@@ -444,6 +478,10 @@ int openforge_migrator_run_self_test(void)
 	/* Verify unique legacy file and stray .ofpack moved */
 	snprintf(p, sizeof(p), "%s\\OpenForge\\custom\\moved.txt", root);
 	if (!of_mig_read_text(p, buf, sizeof(buf)) || strcmp(buf, "MOVED_OK") != 0) ok = 0;
+	snprintf(p, sizeof(p), "%s\\OpenForge\\existing_dir", root);
+	if (!of_mig_dir_exists(p)) ok = 0;
+	snprintf(p, sizeof(p), "%s\\OpenForge\\existing_dir.pre_v2.bak", root);
+	if (!of_mig_read_text(p, buf, sizeof(buf)) || strcmp(buf, "DIR_FILE_COLLISION") != 0) ok = 0;
 	snprintf(p, sizeof(p), "%s\\OpenForge\\packs\\stray.ofpack", root);
 	if (!of_mig_read_text(p, buf, sizeof(buf)) || strcmp(buf, "STRY") != 0) ok = 0;
 	/* Verify protected root files/folders untouched */

@@ -25,6 +25,10 @@
 #include "faber_lite_loader.h"
 #include "sha256.h"
 
+#ifndef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
+#define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3 0x00002000
+#endif
+
 extern void platform_log(const char *format, ...);
 extern void p2p_ed25519_public(const unsigned char seed[32], unsigned char ed25519_public[32], unsigned char x25519_public[32]);
 extern void p2p_ed25519_sign(const unsigned char seed[32], const unsigned char public_key[32], const void *message, int length, unsigned char signature[64]);
@@ -177,10 +181,13 @@ static int of_load_identity(char *out_id, size_t id_sz, char *out_key, size_t ke
 {
 	char path[512];
 	char const *env_id = getenv("HALO_FABER_IDENTITY_FILE");
+	char raw_id[32] = "", raw_key[64] = "";
 	FILE *fp;
 
-	(void)id_sz;
-	(void)key_sz;
+	if (!out_id || !out_key || id_sz < 17 || key_sz < 33)
+		return 0;
+	out_id[0] = '\0';
+	out_key[0] = '\0';
 	if (env_id && env_id[0])
 		snprintf(path, sizeof(path), "%s", env_id);
 	else if (GetFileAttributesA("..\\..\\FaberLive_data\\device_identity.txt") != INVALID_FILE_ATTRIBUTES)
@@ -191,9 +198,12 @@ static int of_load_identity(char *out_id, size_t id_sz, char *out_key, size_t ke
 	fp = fopen(path, "r");
 	if (!fp)
 		return 0;
-	if (fscanf(fp, "%16[^:\r\n]:%32[^\r\n]", out_id, out_key) == 2 &&
-		strlen(out_id) >= 8 && strlen(out_key) >= 16)
+	if (fscanf(fp, "%16[^:\r\n]:%32[^\r\n]", raw_id, raw_key) == 2 &&
+		strlen(raw_id) >= 8 && strlen(raw_id) < id_sz &&
+		strlen(raw_key) >= 16 && strlen(raw_key) < key_sz)
 	{
+		snprintf(out_id, id_sz, "%s", raw_id);
+		snprintf(out_key, key_sz, "%s", raw_key);
 		fclose(fp);
 		return 1;
 	}
@@ -265,6 +275,12 @@ static DWORD WINAPI of_tel_thread(LPVOID lp)
 	hSess = WinHttpOpen(ua_w, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
 	if (hSess)
 	{
+		DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+		if (!WinHttpSetOption(hSess, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols)))
+		{
+			protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+			WinHttpSetOption(hSess, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
+		}
 		WinHttpSetTimeouts(hSess, 4000, 4000, 4000, 4000);
 		hConn = WinHttpConnect(hSess, L"halostats.cc", INTERNET_DEFAULT_HTTPS_PORT, 0);
 		if (hConn)
@@ -286,22 +302,29 @@ static DWORD WINAPI of_tel_thread(LPVOID lp)
 	return 0;
 }
 
+static void of_sanitize_json_str(char const *src, char const *fallback, char *out, size_t cap)
+{
+	size_t i, j = 0;
+
+	if (!src || !src[0])
+		src = fallback;
+	for (i = 0; src[i] && j + 1 < cap; i++)
+	{
+		unsigned char c = (unsigned char)src[i];
+		out[j++] = (c >= 32 && c != '"' && c != '\\') ? (char)c : '_';
+	}
+	out[j] = '\0';
+}
+
 void openforge_faberlive_record_event(char const *event_type, char const *detail, int objects_count)
 {
 	char pid[24] = "", key[40] = "";
 	struct of_tel_job *job;
-	char clean_det[96];
-	size_t i, j = 0;
+	char clean_ev[48], clean_det[96];
 	HANDLE th;
 
-	if (!detail)
-		detail = "studio";
-	for (i = 0; detail[i] && j + 1 < sizeof(clean_det); i++)
-	{
-		unsigned char c = (unsigned char)detail[i];
-		clean_det[j++] = (c >= 32 && c != '"' && c != '\\') ? (char)c : '_';
-	}
-	clean_det[j] = '\0';
+	of_sanitize_json_str(event_type, "map_saved", clean_ev, sizeof(clean_ev));
+	of_sanitize_json_str(detail, "studio", clean_det, sizeof(clean_det));
 
 	/* Standalone Lite DLL mode: delegate directly to FaberOnlineLite.dll when signed in */
 	if (s_fl_initialized && fl_loader_is_ready())
@@ -312,7 +335,7 @@ void openforge_faberlive_record_event(char const *event_type, char const *detail
 		{
 			snprintf(json_buf, sizeof(json_buf),
 				"{\"game_id\":\"openforge\",\"player_id\":\"%s\",\"event\":\"%s\",\"detail\":\"%s\",\"objects_placed\":%d}",
-				prof.player_id, event_type ? event_type : "map_saved", clean_det, objects_count);
+				prof.player_id, clean_ev, clean_det, objects_count);
 			fl_loader_submit_stats(json_buf);
 		}
 		return;
@@ -329,7 +352,7 @@ void openforge_faberlive_record_event(char const *event_type, char const *detail
 	snprintf(job->key, sizeof(job->key), "%s", key);
 	snprintf(job->body, sizeof(job->body),
 		"{\"game_id\":\"openforge\",\"player_id\":\"%s\",\"event\":\"%s\",\"detail\":\"%s\",\"objects_placed\":%d}",
-		pid, event_type ? event_type : "map_saved", clean_det, objects_count);
+		pid, clean_ev, clean_det, objects_count);
 
 	th = CreateThread(NULL, 0, of_tel_thread, job, 0, NULL);
 	if (th)
