@@ -34,6 +34,132 @@ extern void p2p_ed25519_public(const unsigned char seed[32], unsigned char ed255
 extern void p2p_ed25519_sign(const unsigned char seed[32], const unsigned char public_key[32], const void *message, int length, unsigned char signature[64]);
 
 static int s_fl_initialized = 0;
+static volatile LONG s_cosmetics_gen = 1;
+static volatile LONG s_sync_running = 0;
+static volatile LONG s_sync_requested_np = -1;
+static volatile LONG s_shutdown_flag = 0;
+static HANDLE s_sync_thread = NULL;
+static struct fl_profile_view s_last_fl_prof;
+static int s_last_fl_prof_valid = 0;
+static FILETIME s_last_hub_cosmetics_mtime;
+static int s_last_hub_cosmetics_valid = 0;
+static ULONGLONG s_last_hub_check_ms = 0;
+
+static void of_copy_str(char *dst, size_t cap, char const *src)
+{
+	if (!dst || cap == 0)
+		return;
+	if (!src)
+	{
+		dst[0] = '\0';
+		return;
+	}
+	snprintf(dst, cap, "%s", src);
+}
+
+static int of_resolve_cosmetics_dir(char *out, size_t cap)
+{
+	char const *env_dir;
+	char const *local;
+
+	if (!out || cap == 0)
+		return 0;
+	out[0] = '\0';
+	env_dir = getenv("HALO_FABER_COSMETICS_DIR");
+	if (env_dir && env_dir[0])
+	{
+		snprintf(out, cap, "%s", env_dir);
+		return 1;
+	}
+	local = getenv("LOCALAPPDATA");
+	if (local && local[0])
+	{
+		snprintf(out, cap, "%s\\FaberOnline\\cosmetics_cache", local);
+		return 1;
+	}
+	return 0;
+}
+
+static int of_file_is_valid_png(char const *path)
+{
+	FILE *f;
+	unsigned char sig[8];
+	size_t n;
+	static const unsigned char k_png[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+
+	if (!path || !path[0])
+		return 0;
+	f = fopen(path, "rb");
+	if (!f)
+		return 0;
+	n = fread(sig, 1, sizeof(sig), f);
+	fclose(f);
+	return n == sizeof(sig) && memcmp(sig, k_png, sizeof(sig)) == 0;
+}
+
+static DWORD WINAPI of_cosmetics_sync_thread(LPVOID unused)
+{
+	char fg_path[MAX_PATH];
+	char bg_path[MAX_PATH];
+	char np_path[MAX_PATH];
+	LONG np;
+
+	(void)unused;
+	if (!s_shutdown_flag && !fl_loader_is_hub_managed() && fl_loader_is_ready())
+	{
+		fg_path[0] = '\0';
+		bg_path[0] = '\0';
+		fl_loader_get_emblem_atlases(fg_path, sizeof(fg_path), bg_path, sizeof(bg_path));
+		for (;;)
+		{
+			if (s_shutdown_flag)
+				break;
+			np = InterlockedExchange(&s_sync_requested_np, -1);
+			if (np < 0)
+				break;
+			np_path[0] = '\0';
+			fl_loader_get_cosmetic_png((int)np, np_path, sizeof(np_path));
+		}
+		InterlockedIncrement(&s_cosmetics_gen);
+	}
+	InterlockedExchange(&s_sync_running, 0);
+	return 0;
+}
+
+void openforge_faberlive_request_cosmetics_sync(int nameplate)
+{
+	HANDLE prev;
+	HANDLE th;
+
+	if (!s_fl_initialized || s_shutdown_flag || fl_loader_is_hub_managed() || !fl_loader_is_ready())
+		return;
+	if (nameplate < 0)
+		nameplate = 0;
+	InterlockedExchange(&s_sync_requested_np, (LONG)nameplate);
+	if (InterlockedCompareExchange(&s_sync_running, 1, 0) != 0)
+		return;
+	prev = (HANDLE)InterlockedExchangePointer((PVOID *)&s_sync_thread, NULL);
+	if (prev)
+		CloseHandle(prev);
+	th = CreateThread(NULL, 0, of_cosmetics_sync_thread, NULL, 0, NULL);
+	if (th)
+		InterlockedExchangePointer((PVOID *)&s_sync_thread, th);
+	else
+		InterlockedExchange(&s_sync_running, 0);
+}
+
+static int of_profile_changed(const struct fl_profile_view *a, const struct fl_profile_view *b)
+{
+	if (a->signed_in != b->signed_in || a->offline != b->offline)
+		return 1;
+	if (a->nameplate != b->nameplate || a->fg != b->fg || a->bg != b->bg ||
+		a->secondary_layer != b->secondary_layer || a->primary_color != b->primary_color ||
+		a->secondary_color != b->secondary_color || a->background_color != b->background_color)
+		return 1;
+	if (strcmp(a->gamertag, b->gamertag) != 0 || strcmp(a->clan_tag, b->clan_tag) != 0)
+		return 1;
+	return 0;
+}
 
 static void of_fl_on_toast(const char *msg)
 {
@@ -43,25 +169,41 @@ static void of_fl_on_toast(const char *msg)
 
 static void of_fl_on_cosmetics_updated(void)
 {
+	InterlockedIncrement(&s_cosmetics_gen);
 	platform_log("faberonline: cosmetics cache updated");
 }
 
 void openforge_faberlive_init(void)
 {
 	struct fl_host_callbacks cb;
+	struct fl_profile_view prof;
 
 	if (s_fl_initialized)
 		return;
+	s_shutdown_flag = 0;
 	s_fl_initialized = 1;
+	s_last_fl_prof_valid = 0;
+	s_last_hub_cosmetics_valid = 0;
 	memset(&cb, 0, sizeof(cb));
 	cb.on_toast = of_fl_on_toast;
 	cb.on_cosmetics_updated = of_fl_on_cosmetics_updated;
 	if (fl_loader_init(&cb, "openforge", OPENFORGE_VERSION_STRING))
 	{
 		if (fl_loader_is_hub_managed())
+		{
 			platform_log("faberonline: hub overlay mode active (HALO_FABERLIVE_OVERLAY=1, Lite DLL dormant)");
+		}
 		else
+		{
 			platform_log("faberonline: FaberOnlineLite.dll ready (game_id=openforge, ver=%s)", OPENFORGE_VERSION_STRING);
+			if (fl_loader_get_profile(&prof))
+			{
+				s_last_fl_prof = prof;
+				s_last_fl_prof_valid = 1;
+				if (prof.signed_in && !prof.offline)
+					openforge_faberlive_request_cosmetics_sync(prof.nameplate);
+			}
+		}
 	}
 	else
 	{
@@ -72,17 +214,217 @@ void openforge_faberlive_init(void)
 
 void openforge_faberlive_poll(void)
 {
+	struct fl_profile_view prof;
+
 	if (!s_fl_initialized)
 		return;
 	fl_loader_poll();
+	if (fl_loader_is_hub_managed())
+	{
+		ULONGLONG now = GetTickCount64();
+		if (now - s_last_hub_check_ms >= 500)
+		{
+			char const *cf = getenv("HALO_FABER_COSMETICS_FILE");
+			WIN32_FILE_ATTRIBUTE_DATA fad;
+
+			s_last_hub_check_ms = now;
+			if (cf && cf[0] && GetFileAttributesExA(cf, GetFileExInfoStandard, &fad))
+			{
+				if (!s_last_hub_cosmetics_valid ||
+					fad.ftLastWriteTime.dwLowDateTime != s_last_hub_cosmetics_mtime.dwLowDateTime ||
+					fad.ftLastWriteTime.dwHighDateTime != s_last_hub_cosmetics_mtime.dwHighDateTime)
+				{
+					s_last_hub_cosmetics_mtime = fad.ftLastWriteTime;
+					s_last_hub_cosmetics_valid = 1;
+					InterlockedIncrement(&s_cosmetics_gen);
+				}
+			}
+		}
+		return;
+	}
+	if (fl_loader_is_ready() && fl_loader_get_profile(&prof))
+	{
+		if (!s_last_fl_prof_valid || of_profile_changed(&s_last_fl_prof, &prof))
+		{
+			s_last_fl_prof = prof;
+			s_last_fl_prof_valid = 1;
+			InterlockedIncrement(&s_cosmetics_gen);
+			if (prof.signed_in && !prof.offline)
+				openforge_faberlive_request_cosmetics_sync(prof.nameplate);
+		}
+	}
 }
 
 void openforge_faberlive_shutdown(void)
 {
+	HANDLE th;
+
 	if (!s_fl_initialized)
 		return;
+	s_shutdown_flag = 1;
+	th = (HANDLE)InterlockedExchangePointer((PVOID *)&s_sync_thread, NULL);
+	if (th)
+	{
+		WaitForSingleObject(th, 2000);
+		CloseHandle(th);
+	}
 	s_fl_initialized = 0;
 	fl_loader_shutdown();
+}
+
+int openforge_faberlive_is_ready(void)
+{
+	return s_fl_initialized && fl_loader_is_ready();
+}
+
+int openforge_faberlive_is_hub_managed(void)
+{
+	return fl_loader_is_hub_managed();
+}
+
+unsigned long openforge_faberlive_cosmetics_generation(void)
+{
+	return (unsigned long)s_cosmetics_gen;
+}
+
+static void of_trim_eol(char *s)
+{
+	size_t n;
+
+	if (!s)
+		return;
+	n = strlen(s);
+	while (n > 0 && (s[n - 1] == '\r' || s[n - 1] == '\n' || s[n - 1] == ' ' || s[n - 1] == '\t'))
+		s[--n] = '\0';
+}
+
+static int of_read_hub_cosmetics_file(struct openforge_faberlive_profile *out)
+{
+	char const *cf = getenv("HALO_FABER_COSMETICS_FILE");
+	FILE *f;
+	char line[256];
+	int got_emblem = 0;
+
+	if (!cf || !cf[0])
+		return 0;
+	f = fopen(cf, "rb");
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+	{
+		of_trim_eol(line);
+		if (strncmp(line, "EMBLEM:", 7) == 0)
+		{
+			int fg = 0, bg = 0, sec = 0, c1 = 0, c2 = 0, c3 = 0, np = 0;
+			if (sscanf(line + 7, "%d:%d:%d:%d:%d:%d:%d", &fg, &bg, &sec, &c1, &c2, &c3, &np) >= 6)
+			{
+				out->fg = fg;
+				out->bg = bg;
+				out->secondary_layer = sec;
+				out->primary_color = c1;
+				out->secondary_color = c2;
+				out->background_color = c3;
+				out->nameplate = np;
+				got_emblem = 1;
+			}
+		}
+		else if (strncmp(line, "COUNTRY:", 8) == 0)
+		{
+			of_copy_str(out->country, sizeof(out->country), line + 8);
+		}
+		else if (strncmp(line, "CLAN:", 5) == 0)
+		{
+			of_copy_str(out->clan_tag, sizeof(out->clan_tag), line + 5);
+		}
+	}
+	fclose(f);
+	return got_emblem;
+}
+
+int openforge_faberlive_get_profile(struct openforge_faberlive_profile *out)
+{
+	struct fl_profile_view prof;
+
+	if (!out)
+		return 0;
+	memset(out, 0, sizeof(*out));
+	out->hub_managed = fl_loader_is_hub_managed() ? 1 : 0;
+	out->ready = (s_fl_initialized && fl_loader_is_ready()) ? 1 : 0;
+
+	if (out->hub_managed)
+	{
+		char const *gt = getenv("HALO_FABER_GAMERTAG");
+		char const *pn = getenv("HALO_FABER_PROFILE_NAME");
+		int has_cos = of_read_hub_cosmetics_file(out);
+
+		if (gt && gt[0])
+			of_copy_str(out->gamertag, sizeof(out->gamertag), gt);
+		else if (pn && pn[0])
+			of_copy_str(out->gamertag, sizeof(out->gamertag), pn);
+		out->signed_in = (has_cos || (gt && gt[0])) ? 1 : 0;
+		return out->signed_in;
+	}
+
+	if (out->ready && fl_loader_get_profile(&prof) && prof.signed_in && !prof.offline && prof.gamertag[0])
+	{
+		out->signed_in = 1;
+		out->nameplate = prof.nameplate;
+		out->fg = prof.fg;
+		out->bg = prof.bg;
+		out->secondary_layer = prof.secondary_layer;
+		out->primary_color = prof.primary_color;
+		out->secondary_color = prof.secondary_color;
+		out->background_color = prof.background_color;
+		of_copy_str(out->gamertag, sizeof(out->gamertag), prof.gamertag);
+		of_copy_str(out->clan_tag, sizeof(out->clan_tag), prof.clan_tag);
+		return 1;
+	}
+	return 0;
+}
+
+int openforge_faberlive_get_cached_cosmetic_paths(int nameplate,
+	char *out_np, size_t np_cap,
+	char *out_fg, size_t fg_cap,
+	char *out_bg, size_t bg_cap)
+{
+	char dir[MAX_PATH];
+	char candidate[MAX_PATH];
+	int mask = 0;
+
+	if (out_np && np_cap > 0) out_np[0] = '\0';
+	if (out_fg && fg_cap > 0) out_fg[0] = '\0';
+	if (out_bg && bg_cap > 0) out_bg[0] = '\0';
+	if (!of_resolve_cosmetics_dir(dir, sizeof(dir)))
+		return 0;
+
+	if (nameplate >= 0 && out_np && np_cap > 0)
+	{
+		snprintf(candidate, sizeof(candidate), "%s\\np_%02d.png", dir, nameplate);
+		if (of_file_is_valid_png(candidate))
+		{
+			snprintf(out_np, np_cap, "%s", candidate);
+			mask |= 1;
+		}
+	}
+	if (out_fg && fg_cap > 0)
+	{
+		snprintf(candidate, sizeof(candidate), "%s\\emblems_fg_atlas.png", dir);
+		if (of_file_is_valid_png(candidate))
+		{
+			snprintf(out_fg, fg_cap, "%s", candidate);
+			mask |= 2;
+		}
+	}
+	if (out_bg && bg_cap > 0)
+	{
+		snprintf(candidate, sizeof(candidate), "%s\\emblems_bg_atlas.png", dir);
+		if (of_file_is_valid_png(candidate))
+		{
+			snprintf(out_bg, bg_cap, "%s", candidate);
+			mask |= 4;
+		}
+	}
+	return mask;
 }
 
 int openforge_faberlive_open_guide(int initial_tab)

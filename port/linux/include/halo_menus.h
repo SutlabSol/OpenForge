@@ -158,6 +158,10 @@ void halo_menus_log(char const *file, long line, char const *message, char const
 /* menu art: the D3D texture (as the game's bitmap holds it) a frame's PNG is
 drawn for, until halo_menus_art_forget */
 void halo_menus_art_register(void const *texture, char const *png);
+void halo_menus_art_register_rgba(void const *texture, const unsigned char *rgba,
+	unsigned long width, unsigned long height);
+void halo_menus_art_unregister(void const *texture);
 void halo_menus_art_forget(void);
+unsigned long halo_menus_art_forget_generation(void);
 
 #endif

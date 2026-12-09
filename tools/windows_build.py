@@ -474,7 +474,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         for source in openforge_sources():
             if source.name == "openforge_host_sdl.c":
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
-            elif source.name == "openforge_profiles_io.c":
+            elif source.name in ("openforge_profiles_io.c", "openforge_cosmetics_io.c"):
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
             elif source.name in ("faber_lite_loader.c", "openforge_migrator.c"):
                 add_object(source, f"{win32_cflags} -I{OPENFORGE_DIR / 'include'}")

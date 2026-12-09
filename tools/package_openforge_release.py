@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.14.1"
+    return "1.14.2"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,10 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.14.2:\n"
+        "- Main Menu [Alt+F1] FABERONLINE Pill: displays your active gamertag and live emblem when signed into FaberOnlineLite.dll v3.2.0 (or Sign In / Offline when signed out), opens the in-game Lite Overlay on click, and hides completely under HALO_FABERLIVE_OVERLAY=1\n"
+        "- Local Scoreboard Nameplate & Emblem Rendering: resolves local player cosmetics non-blockingly from FaberOnlineLite.dll's on-demand cache or HALO_FABER_COSMETICS_DIR/HALO_FABER_COSMETICS_FILE, renders the 64x64 18-color composited emblem and nameplate banner above the scoreboard without modifying retail scoreboard packets, and updates live via on_cosmetics_updated\n"
+        "- Updated FaberOnlineLite.dll v3.2.0: bundled updated v3.2.0 Lite DLL in OpenForge-windows-standalone.zip with the in-game overlay and on-demand cosmetic cache\n\n"
         "New in v1.14.1:\n"
         "- Bug Sweep & Polish: protected side-by-side vanilla OpenCE root files during self-updater rollbacks, enforced strict SemVer release/asset validation with OpenForge branding and complete .old cleanup, hardened Directory Auto-Migrator file-vs-directory and internal state handling, released mouse capture cleanly when opening the [F1]/[Alt+F1] FaberOnline Guide, enforced TLS 1.2/1.3 + JSON sanitization in telemetry, trimmed trailing slashes in HALO_DATA_ROOT/HALO_FORGE_SHARED_ROOT, and validated synced FaberOnline gamertags with player_name_valid\n\n"
         "New in v1.14.0:\n"

@@ -45,6 +45,10 @@
 #include "openforge_lightmap.h"
 #include "openforge_profiles.h"
 #include "openforge_credits.h"
+#include "openforge_cosmetics.h"
+#ifdef HALO_WINDOWS
+#include "openforge_faberlive.h"
+#endif
 
 #undef fopen
 #undef fclose
@@ -2989,6 +2993,12 @@ void network_chat_update(void)
 					openforge_profiles_enter(0);
 					openforge_profiles_set_tab(2);
 				}
+				else if (strcmp(vshot, "v1142_lite_overlay") == 0 && s_menu_shot_frames == 12)
+				{
+#ifdef HALO_WINDOWS
+					openforge_faberlive_open_guide(0);
+#endif
+				}
 				else if ((strcmp(vshot, "a30_inspector") == 0 || strcmp(vshot, "a30_timeline") == 0 ||
 					strcmp(vshot, "v140_lmap") == 0 || strcmp(vshot, "v140_mode") == 0 ||
 					strcmp(vshot, "v140_trg") == 0 || strcmp(vshot, "v140_snd_dbg") == 0 ||
@@ -3370,7 +3380,12 @@ void interface_draw_screen(void)
 
 void render_ui_widgets(short local_player_index, rectangle2d const *window_bounds)
 {
+	struct hud_messaging_parameters_definition;
+	extern struct hud_messaging_parameters_definition *hud_msg_def;
+
 	orig_render_ui_widgets(local_player_index, window_bounds);
+	if (!hud_msg_def || global_scenario_try_and_get() == NULL)
+		return;
 	if ((local_player_index == NONE || local_player_index == 0) && forge_is_main_menu_active())
 	{
 		int packs_act = openforge_packs_active();
@@ -3378,8 +3393,9 @@ void render_ui_widgets(short local_player_index, rectangle2d const *window_bound
 		int cred_act = openforge_credits_active();
 		int tag_act = openforge_tag_browser_active();
 		int crash_act = openforge_hooks_crash_banner_active(system_milliseconds());
+		int fl_pill = !(packs_act || prof_act || cred_act || tag_act) && openforge_main_menu_faberlive_pill_visible();
 
-		if (packs_act || prof_act || cred_act || tag_act || crash_act)
+		if (packs_act || prof_act || cred_act || tag_act || crash_act || fl_pill)
 		{
 			extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 			rectangle2d window = render.camera.window_bounds;
@@ -3401,6 +3417,8 @@ void render_ui_widgets(short local_player_index, rectangle2d const *window_bound
 				openforge_credits_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
 			else if (tag_act)
 				openforge_tag_browser_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
+			else if (fl_pill)
+				openforge_main_menu_faberlive_draw(vp_w, vp_h, hud_get_font_index());
 
 			if (crash_act)
 				openforge_hooks_draw_crash_banner(window.x0, window.y0, window.x1, hud_get_font_index(), system_milliseconds());
@@ -4845,6 +4863,17 @@ BOOL platform_ui_pointer_read(struct forge_sdl_ui_pointer *pointer)
 		pointer->wheel_steps = 0;
 		pointer->downs = 0;
 		return FALSE;
+	}
+	if (forge_is_main_menu_active() && pointer &&
+		!openforge_packs_active() && !openforge_profiles_active() &&
+		!openforge_tag_browser_active() && openforge_main_menu_faberlive_pill_visible())
+	{
+		if (openforge_main_menu_faberlive_handle_pointer(
+			pointer->x, pointer->y, pointer->click_x, pointer->click_y, pointer->left_clicks))
+		{
+			pointer->left_clicks = 0;
+			pointer->downs = 0;
+		}
 	}
 	return active;
 }

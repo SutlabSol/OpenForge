@@ -7,6 +7,22 @@
 extern "C" {
 #endif
 
+struct openforge_faberlive_profile {
+	int signed_in;
+	int hub_managed;
+	int ready;
+	int nameplate;
+	int fg;
+	int bg;
+	int secondary_layer;
+	int primary_color;
+	int secondary_color;
+	int background_color;
+	char gamertag[32];
+	char clan_tag[16];
+	char country[16];
+};
+
 void openforge_faberlive_init(void);
 void openforge_faberlive_poll(void);
 void openforge_faberlive_shutdown(void);
@@ -15,6 +31,16 @@ int openforge_faberlive_open_auth(void);
 int openforge_faberlive_get_gamertag(char *out_buf, size_t cap);
 int openforge_faberlive_generate_device_code(char *out_code, size_t cap);
 void openforge_faberlive_record_event(char const *event_type, char const *detail, int objects_count);
+
+int openforge_faberlive_is_ready(void);
+int openforge_faberlive_is_hub_managed(void);
+unsigned long openforge_faberlive_cosmetics_generation(void);
+int openforge_faberlive_get_profile(struct openforge_faberlive_profile *out);
+int openforge_faberlive_get_cached_cosmetic_paths(int nameplate,
+	char *out_np, size_t np_cap,
+	char *out_fg, size_t fg_cap,
+	char *out_bg, size_t bg_cap);
+void openforge_faberlive_request_cosmetics_sync(int nameplate);
 
 #ifdef __cplusplus
 }

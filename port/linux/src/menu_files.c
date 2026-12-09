@@ -1031,11 +1031,15 @@ static struct
 {
 	unsigned long data;
 	char *png;
+	unsigned char *rgba;
+	unsigned long rgba_w;
+	unsigned long rgba_h;
 	unsigned int texture;
 	unsigned long levels;
 	int failed;
 } art[MAXIMUM_ART];
 static long art_count;
+static unsigned long art_forget_generation = 1;
 /* a bit of 4096 for each bitmap's Data (art_filter_bit): a texture whose
 bit is clear is no menu's, found without searching the bitmaps, as the
 renderer asks for each texture it binds */
@@ -1072,6 +1076,7 @@ void halo_menus_art_register(void const *texture, char const *png)
 	else
 	{
 		free(art[index].png);
+		free(art[index].rgba);
 		if (art[index].texture)
 		{
 			xgpu_gl_texture_deleted(art[index].texture);
@@ -1084,6 +1089,81 @@ void halo_menus_art_register(void const *texture, char const *png)
 	art_filter[art_filter_bit(data) >> 3] |= (unsigned char)(1 << (art_filter_bit(data) & 7));
 }
 
+void halo_menus_art_register_rgba(void const *texture, const unsigned char *rgba,
+	unsigned long width, unsigned long height)
+{
+	unsigned long data;
+	long index;
+	size_t bytes;
+
+	if (!texture || !rgba || width == 0 || height == 0)
+		return;
+	data = ((const unsigned long *)texture)[1];
+	for (index = 0; index < art_count; index++)
+	{
+		if (art[index].data == data)
+			break;
+	}
+	if (index == art_count)
+	{
+		if (art_count == MAXIMUM_ART)
+		{
+			platform_log("menus: more than %d bitmaps; rgba art not registered", MAXIMUM_ART);
+			return;
+		}
+		art_count++;
+	}
+	else
+	{
+		free(art[index].png);
+		free(art[index].rgba);
+		if (art[index].texture)
+		{
+			xgpu_gl_texture_deleted(art[index].texture);
+			glDeleteTextures(1, &art[index].texture);
+		}
+	}
+	memset(&art[index], 0, sizeof(art[index]));
+	bytes = (size_t)width * (size_t)height * 4;
+	art[index].rgba = (unsigned char *)malloc(bytes);
+	if (!art[index].rgba)
+	{
+		art[index].failed = 1;
+		return;
+	}
+	memcpy(art[index].rgba, rgba, bytes);
+	art[index].data = data;
+	art[index].rgba_w = width;
+	art[index].rgba_h = height;
+	art_filter[art_filter_bit(data) >> 3] |= (unsigned char)(1 << (art_filter_bit(data) & 7));
+}
+
+void halo_menus_art_unregister(void const *texture)
+{
+	unsigned long data;
+	long index;
+
+	if (!texture)
+		return;
+	data = ((const unsigned long *)texture)[1];
+	for (index = 0; index < art_count; index++)
+	{
+		if (art[index].data != data)
+			continue;
+		free(art[index].png);
+		free(art[index].rgba);
+		if (art[index].texture)
+		{
+			xgpu_gl_texture_deleted(art[index].texture);
+			glDeleteTextures(1, &art[index].texture);
+		}
+		memset(&art[index], 0, sizeof(art[index]));
+		art[index].data = data;
+		art[index].failed = 1;
+		return;
+	}
+}
+
 void halo_menus_art_forget(void)
 {
 	long index;
@@ -1091,6 +1171,7 @@ void halo_menus_art_forget(void)
 	for (index = 0; index < art_count; index++)
 	{
 		free(art[index].png);
+		free(art[index].rgba);
 		if (art[index].texture)
 		{
 			xgpu_gl_texture_deleted(art[index].texture);
@@ -1099,6 +1180,12 @@ void halo_menus_art_forget(void)
 	}
 	art_count = 0;
 	memset(art_filter, 0, sizeof(art_filter));
+	art_forget_generation++;
+}
+
+unsigned long halo_menus_art_forget_generation(void)
+{
+	return art_forget_generation;
 }
 
 unsigned int menu_art_texture(unsigned long data, unsigned long *levels)
@@ -1113,20 +1200,38 @@ unsigned int menu_art_texture(unsigned long data, unsigned long *levels)
 		if (art[index].data == data)
 			break;
 	}
-	/* (no png: out of memory registering it) */
-	if (index == art_count || art[index].failed || !art[index].png)
+	/* (no png or rgba: out of memory registering it) */
+	if (index == art_count || art[index].failed || (!art[index].texture && !art[index].png && !art[index].rgba))
 		return 0;
 	if (!art[index].texture)
 	{
-		unsigned long size = 0;
-		const unsigned char *png = file_data(art[index].png, &size);
-
-		art[index].texture = png ? hud_hires_png_texture(png, size, &art[index].levels) : 0;
-		if (!art[index].texture)
+		if (art[index].rgba)
 		{
-			platform_log("menus: could not draw %s", art[index].png);
-			art[index].failed = 1;
-			return 0;
+			if (!xgpu_gl_ready())
+				return 0;
+			art[index].texture = hud_hires_rgba_texture(art[index].rgba, art[index].rgba_w,
+				art[index].rgba_h, &art[index].levels);
+			if (!art[index].texture)
+			{
+				art[index].failed = 1;
+				return 0;
+			}
+			/* Release CPU copy once uploaded to GL */
+			free(art[index].rgba);
+			art[index].rgba = NULL;
+		}
+		else
+		{
+			unsigned long size = 0;
+			const unsigned char *png = file_data(art[index].png, &size);
+
+			art[index].texture = png ? hud_hires_png_texture(png, size, &art[index].levels) : 0;
+			if (!art[index].texture)
+			{
+				platform_log("menus: could not draw %s", art[index].png);
+				art[index].failed = 1;
+				return 0;
+			}
 		}
 	}
 	*levels = art[index].levels;
