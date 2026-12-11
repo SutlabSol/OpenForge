@@ -78,6 +78,10 @@ static struct
 	unsigned long broadcast_targets[MAXIMUM_BROADCAST_TARGETS];
 } net_settings;
 
+/* Direct IPv4 unicast target for HALO_JOIN_ADDR 1-click joins (network byte order) */
+static unsigned long direct_join_ipv4 = 0;
+static unsigned short direct_join_port = 0;
+
 /* a dotted quad of decimal numbers up to 255 filling [text, end), spaces
 around it allowed; the address in network byte order */
 static int parse_ipv4(const char *text, const char *end, unsigned long *address)
@@ -526,6 +530,25 @@ int WSAAPI halo_ws_sendto(SOCKET socket, const char *buffer, int length, int fla
 		else
 		{
 			result = posix_socket_sendto((int)socket, buffer, length, flags, address, address_length);
+		}
+		if (direct_join_ipv4 != 0)
+		{
+			int sent;
+			unsigned short bcast_port = ((const struct sockaddr_in *)address)->sin_port;
+
+			target.sin_addr.s_addr = direct_join_ipv4;
+			target.sin_port = bcast_port;
+			sent = posix_socket_sendto((int)socket, buffer, length, flags, &target, sizeof(target));
+			if (result < 0 && sent >= 0)
+				result = sent;
+			if (direct_join_port != 0 && direct_join_port != bcast_port)
+			{
+				target.sin_port = direct_join_port;
+				sent = posix_socket_sendto((int)socket, buffer, length, flags, &target, sizeof(target));
+				if (result < 0 && sent >= 0)
+					result = sent;
+				target.sin_port = bcast_port;
+			}
 		}
 		/* (the broadcast's own error, which what follows would overwrite) */
 		send_error = result < 0 ? posix_socket_last_error() : 0;
@@ -1195,4 +1218,99 @@ DWORD WSAAPI XNetGetEthernetLinkStatus(void)
 {
 	return title_address() ?
 		(XNET_ETHERNET_LINK_ACTIVE | XNET_ETHERNET_LINK_100MBPS | XNET_ETHERNET_LINK_FULL_DUPLEX) : 0;
+}
+
+int xnet_set_direct_join_target(const char *addr_text)
+{
+	char buf[256];
+	char *p;
+	char *host;
+	char *colon;
+	char *last_colon;
+	size_t len;
+	unsigned long ip = 0;
+	unsigned long port_val = 0;
+	unsigned short net_port = 0;
+
+	if (!addr_text)
+		return 0;
+	while (*addr_text == ' ' || *addr_text == '\t' || *addr_text == '\r' || *addr_text == '\n')
+		addr_text++;
+	len = strlen(addr_text);
+	while (len > 0 && (addr_text[len - 1] == ' ' || addr_text[len - 1] == '\t' ||
+		addr_text[len - 1] == '\r' || addr_text[len - 1] == '\n'))
+		len--;
+	if (len == 0 || len >= sizeof(buf))
+		return 0;
+	memcpy(buf, addr_text, len);
+	buf[len] = '\0';
+
+	if (strstr(buf, "://") || strstr(buf, "?join=") || strstr(buf, "&join="))
+		return 0;
+
+	p = buf;
+	if (p[0] == '[')
+	{
+		char *close = strchr(p + 1, ']');
+		if (!close)
+			return 0;
+		*close = '\0';
+		host = p + 1;
+		if (strchr(host, ':'))
+			return 0;
+		if (close[1] == ':')
+			colon = close + 1;
+		else if (close[1] == '\0')
+			colon = NULL;
+		else
+			return 0;
+	}
+	else
+	{
+		host = p;
+		colon = strchr(host, ':');
+		last_colon = strrchr(host, ':');
+		if (colon && colon != last_colon)
+			return 0; /* unbracketed IPv6 literal */
+	}
+
+	if (colon)
+	{
+		char *port_str = colon + 1;
+		if (!*port_str)
+			return 0;
+		*colon = '\0';
+		for (; *port_str; port_str++)
+		{
+			if (*port_str < '0' || *port_str > '9')
+				return 0;
+			port_val = port_val * 10ul + (unsigned long)(*port_str - '0');
+			if (port_val > 65535ul)
+				return 0;
+		}
+		if (port_val == 0)
+			return 0;
+		net_port = halo_ws_htons((unsigned short)port_val);
+	}
+
+	if (!*host)
+		return 0;
+	if (!parse_ipv4(host, host + strlen(host), &ip))
+		ip = posix_resolve_ipv4(host);
+	if (ip == 0 || ip == INADDR_BROADCAST)
+		return 0;
+
+	direct_join_ipv4 = ip;
+	direct_join_port = net_port;
+	if (port_val > 0)
+		platform_log("direct join: target %s:%lu", host, port_val);
+	else
+		platform_log("direct join: target %s", host);
+	return 1;
+}
+
+void xnet_clear_direct_join_target(void)
+{
+	direct_join_ipv4 = 0;
+	direct_join_port = 0;
 }

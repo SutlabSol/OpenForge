@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.14.2"
+    return "1.14.3"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,9 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.14.3:\n"
+        "- Synced FaberOnlineLite.dll v4.0.0: updated bundled Lite DLL alongside OpenForge.exe with full frozen ABI v1 compatibility\n"
+        "- 1-Click Startup Join Support (HALO_JOIN_ADDR / HALO_JOIN_INVITE): automatically discovers direct-IP hosts and joins P2P invite codes/links cleanly when launched from FaberOnline v4.0.0's Lobbies browser or Fireteam launch sync, while leaving normal standalone launches unchanged\n\n"
         "New in v1.14.2:\n"
         "- Main Menu [Alt+F1] FABERONLINE Pill: displays your active gamertag and live emblem when signed into FaberOnlineLite.dll v3.2.0 (or Sign In / Offline when signed out), opens the in-game Lite Overlay on click, and hides completely under HALO_FABERLIVE_OVERLAY=1\n"
         "- Local Scoreboard Nameplate & Emblem Rendering: resolves local player cosmetics non-blockingly from FaberOnlineLite.dll's on-demand cache or HALO_FABER_COSMETICS_DIR/HALO_FABER_COSMETICS_FILE, renders the 64x64 18-color composited emblem and nameplate banner above the scoreboard without modifying retail scoreboard packets, and updates live via on_cosmetics_updated\n"
