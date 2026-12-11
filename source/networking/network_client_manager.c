@@ -3448,10 +3448,15 @@ byte network_game_client_advertised_game_kind(
 		network_game_client_advertised_versions[game_index].kind : 0;
 }
 
-boolean network_game_client_join_first_available_game(
-	void)
+/* port: join an advertised game filtered by P2P virtual range or target IPv4 */
+boolean network_game_client_join_matching_game(
+	boolean p2p_only,
+	unsigned long target_ipv4_nbo,
+	boolean allow_any_fallback)
 {
 	struct network_game_client *client = global_network_game_client_get();
+	long pass;
+	long pass_count;
 	long game_index;
 
 	if (!client || client->state != _network_game_client_state_searching || client->join_in_progress ||
@@ -3459,34 +3464,75 @@ boolean network_game_client_join_first_available_game(
 	{
 		return FALSE;
 	}
-	for (game_index = 0; game_index < MAXIMUM_NETWORK_ADVERTISED_GAMES; game_index++)
+	pass_count = (!p2p_only && target_ipv4_nbo != 0 && allow_any_fallback) ? 2 : 1;
+	for (pass = 0; pass < pass_count; pass++)
 	{
-		struct network_advertised_game *game = &client->available_games[game_index];
-
-		if (network_game_client_advertised_game_is_valid(game) &&
-			game->platform == network_game_get_local_platform() && game->open)
+		for (game_index = 0; game_index < MAXIMUM_NETWORK_ADVERTISED_GAMES; game_index++)
 		{
-			struct transport_address address = { { { 0 } } };
-			struct network_join_parameters join_parameters;
+			struct network_advertised_game *game = &client->available_games[game_index];
 
-			/* (the automated tests try every frame: told once until the client resets) */
-			if (!network_game_client_advertised_game_compatible(client, game,
-				!network_game_client_incompatibility_told))
+			if (network_game_client_advertised_game_is_valid(game) &&
+				game->platform == network_game_get_local_platform() && game->open)
 			{
-				network_game_client_incompatibility_told = TRUE;
-				return FALSE;
-			}
+				XNADDR const *xn = (XNADDR const *)&game->xnaddr;
+				IN_ADDR resolved;
+				unsigned char const *ip_bytes;
+				unsigned long host_ip;
+				unsigned long advertised_ip = (unsigned long)xn->ina.s_addr;
+				boolean is_p2p_peer;
+				struct transport_address address = { { { 0 } } };
+				struct network_join_parameters join_parameters;
 
-			csmemset(&join_parameters, 0, sizeof(join_parameters));
-			transport_client_start((XNADDR const *)&game->xnaddr, (XNKEY const *)&game->key,
-				(XNKID const *)&game->key_id, NETWORK_GAME_SERVER_PORT, &address);
-			if (!address.address.long_words[0] || !address.port)
-				return FALSE;
-			network_game_generate_join_game_token(join_parameters.join_token);
-			return network_game_client_initiate_join_game(client, game, &join_parameters, &address);
+				resolved.s_addr = 0;
+				XNetXnAddrToInAddr(xn, (XNKID const *)&game->key_id, &resolved);
+				ip_bytes = (unsigned char const *)&resolved.s_addr;
+				host_ip = ((unsigned long)ip_bytes[0] << 24) | ((unsigned long)ip_bytes[1] << 16) |
+					((unsigned long)ip_bytes[2] << 8) | (unsigned long)ip_bytes[3];
+				is_p2p_peer = (host_ip & 0xFFC00000u) == 0x64400000u;
+
+				if (p2p_only)
+				{
+					if (!is_p2p_peer)
+						continue;
+				}
+				else if (target_ipv4_nbo != 0)
+				{
+					if (pass == 0)
+					{
+						if (advertised_ip != target_ipv4_nbo && (unsigned long)resolved.s_addr != target_ipv4_nbo)
+							continue;
+					}
+					else if (is_p2p_peer)
+					{
+						continue;
+					}
+				}
+
+				/* (the automated tests try every frame: told once until the client resets) */
+				if (!network_game_client_advertised_game_compatible(client, game,
+					!network_game_client_incompatibility_told))
+				{
+					network_game_client_incompatibility_told = TRUE;
+					return FALSE;
+				}
+
+				csmemset(&join_parameters, 0, sizeof(join_parameters));
+				transport_client_start((XNADDR const *)&game->xnaddr, (XNKEY const *)&game->key,
+					(XNKID const *)&game->key_id, NETWORK_GAME_SERVER_PORT, &address);
+				if (!address.address.long_words[0] || !address.port)
+					return FALSE;
+				network_game_generate_join_game_token(join_parameters.join_token);
+				return network_game_client_initiate_join_game(client, game, &join_parameters, &address);
+			}
 		}
 	}
 	return FALSE;
+}
+
+boolean network_game_client_join_first_available_game(
+	void)
+{
+	return network_game_client_join_matching_game(FALSE, 0, TRUE);
 }
 
 /* ... and puts this machine's players on a team (a team game needs both

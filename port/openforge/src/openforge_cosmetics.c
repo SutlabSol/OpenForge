@@ -243,7 +243,6 @@ void openforge_cosmetics_sync(void)
 		return;
 
 	s_last_cos_gen = cos_gen;
-	s_last_art_forget_gen = forget_gen;
 
 	if (need_rebuild)
 	{
@@ -351,10 +350,27 @@ void openforge_cosmetics_sync(void)
 
 	if (need_reregister)
 	{
-		if (s_np_valid && s_np_rgba && of_ensure_bitmap_slot(&s_np_bmp, s_np_dummy, &s_np_bmp_init))
-			halo_menus_art_register_rgba(s_np_bmp.hardware_format, s_np_rgba, s_np_w, s_np_h);
-		if (s_emblem_valid && s_emblem_rgba && of_ensure_bitmap_slot(&s_emblem_bmp, s_emblem_dummy, &s_emblem_bmp_init))
-			halo_menus_art_register_rgba(s_emblem_bmp.hardware_format, s_emblem_rgba, 64u, 64u);
+		int reg_ok = 1;
+		if (s_np_valid && s_np_rgba)
+		{
+			if (of_ensure_bitmap_slot(&s_np_bmp, s_np_dummy, &s_np_bmp_init))
+				halo_menus_art_register_rgba(s_np_bmp.hardware_format, s_np_rgba, s_np_w, s_np_h);
+			else
+				reg_ok = 0;
+		}
+		if (s_emblem_valid && s_emblem_rgba)
+		{
+			if (of_ensure_bitmap_slot(&s_emblem_bmp, s_emblem_dummy, &s_emblem_bmp_init))
+				halo_menus_art_register_rgba(s_emblem_bmp.hardware_format, s_emblem_rgba, 64u, 64u);
+			else
+				reg_ok = 0;
+		}
+		if (reg_ok)
+			s_last_art_forget_gen = forget_gen;
+	}
+	else
+	{
+		s_last_art_forget_gen = forget_gen;
 	}
 #else
 	(void)s_last_cos_gen;
@@ -364,8 +380,36 @@ void openforge_cosmetics_sync(void)
 
 void openforge_cosmetics_shutdown(void)
 {
-	of_clear_np_texture();
-	of_clear_emblem_texture();
+	/* Called during win32_openforge_faberlive_shutdown (including atexit after GL teardown),
+	so release CPU RGBA staging buffers safely without invoking GL texture deletion. */
+	if (s_np_rgba)
+	{
+		openforge_cosmetics_free(s_np_rgba);
+		s_np_rgba = NULL;
+	}
+	s_np_w = 0;
+	s_np_h = 0;
+	s_np_valid = 0;
+	s_np_loaded_path[0] = '\0';
+
+	if (s_emblem_rgba)
+	{
+		openforge_cosmetics_free(s_emblem_rgba);
+		s_emblem_rgba = NULL;
+	}
+	s_emblem_valid = 0;
+	s_emblem_fg_loaded[0] = '\0';
+	s_emblem_bg_loaded[0] = '\0';
+	{
+		int i;
+		for (i = 0; i < 6; i++)
+			s_emblem_key[i] = -1;
+	}
+}
+
+void openforge_main_menu_faberlive_clear_hover(void)
+{
+	s_pill_hovered = 0;
 }
 
 int openforge_main_menu_faberlive_pill_visible(void)
@@ -407,7 +451,7 @@ void openforge_main_menu_faberlive_draw(short vp_w, short vp_h, long font_index)
 		snprintf(label, sizeof(label), "[Alt+F1] FABERONLINE: Sign In / Offline");
 
 	char_count = (int)strlen(label);
-	pill_w = (short)(28 + char_count * 7 + (s_emblem_valid && signed_in ? 24 : 4));
+	pill_w = (short)(28 + char_count * 8 + (s_emblem_valid && signed_in ? 24 : 4));
 	if (pill_w < 264)
 		pill_w = 264;
 	if (pill_w > vp_w - 28)
@@ -631,7 +675,7 @@ void openforge_scoreboard_draw_local_row_badge(short row_x0, short row_y0, short
 			icon_sz = 8;
 		ex0 = (short)(row_x0 - icon_sz - 3);
 		if (ex0 < 2)
-			ex0 = (short)(row_x0 + 4);
+			ex0 = 2;
 		ey0 = (short)(row_y0 + (row_h - icon_sz) / 2);
 		of_draw_bitmap_quad(&s_emblem_bmp, ex0, ey0, (short)(ex0 + icon_sz), (short)(ey0 + icon_sz), tint_col);
 	}

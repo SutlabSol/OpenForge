@@ -1,6 +1,6 @@
 # OpenForge Credits & Provenance
 
-OpenForge (`v1.14.3`) is an in-engine 3D Forge studio, map baker, Campaign/Mission Studio, Environment & Lightmap Studio, Cross-Map Tag Browser & GC, Asset Pack manager, and Script Profile Hub for *Halo: Combat Evolved*, released under **AGPL-3.0-or-later** (`LICENSE`).
+OpenForge (`v1.14.4`) is an in-engine 3D Forge studio, map baker, Campaign/Mission Studio, Environment & Lightmap Studio, Cross-Map Tag Browser & GC, Asset Pack manager, and Script Profile Hub for *Halo: Combat Evolved*, released under **AGPL-3.0-or-later** (`LICENSE`).
 
 This document traces OpenForge's codebase, engine foundation, borrowed third-party libraries, community reverse-engineering references, fonts, artwork, voice audio, and word lists back to their original authors and upstreams, and identifies the exact modules that use each piece.
 

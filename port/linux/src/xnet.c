@@ -1220,6 +1220,29 @@ DWORD WSAAPI XNetGetEthernetLinkStatus(void)
 		(XNET_ETHERNET_LINK_ACTIVE | XNET_ETHERNET_LINK_100MBPS | XNET_ETHERNET_LINK_FULL_DUPLEX) : 0;
 }
 
+static int is_valid_hostname_text(const char *host)
+{
+	size_t len;
+	size_t i;
+
+	if (!host || !host[0])
+		return 0;
+	len = strlen(host);
+	if (len > 253)
+		return 0;
+	if (host[0] == '.' || host[0] == '-' || host[len - 1] == '.' || host[len - 1] == '-')
+		return 0;
+	for (i = 0; i < len; i++)
+	{
+		char c = host[i];
+		int ok = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '.' || c == '-');
+		if (!ok)
+			return 0;
+	}
+	return 1;
+}
+
 int xnet_set_direct_join_target(const char *addr_text)
 {
 	char buf[256];
@@ -1296,7 +1319,11 @@ int xnet_set_direct_join_target(const char *addr_text)
 	if (!*host)
 		return 0;
 	if (!parse_ipv4(host, host + strlen(host), &ip))
+	{
+		if (!is_valid_hostname_text(host))
+			return 0;
 		ip = posix_resolve_ipv4(host);
+	}
 	if (ip == 0 || ip == INADDR_BROADCAST)
 		return 0;
 
@@ -1307,6 +1334,11 @@ int xnet_set_direct_join_target(const char *addr_text)
 	else
 		platform_log("direct join: target %s", host);
 	return 1;
+}
+
+unsigned long xnet_get_direct_join_ipv4(void)
+{
+	return direct_join_ipv4;
 }
 
 void xnet_clear_direct_join_target(void)

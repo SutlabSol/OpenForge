@@ -54,6 +54,11 @@ short network_game_client_get_state(
 	short *state_data);
 boolean network_game_client_join_first_available_game(
 	void);
+/* port: target-filtered join helper for direct IP and P2P startup invites */
+boolean network_game_client_join_matching_game(
+	boolean p2p_only,
+	unsigned long target_ipv4_nbo,
+	boolean allow_any_fallback);
 boolean network_game_client_set_team(
 	char team_index);
 /* whether the advertised game's host has this machine's network version

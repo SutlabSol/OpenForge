@@ -9,6 +9,7 @@ void openforge_cosmetics_sync(void);
 void openforge_cosmetics_shutdown(void);
 
 int openforge_main_menu_faberlive_pill_visible(void);
+void openforge_main_menu_faberlive_clear_hover(void);
 void openforge_main_menu_faberlive_draw(short vp_w, short vp_h, long font_index);
 int openforge_main_menu_faberlive_handle_pointer(float win_x, float win_y,
 	float click_win_x, float click_win_y, int left_clicks);

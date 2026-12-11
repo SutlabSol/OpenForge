@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.14.3"
+    return "1.14.4"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,9 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.14.4:\n"
+        "- Bug Sweep & Polish: isolated HALO_JOIN_INVITE P2P target matching from unrelated LAN broadcasts and filtered HALO_JOIN_ADDR candidates by target IPv4 with NAT fallback; added a top-left Main Menu connecting banner with [ESC] cancel, cleaned up direct-join/client state on abort and lobby entry, and validated hostnames before blocking DNS resolution\n"
+        "- FaberOnline & Cosmetics Polish: closed async cosmetics download race, waited cleanly before unloading FaberOnlineLite.dll at shutdown, retried deferred bitmap-slot registrations automatically, prevented stuck Main Menu pill hover states, and refined pill/badge layout\n\n"
         "New in v1.14.3:\n"
         "- Synced FaberOnlineLite.dll v4.0.0: updated bundled Lite DLL alongside OpenForge.exe with full frozen ABI v1 compatibility\n"
         "- 1-Click Startup Join Support (HALO_JOIN_ADDR / HALO_JOIN_INVITE): automatically discovers direct-IP hosts and joins P2P invite codes/links cleanly when launched from FaberOnline v4.0.0's Lobbies browser or Fireteam launch sync, while leaving normal standalone launches unchanged\n\n"

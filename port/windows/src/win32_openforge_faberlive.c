@@ -30,6 +30,7 @@
 #endif
 
 extern void platform_log(const char *format, ...);
+extern void openforge_cosmetics_shutdown(void);
 extern void p2p_ed25519_public(const unsigned char seed[32], unsigned char ed25519_public[32], unsigned char x25519_public[32]);
 extern void p2p_ed25519_sign(const unsigned char seed[32], const unsigned char public_key[32], const void *message, int length, unsigned char signature[64]);
 
@@ -68,8 +69,12 @@ static int of_resolve_cosmetics_dir(char *out, size_t cap)
 	env_dir = getenv("HALO_FABER_COSMETICS_DIR");
 	if (env_dir && env_dir[0])
 	{
+		size_t len;
 		snprintf(out, cap, "%s", env_dir);
-		return 1;
+		len = strlen(out);
+		while (len > 0 && (out[len - 1] == '\\' || out[len - 1] == '/'))
+			out[--len] = '\0';
+		return out[0] != '\0';
 	}
 	local = getenv("LOCALAPPDATA");
 	if (local && local[0])
@@ -105,24 +110,31 @@ static DWORD WINAPI of_cosmetics_sync_thread(LPVOID unused)
 	LONG np;
 
 	(void)unused;
-	if (!s_shutdown_flag && !fl_loader_is_hub_managed() && fl_loader_is_ready())
+	for (;;)
 	{
-		fg_path[0] = '\0';
-		bg_path[0] = '\0';
-		fl_loader_get_emblem_atlases(fg_path, sizeof(fg_path), bg_path, sizeof(bg_path));
-		for (;;)
+		if (!s_shutdown_flag && !fl_loader_is_hub_managed() && fl_loader_is_ready())
 		{
-			if (s_shutdown_flag)
-				break;
-			np = InterlockedExchange(&s_sync_requested_np, -1);
-			if (np < 0)
-				break;
-			np_path[0] = '\0';
-			fl_loader_get_cosmetic_png((int)np, np_path, sizeof(np_path));
+			fg_path[0] = '\0';
+			bg_path[0] = '\0';
+			fl_loader_get_emblem_atlases(fg_path, sizeof(fg_path), bg_path, sizeof(bg_path));
+			for (;;)
+			{
+				if (s_shutdown_flag)
+					break;
+				np = InterlockedExchange(&s_sync_requested_np, -1);
+				if (np < 0)
+					break;
+				np_path[0] = '\0';
+				fl_loader_get_cosmetic_png((int)np, np_path, sizeof(np_path));
+			}
+			InterlockedIncrement(&s_cosmetics_gen);
 		}
-		InterlockedIncrement(&s_cosmetics_gen);
+		InterlockedExchange(&s_sync_running, 0);
+		if (s_shutdown_flag || InterlockedCompareExchange(&s_sync_requested_np, -1, -1) < 0)
+			break;
+		if (InterlockedCompareExchange(&s_sync_running, 1, 0) != 0)
+			break;
 	}
-	InterlockedExchange(&s_sync_running, 0);
 	return 0;
 }
 
@@ -258,18 +270,23 @@ void openforge_faberlive_poll(void)
 void openforge_faberlive_shutdown(void)
 {
 	HANDLE th;
+	int safe_to_unload = 1;
 
 	if (!s_fl_initialized)
 		return;
 	s_shutdown_flag = 1;
+	openforge_cosmetics_shutdown();
 	th = (HANDLE)InterlockedExchangePointer((PVOID *)&s_sync_thread, NULL);
 	if (th)
 	{
-		WaitForSingleObject(th, 2000);
+		DWORD wr = WaitForSingleObject(th, 2500);
+		if (wr != WAIT_OBJECT_0)
+			safe_to_unload = 0;
 		CloseHandle(th);
 	}
 	s_fl_initialized = 0;
-	fl_loader_shutdown();
+	if (safe_to_unload)
+		fl_loader_shutdown();
 }
 
 int openforge_faberlive_is_ready(void)

@@ -98,6 +98,7 @@ extern struct game_variant *build_game_variant_slayer(struct game_variant *varia
 extern void game_variant_options_default(struct game_variant const *variant, struct game_variant_options *options);
 extern boolean create_global_network_game_client(void);
 extern boolean network_game_client_join_first_available_game(void);
+extern boolean network_game_client_join_matching_game(boolean p2p_only, unsigned long target_ipv4_nbo, boolean allow_any_fallback);
 extern void player_ui_local_player_joined_multiplayer_game(short controller_index);
 extern boolean ui_widget_port_multiplayer_player(short controller_index, long profile_index);
 extern char const *config_string(char const *name);
@@ -107,6 +108,7 @@ extern int p2p_join_invite(char const *text);
 extern const char *p2p_invite_log_text(const char *invite, char *text, int size);
 extern int p2p_join_progress(int *stage, char *reason, int size);
 extern int xnet_set_direct_join_target(const char *addr_text);
+extern unsigned long xnet_get_direct_join_ipv4(void);
 extern void xnet_clear_direct_join_target(void);
 
 static int s_is_forge_map_cache_valid = 0;
@@ -2906,6 +2908,13 @@ enum
 	_of_sjoin_done = 2
 };
 
+static int s_sjoin_state = _of_sjoin_pending;
+static int s_sjoin_wait_frames = 0;
+static int s_sjoin_is_p2p = 0;
+static unsigned long s_sjoin_start_ms = 0;
+static int s_sjoin_esc_prev = 0;
+static char s_sjoin_label[96] = "";
+
 static int of_trim_env_copy(char const *raw, char *out, size_t cap)
 {
 	size_t len;
@@ -2928,17 +2937,21 @@ static int of_trim_env_copy(char const *raw, char *out, size_t cap)
 	return 1;
 }
 
+static void of_startup_join_abort(void)
+{
+	xnet_clear_direct_join_target();
+	dispose_global_network_game_client();
+	game_connection_set(0);
+	s_sjoin_label[0] = '\0';
+	s_sjoin_state = _of_sjoin_done;
+}
+
 static int openforge_startup_join_tick(void)
 {
-	static int s_state = _of_sjoin_pending;
-	static int s_wait_frames = 0;
-	static int s_is_p2p = 0;
-	static unsigned long s_start_ms = 0;
-
-	if (s_state == _of_sjoin_done || global_scenario_try_and_get() == NULL)
+	if (s_sjoin_state == _of_sjoin_done || global_scenario_try_and_get() == NULL)
 		return 0;
 
-	if (s_state == _of_sjoin_pending)
+	if (s_sjoin_state == _of_sjoin_pending)
 	{
 		char inv_buf[256];
 		char addr_buf[256];
@@ -2950,10 +2963,10 @@ static int openforge_startup_join_tick(void)
 
 		if ((!has_inv && !has_addr) || (vshot && vshot[0]) || (nt && nt[0]))
 		{
-			s_state = _of_sjoin_done;
+			s_sjoin_state = _of_sjoin_done;
 			return 0;
 		}
-		if (++s_wait_frames < 12)
+		if (++s_sjoin_wait_frames < 12)
 			return 0;
 
 		g_forge_session_enabled = 0;
@@ -2966,31 +2979,35 @@ static int openforge_startup_join_tick(void)
 		dispose_global_network_game_client();
 		dispose_global_network_game_server();
 		xnet_clear_direct_join_target();
-		s_is_p2p = 0;
+		s_sjoin_is_p2p = 0;
+		s_sjoin_label[0] = '\0';
 
 		if (has_inv && p2p_join_invite(inv_buf))
 		{
 			char redacted[96];
-			s_is_p2p = 1;
+			s_sjoin_is_p2p = 1;
+			snprintf(s_sjoin_label, sizeof(s_sjoin_label), "CONNECTING P2P INVITE...  [ESC Cancel]");
 			platform_log("openforge: startup join P2P invite %s",
 				p2p_invite_log_text(inv_buf, redacted, (int)sizeof(redacted)));
 		}
 		else if (has_addr && p2p_join_invite(addr_buf))
 		{
 			char redacted[96];
-			s_is_p2p = 1;
+			s_sjoin_is_p2p = 1;
+			snprintf(s_sjoin_label, sizeof(s_sjoin_label), "CONNECTING P2P INVITE...  [ESC Cancel]");
 			platform_log("openforge: startup join P2P invite %s",
 				p2p_invite_log_text(addr_buf, redacted, (int)sizeof(redacted)));
 		}
 		else if (has_addr && xnet_set_direct_join_target(addr_buf))
 		{
-			s_is_p2p = 0;
+			s_sjoin_is_p2p = 0;
+			snprintf(s_sjoin_label, sizeof(s_sjoin_label), "JOINING %.40s...  [ESC Cancel]", addr_buf);
 			platform_log("openforge: startup join direct %s", addr_buf);
 		}
 		else
 		{
 			platform_log("openforge: startup join ignored invalid HALO_JOIN_ADDR/HALO_JOIN_INVITE");
-			s_state = _of_sjoin_done;
+			s_sjoin_state = _of_sjoin_done;
 			return 0;
 		}
 
@@ -2998,28 +3015,40 @@ static int openforge_startup_join_tick(void)
 		{
 			platform_log("openforge: startup join failed to create network client");
 			xnet_clear_direct_join_target();
-			s_state = _of_sjoin_done;
+			s_sjoin_label[0] = '\0';
+			s_sjoin_state = _of_sjoin_done;
 			return 0;
 		}
 		game_connection_set(1);
-		s_start_ms = system_milliseconds();
-		s_state = _of_sjoin_searching;
+		s_sjoin_start_ms = system_milliseconds();
+		s_sjoin_esc_prev = (forge_key_state(VK_ESCAPE) & 0x8000) ? 1 : 0;
+		s_sjoin_state = _of_sjoin_searching;
 		return 1;
 	}
 
-	if (s_state == _of_sjoin_searching)
+	if (s_sjoin_state == _of_sjoin_searching)
 	{
 		unsigned long now_ms = system_milliseconds();
+		int esc_now = (forge_key_state(VK_ESCAPE) & 0x8000) ? 1 : 0;
+		int esc_edge = esc_now && !s_sjoin_esc_prev;
+		boolean allow_fallback;
+
+		s_sjoin_esc_prev = esc_now;
+		if (esc_edge)
+		{
+			platform_log("openforge: startup join cancelled by user");
+			of_startup_join_abort();
+			return 0;
+		}
 
 		if (openforge_packs_active() || openforge_profiles_active() ||
 			openforge_credits_active() || openforge_tag_browser_active())
 		{
-			xnet_clear_direct_join_target();
-			s_state = _of_sjoin_done;
+			of_startup_join_abort();
 			return 0;
 		}
 
-		if (s_is_p2p)
+		if (s_sjoin_is_p2p)
 		{
 			int stage = 0;
 			char reason[32];
@@ -3029,32 +3058,32 @@ static int openforge_startup_join_tick(void)
 			if (stage == 4) /* P2P_JOIN_FAILED */
 			{
 				platform_log("openforge: startup P2P join failed (%s)", reason[0] ? reason : "unreachable");
-				xnet_clear_direct_join_target();
-				dispose_global_network_game_client();
-				game_connection_set(0);
-				s_state = _of_sjoin_done;
+				of_startup_join_abort();
 				return 0;
 			}
 		}
 
-		if (network_game_client_join_first_available_game())
+		allow_fallback = (!s_sjoin_is_p2p && (now_ms - s_sjoin_start_ms) >= 1500u) ? TRUE : FALSE;
+		if (network_game_client_join_matching_game(
+			s_sjoin_is_p2p ? TRUE : FALSE,
+			xnet_get_direct_join_ipv4(),
+			allow_fallback))
 		{
+			xnet_clear_direct_join_target();
+			s_sjoin_label[0] = '\0';
 			ui_widgets_close_all();
 			ui_widget_load_by_name_or_tag(
 				pc_menus_screen("ui\\shell\\main_menu\\multiplayer_type_select\\connected\\pregame\\connected_pregame_screen"),
 				NONE, NULL, NONE, NONE, NONE, NONE);
 			platform_log("openforge: startup join connected; opening lobby");
-			s_state = _of_sjoin_done;
+			s_sjoin_state = _of_sjoin_done;
 			return 1;
 		}
 
-		if (now_ms - s_start_ms > 30000u)
+		if (now_ms - s_sjoin_start_ms > 30000u)
 		{
 			platform_log("openforge: startup join timed out; returning to main menu");
-			xnet_clear_direct_join_target();
-			dispose_global_network_game_client();
-			game_connection_set(0);
-			s_state = _of_sjoin_done;
+			of_startup_join_abort();
 			return 0;
 		}
 		return 1;
@@ -3571,9 +3600,11 @@ void render_ui_widgets(short local_player_index, rectangle2d const *window_bound
 		int cred_act = openforge_credits_active();
 		int tag_act = openforge_tag_browser_active();
 		int crash_act = openforge_hooks_crash_banner_active(system_milliseconds());
+		int sjoin_act = !(packs_act || prof_act || cred_act || tag_act) &&
+			(s_sjoin_state == _of_sjoin_searching && s_sjoin_label[0] != '\0');
 		int fl_pill = !(packs_act || prof_act || cred_act || tag_act) && openforge_main_menu_faberlive_pill_visible();
 
-		if (packs_act || prof_act || cred_act || tag_act || crash_act || fl_pill)
+		if (packs_act || prof_act || cred_act || tag_act || crash_act || fl_pill || sjoin_act)
 		{
 			extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 			rectangle2d window = render.camera.window_bounds;
@@ -3595,8 +3626,27 @@ void render_ui_widgets(short local_player_index, rectangle2d const *window_bound
 				openforge_credits_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
 			else if (tag_act)
 				openforge_tag_browser_draw(window.x0, window.y0, window.x1, window.y1, hud_get_font_index());
-			else if (fl_pill)
-				openforge_main_menu_faberlive_draw(vp_w, vp_h, hud_get_font_index());
+			else
+			{
+				if (fl_pill)
+					openforge_main_menu_faberlive_draw(vp_w, vp_h, hud_get_font_index());
+				if (sjoin_act)
+				{
+					short bw = (short)(24 + (int)strlen(s_sjoin_label) * 8);
+					if (bw < 240) bw = 240;
+					if (bw > vp_w - 300) bw = (short)(vp_w - 300);
+					if (bw > 160)
+					{
+						openforge_ui_draw_rect(14, 12, (short)(14 + bw), 36, 0xCC0A1828u);
+						openforge_ui_draw_rect(14, 12, (short)(14 + bw), 13, 0xAA4EA8DEu);
+						openforge_ui_draw_rect(14, 35, (short)(14 + bw), 36, 0xAA4EA8DEu);
+						openforge_ui_draw_rect(14, 12, 17, 36, 0xFF3FD0FFu);
+						openforge_ui_draw_rect((short)(13 + bw), 12, (short)(14 + bw), 36, 0xAA4EA8DEu);
+						openforge_ui_draw_str_box(0, hud_get_font_index(), 22, 17, (short)(10 + bw), 34, 0,
+							s_sjoin_label, 0xFFE6F4FFu);
+					}
+				}
+			}
 
 			if (crash_act)
 				openforge_hooks_draw_crash_banner(window.x0, window.y0, window.x1, hud_get_font_index(), system_milliseconds());
@@ -5022,6 +5072,7 @@ BOOL platform_ui_pointer_read(struct forge_sdl_ui_pointer *pointer)
 	BOOL active = orig_platform_ui_pointer_read(pointer);
 	if (!forge_window_is_focused())
 	{
+		openforge_main_menu_faberlive_clear_hover();
 		if (pointer)
 		{
 			pointer->moved = FALSE;
@@ -5034,6 +5085,7 @@ BOOL platform_ui_pointer_read(struct forge_sdl_ui_pointer *pointer)
 	}
 	if (openforge_credits_active() && pointer)
 	{
+		openforge_main_menu_faberlive_clear_hover();
 		s_credits_wheel_accum += pointer->wheel_steps;
 		s_credits_rclick_accum += pointer->right_clicks;
 		pointer->left_clicks = 0;
@@ -5052,6 +5104,10 @@ BOOL platform_ui_pointer_read(struct forge_sdl_ui_pointer *pointer)
 			pointer->left_clicks = 0;
 			pointer->downs = 0;
 		}
+	}
+	else
+	{
+		openforge_main_menu_faberlive_clear_hover();
 	}
 	return active;
 }
