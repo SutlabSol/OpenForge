@@ -3111,6 +3111,16 @@ void network_chat_update(void)
 
 	orig_network_chat_update();
 
+	if (g_last_forge_frame_ms != 0)
+	{
+		unsigned long diff = now - g_last_forge_frame_ms;
+		if (diff > 0 && diff < 250)
+			dt = (float)diff / 1000.0f;
+	}
+	if (dt < 0.001f) dt = 0.001f;
+	if (dt > 0.1f) dt = 0.1f;
+	g_last_forge_frame_ms = now;
+
 	/* When on the UI main menu (levels\ui\ui), main_load_ui_scenario leaves main_get_map_name()
 	 * set to the previous playable map while global_scenario_try_and_get()->type == _scenario_type_main_menu (2).
 	 * Reset Forge monitor/modal state and never run Forge camera/update hooks on the UI background scene! */
@@ -3143,28 +3153,28 @@ void network_chat_update(void)
 
 		if (openforge_packs_active())
 		{
-			openforge_packs_update(0.016f);
+			openforge_packs_update(dt);
 			return;
 		}
 		if (openforge_profiles_active())
 		{
 			if (!openforge_profiles_is_in_game())
 			{
-				openforge_profiles_update(0.016f);
+				openforge_profiles_update(dt);
 				return;
 			}
 			openforge_profiles_exit();
 		}
 		if (openforge_credits_active())
 		{
-			openforge_credits_update(0.016f);
+			openforge_credits_update(dt);
 			return;
 		}
 		if (openforge_tag_browser_active())
 		{
 			if (openforge_tag_browser_is_main_menu())
 			{
-				openforge_tag_browser_update(0.016f);
+				openforge_tag_browser_update(dt);
 				return;
 			}
 			openforge_tag_browser_close();
@@ -3274,14 +3284,6 @@ void network_chat_update(void)
 			forge_reset_transient_session_state(1);
 		forge_normalize_mcc_hud_tags();
 	}
-
-	if (g_last_forge_frame_ms != 0)
-	{
-		unsigned long diff = now - g_last_forge_frame_ms;
-		if (diff > 0 && diff < 250)
-			dt = (float)diff / 1000.0f;
-	}
-	g_last_forge_frame_ms = now;
 
 	openforge_debug_set_context(cur_map, (int)g_forge.mode, (int)g_forge.active_modal, openforge_test_mode_from_editor_active());
 	forge_3d_update(dt);
@@ -5083,7 +5085,10 @@ BOOL platform_ui_pointer_read(struct forge_sdl_ui_pointer *pointer)
 		}
 		return FALSE;
 	}
-	if (openforge_credits_active() && pointer)
+	if (forge_is_main_menu_active() && pointer &&
+		(openforge_credits_active() || openforge_packs_active() ||
+		(openforge_profiles_active() && !openforge_profiles_is_in_game()) ||
+		(openforge_tag_browser_active() && openforge_tag_browser_is_main_menu())))
 	{
 		openforge_main_menu_faberlive_clear_hover();
 		s_credits_wheel_accum += pointer->wheel_steps;

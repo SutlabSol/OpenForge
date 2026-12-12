@@ -59,6 +59,9 @@ extern void openforge_ui_draw_row_bar(int sel, short x0, short y0, short x1, sho
 extern void openforge_ui_draw_button(long font, short x, short y, short w, short h, int sel, char const *label);
 extern void forge_runtime_reload_catalogs(void);
 extern void ui_widgets_inhibit_processing(boolean inhibit);
+extern int openforge_hooks_poll_ui_wheel_and_rclick(int *out_wheel, int *out_rclick);
+
+static int s_pk_prev_inited = 0;
 
 struct ofti_disk_rec
 {
@@ -2222,6 +2225,8 @@ void openforge_packs_enter(void)
 {
 	openforge_packs_scan(1);
 	s_pk.ui_active = 1;
+	s_pk_prev_inited = 0;
+	openforge_hooks_poll_ui_wheel_and_rclick(NULL, NULL);
 	s_pk.ui_tab = 0;
 	s_pk.ui_scroll[0] = 0;
 	s_pk.ui_scroll[1] = 0;
@@ -2281,19 +2286,19 @@ void openforge_packs_input(int up, int down, int left, int right, int tab_prev, 
 			else
 			{
 				openforge_packs_scan(1);
-				snprintf(s_pk.status, sizeof(s_pk.status), "Rescanned OpenForge\\packs (%d packs)", s_pk.pack_count);
+				snprintf(s_pk.status, sizeof(s_pk.status), "Rescanned %s\\packs (%d packs)", openforge_shared_root(), s_pk.pack_count);
 			}
 		}
 		else if (s_pk.ui_tab == 1 && s_pk.ui_row[1] < s_pk.catalog_count)
 		{
 			struct openforge_catalog_pack const *c = &s_pk.catalog[s_pk.ui_row[1]];
-			char path[300], err[128];
+			char path[600], err[128];
 			if (!c->file_rel[0] || strpbrk(c->file_rel, "/\\:") != NULL || strstr(c->file_rel, "..") != NULL)
 			{
 				snprintf(s_pk.status, sizeof(s_pk.status), "Unsafe catalog path blocked");
 				return;
 			}
-			snprintf(path, sizeof(path), "OpenForge\\packs\\%s", c->file_rel);
+			snprintf(path, sizeof(path), "%s\\packs\\%s", openforge_shared_root(), c->file_rel);
 			if (openforge_packs_install_file(path, NULL, err, sizeof(err)))
 			{
 				openforge_packs_scan(1);
@@ -2327,16 +2332,46 @@ void openforge_packs_update(float dt)
 {
 	static int pu, pd, pl, pr, pq, pe, pent, pesc;
 	int cu, cd, cl, cr, cq, ce, cent, cesc;
+	int wheel = 0, rclick = 0;
 	(void)dt;
 	if (!s_pk.ui_active) return;
-	cu = (forge_key_state(VK_UP) & 0x8000) != 0;
-	cd = (forge_key_state(VK_DOWN) & 0x8000) != 0;
-	cl = (forge_key_state(VK_LEFT) & 0x8000) != 0;
-	cr = (forge_key_state(VK_RIGHT) & 0x8000) != 0;
-	cq = (forge_key_state('Q') & 0x8000) != 0;
-	ce = (forge_key_state('E') & 0x8000) != 0;
-	cent = (forge_key_state(VK_RETURN) & 0x8000) != 0;
-	cesc = ((forge_key_state(VK_ESCAPE) & 0x8000) != 0) || ((forge_key_state(VK_BACK) & 0x8000) != 0);
+
+	if (openforge_hooks_poll_ui_wheel_and_rclick(&wheel, &rclick))
+	{
+		if (rclick > 0)
+		{
+			openforge_packs_exit();
+			return;
+		}
+		while (wheel > 0)
+		{
+			openforge_packs_input(1, 0, 0, 0, 0, 0, 0, 0);
+			wheel--;
+		}
+		while (wheel < 0)
+		{
+			openforge_packs_input(0, 1, 0, 0, 0, 0, 0, 0);
+			wheel++;
+		}
+	}
+
+	cu = ((forge_key_state(VK_UP) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_UP);
+	cd = ((forge_key_state(VK_DOWN) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_DOWN);
+	cl = ((forge_key_state(VK_LEFT) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_LEFT);
+	cr = ((forge_key_state(VK_RIGHT) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_RIGHT);
+	cq = ((forge_key_state('Q') & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_LB);
+	ce = ((forge_key_state('E') & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_RB);
+	cent = ((forge_key_state(VK_RETURN) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_A);
+	cesc = ((forge_key_state(VK_ESCAPE) & 0x8000) != 0) || ((forge_key_state(VK_BACK) & 0x8000) != 0) ||
+		forge_gp_button_down(FORGE_GP_B);
+
+	if (!s_pk_prev_inited)
+	{
+		pu = cu; pd = cd; pl = cl; pr = cr; pq = cq; pe = ce; pent = cent; pesc = cesc;
+		s_pk_prev_inited = 1;
+		return;
+	}
+
 	if ((cu && !pu) || (cd && !pd) || (cl && !pl) || (cr && !pr) ||
 		(cq && !pq) || (ce && !pe) || (cent && !pent) || (cesc && !pesc))
 	{
@@ -2409,7 +2444,7 @@ void openforge_packs_draw(short win_x0, short win_y0, short win_x1, short win_y1
 			}
 			else
 			{
-				snprintf(lbl, sizeof(lbl), "Rescan OpenForge\\packs [ENTER]");
+				snprintf(lbl, sizeof(lbl), "Rescan %s\\packs [ENTER]", openforge_shared_root());
 				snprintf(val, sizeof(val), "%d PACKS", s_pk.pack_count);
 			}
 		}

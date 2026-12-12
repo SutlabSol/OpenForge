@@ -49,6 +49,9 @@ __declspec(dllimport) BOOL WINAPI FindClose(HANDLE hFindFile);
 extern void player_ui_get_active_player_profile(short local_player_index, void *profile);
 extern void ui_widgets_inhibit_processing(boolean inhibit);
 extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
+extern int openforge_hooks_poll_ui_wheel_and_rclick(int *out_wheel, int *out_rclick);
+
+static int s_pr_prev_inited = 0;
 
 /* Ed25519 Hub Catalog Public Key matching tools/openforge_hub_catalog.py */
 static uint8_t const s_hub_pubkey[32] = {
@@ -1505,11 +1508,17 @@ void openforge_profiles_enter(int in_game)
 {
 	openforge_profiles_scan(0);
 	s_pr.ui_active = 1;
+	s_pr_prev_inited = 0;
 	s_pr.ui_in_game = in_game ? 1 : 0;
 	if (!in_game)
+	{
+		openforge_hooks_poll_ui_wheel_and_rclick(NULL, NULL);
 		ui_widgets_inhibit_processing(TRUE);
+	}
 	else
+	{
 		g_forge.active_modal = _forge_modal_script_profiles;
+	}
 }
 
 void openforge_profiles_exit(void)
@@ -1696,19 +1705,48 @@ void openforge_profiles_update(float dt)
 {
 	static int pu, pd, pl, pr, pq, pe, pent, pesc, pf5, pdel;
 	int cu, cd, cl, cr, cq, ce, cent, cesc, cf5, cdel;
+	int wheel = 0, rclick = 0;
 	(void)dt;
 	if (!s_pr.ui_active) return;
 
-	cu = (forge_key_state(VK_UP) & 0x8000) != 0;
-	cd = (forge_key_state(VK_DOWN) & 0x8000) != 0;
-	cl = (forge_key_state(VK_LEFT) & 0x8000) != 0;
-	cr = (forge_key_state(VK_RIGHT) & 0x8000) != 0;
-	cq = (forge_key_state('Q') & 0x8000) != 0;
-	ce = (forge_key_state('E') & 0x8000) != 0;
-	cent = (forge_key_state(VK_RETURN) & 0x8000) != 0;
-	cesc = ((forge_key_state(VK_ESCAPE) & 0x8000) != 0) || ((forge_key_state(VK_BACK) & 0x8000) != 0);
+	if (!s_pr.ui_in_game && openforge_hooks_poll_ui_wheel_and_rclick(&wheel, &rclick))
+	{
+		if (rclick > 0)
+		{
+			openforge_profiles_exit();
+			return;
+		}
+		while (wheel > 0)
+		{
+			openforge_profiles_input(1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+			wheel--;
+		}
+		while (wheel < 0)
+		{
+			openforge_profiles_input(0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+			wheel++;
+		}
+	}
+
+	cu = ((forge_key_state(VK_UP) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_UP);
+	cd = ((forge_key_state(VK_DOWN) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_DOWN);
+	cl = ((forge_key_state(VK_LEFT) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_LEFT);
+	cr = ((forge_key_state(VK_RIGHT) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_DPAD_RIGHT);
+	cq = ((forge_key_state('Q') & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_LB);
+	ce = ((forge_key_state('E') & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_RB);
+	cent = ((forge_key_state(VK_RETURN) & 0x8000) != 0) || forge_gp_button_down(FORGE_GP_A);
+	cesc = ((forge_key_state(VK_ESCAPE) & 0x8000) != 0) || ((forge_key_state(VK_BACK) & 0x8000) != 0) ||
+		forge_gp_button_down(FORGE_GP_B);
 	cf5 = (forge_key_state(VK_F5) & 0x8000) != 0;
 	cdel = (forge_key_state(VK_DELETE) & 0x8000) != 0;
+
+	if (!s_pr_prev_inited)
+	{
+		pu = cu; pd = cd; pl = cl; pr = cr; pq = cq; pe = ce;
+		pent = cent; pesc = cesc; pf5 = cf5; pdel = cdel;
+		s_pr_prev_inited = 1;
+		return;
+	}
 
 	if ((cu && !pu) || (cd && !pd) || (cl && !pl) || (cr && !pr) ||
 		(cq && !pq) || (ce && !pe) || (cent && !pent) || (cesc && !pesc) ||

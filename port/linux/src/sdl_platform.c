@@ -140,6 +140,10 @@ void openforge_faberlive_init(void);
 void openforge_faberlive_poll(void);
 int openforge_faberlive_open_guide(int initial_tab);
 int forge_is_main_menu_active(void);
+int openforge_packs_active(void);
+int openforge_profiles_active(void);
+int openforge_credits_active(void);
+int openforge_tag_browser_active(void);
 #endif
 #ifndef HALO_GLES
 /* the windows' icon, a PNG (tools/embed_assets.py, from port/assets/icon) */
@@ -2460,8 +2464,15 @@ void platform_pump_events(void)
 				(event.key.scancode == SDL_SCANCODE_F9 || event.key.scancode == SDL_SCANCODE_F6) &&
 				!halo_server_mode())
 			{
+#if defined(OPENFORGE_BUILD) && defined(_WIN32)
+				int allow_launchpad_exit = forge_is_main_menu_active() &&
+					!openforge_packs_active() && !openforge_profiles_active() &&
+					!openforge_credits_active() && !openforge_tag_browser_active();
+#else
+				int allow_launchpad_exit = 1;
+#endif
 				const char *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
-				if (ext_lp && strcmp(ext_lp, "1") == 0)
+				if (allow_launchpad_exit && ext_lp && strcmp(ext_lp, "1") == 0)
 				{
 					pthread_mutex_unlock(&input_lock);
 					platform_log("F9: returning to FaberOnline");

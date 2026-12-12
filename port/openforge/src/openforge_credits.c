@@ -364,6 +364,8 @@ static struct
 {
 	int initialized;
 	int ui_active;
+	int prev_inited;
+	int visible_rows;
 	int tab;
 	int auto_scroll;
 	float auto_pos;
@@ -399,14 +401,20 @@ static void cr_rebuild_filter(void)
 		s_cr.cursor = 0;
 }
 
+static int cr_vis_rows(void)
+{
+	return (s_cr.visible_rows > 0) ? s_cr.visible_rows : OF_PANEL_MAX_VISIBLE_ROWS;
+}
+
 static int cr_max_scroll(void)
 {
-	int max_s = s_cr.filtered_count - OF_PANEL_MAX_VISIBLE_ROWS;
+	int max_s = s_cr.filtered_count - cr_vis_rows();
 	return max_s > 0 ? max_s : 0;
 }
 
 static void cr_clamp_scroll(void)
 {
+	int vis_rows = cr_vis_rows();
 	int max_s = cr_max_scroll();
 	if (s_cr.scroll < 0)
 		s_cr.scroll = 0;
@@ -418,14 +426,15 @@ static void cr_clamp_scroll(void)
 		s_cr.cursor = s_cr.filtered_count > 0 ? s_cr.filtered_count - 1 : 0;
 	if (s_cr.cursor < s_cr.scroll)
 		s_cr.cursor = s_cr.scroll;
-	if (s_cr.cursor >= s_cr.scroll + OF_PANEL_MAX_VISIBLE_ROWS)
-		s_cr.cursor = s_cr.scroll + OF_PANEL_MAX_VISIBLE_ROWS - 1;
+	if (s_cr.cursor >= s_cr.scroll + vis_rows)
+		s_cr.cursor = s_cr.scroll + vis_rows - 1;
 	if (s_cr.cursor >= s_cr.filtered_count)
 		s_cr.cursor = s_cr.filtered_count > 0 ? s_cr.filtered_count - 1 : 0;
 }
 
 static void cr_step_manual(int delta)
 {
+	int vis_rows = cr_vis_rows();
 	int max_s = cr_max_scroll();
 	s_cr.auto_scroll = 0;
 	s_cr.end_pause_timer = 0.0f;
@@ -437,8 +446,8 @@ static void cr_step_manual(int delta)
 	s_cr.cursor += delta;
 	if (s_cr.cursor < s_cr.scroll)
 		s_cr.cursor = s_cr.scroll;
-	if (s_cr.cursor >= s_cr.scroll + OF_PANEL_MAX_VISIBLE_ROWS)
-		s_cr.cursor = s_cr.scroll + OF_PANEL_MAX_VISIBLE_ROWS - 1;
+	if (s_cr.cursor >= s_cr.scroll + vis_rows)
+		s_cr.cursor = s_cr.scroll + vis_rows - 1;
 	cr_clamp_scroll();
 	s_cr.auto_pos = (float)s_cr.scroll;
 	s_cr.hold_pos = (float)s_cr.scroll;
@@ -463,6 +472,10 @@ void openforge_credits_enter(void)
 		memset(&s_cr, 0, sizeof(s_cr));
 		s_cr.initialized = 1;
 	}
+	s_cr.prev_inited = 0;
+	if (s_cr.visible_rows <= 0)
+		s_cr.visible_rows = OF_PANEL_MAX_VISIBLE_ROWS;
+	openforge_hooks_poll_ui_wheel_and_rclick(NULL, NULL);
 	cr_select_tab(0);
 	s_cr.auto_scroll = 1;
 	s_cr.ui_active = 1;
@@ -559,6 +572,15 @@ void openforge_credits_update(float dt)
 	cesc = ((forge_key_state(VK_ESCAPE) & 0x8000) != 0) || ((forge_key_state(VK_BACK) & 0x8000) != 0) ||
 		forge_gp_button_down(FORGE_GP_B);
 
+	if (!s_cr.prev_inited)
+	{
+		pu = cu; pd = cd; pl = cl; pr = cr; pq = cq; pe = ce;
+		ppg_u = cpg_u; ppg_d = cpg_d; phome = chome; pend = cend;
+		psp = csp; pent = cent; pesc = cesc;
+		s_cr.prev_inited = 1;
+		return;
+	}
+
 	if (cesc && !pesc)
 	{
 		openforge_credits_exit();
@@ -652,10 +674,11 @@ void openforge_credits_draw(
 	if (!s_cr.initialized)
 		openforge_credits_enter();
 
-	cr_clamp_scroll();
 	of_panel_compute_layout(
 		win_x0, win_y0, win_x1, win_y1,
 		OF_PANEL_CENTER_BROWSER, 4, 0, 1, &lay);
+	s_cr.visible_rows = lay.max_visible_rows;
+	cr_clamp_scroll();
 
 	snprintf(hdr_right, sizeof(hdr_right), "v%s | %s",
 		OPENFORGE_VERSION_STRING, s_cr.auto_scroll ? "AUTO" : "PAUSE");

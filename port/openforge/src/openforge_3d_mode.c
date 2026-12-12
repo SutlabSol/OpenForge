@@ -10485,7 +10485,7 @@ void forge_3d_update(float dt)
 	}
 
 	cur_f1 = forge_action_down(FORGE_BIND_TOGGLE_MODE);
-	if (GetAsyncKeyState(0x12) & 0x8000) /* Alt+F1 opens FaberOnline Guide/Overlay, never Monitor Mode */
+	if (forge_key_state(0x12) & 0x8000) /* Alt+F1 opens FaberOnline Guide/Overlay, never Monitor Mode */
 		cur_f1 = 0;
 	cur_f2 = forge_action_down(FORGE_BIND_PALETTE);
 	cur_f4 = forge_action_down(FORGE_BIND_THIRD_PERSON);
