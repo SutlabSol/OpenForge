@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.14.5"
+    return "1.15.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,10 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.15.0:\n"
+        "- FaberOnline v4.2.0 & Season 2 Cosmetics Sync: updated FaberOnlineLite.dll v4.2.0 and frozen Lite SDK shim with fl_loader_get_extra_cosmetic() support (ABI v1 unchanged; zero pre-bundled PNGs)\n"
+        "- 196 Emblems & Season 2 Nameplates (np_157..np_180): expanded foreground emblem bounds from 164 to 196 across dynamic 1024x832 (16x13) atlases and synced Season 2 nameplates on demand\n"
+        "- 16 Custom Visor Styles (VISOR_STYLE:0..15): parses VISOR_STYLE in both Hub-managed and standalone Lite modes, renders local third-person Spartan helmet visor tints, and adds the visor-sheen accent strip to the local scoreboard card and Main Menu [Alt+F1] pill\n\n"
         "New in v1.14.5:\n"
         "- Bug Sweep & UX Polish: guarded HALO_EXTERNAL_LAUNCHPAD F9/F6 exit so it never kills active in-game Forge sessions or Main Menu modals (keeping F6 Test Mode and F9 Tag Browser working normally); fed real clamped delta time into Main Menu modals so Credits auto-scroll & hold-scroll run identically across refresh rates\n"
         "- Modal Input & SharedForge Pack Path Polish: blocked pointer click-through behind Main Menu Asset Packs / Script Profiles / Tag Browser modals, prevented frame-1 held-key misfires on opening modals, dynamically clamped Credits visible rows, routed catalog.json installs through openforge_shared_root()/packs, added gamepad & mouse-wheel support to Asset Packs and Script Profiles, and replaced raw GetAsyncKeyState(VK_MENU) with focus-aware forge_key_state\n\n"

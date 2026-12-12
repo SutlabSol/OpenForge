@@ -21,6 +21,7 @@
 
 static HMODULE s_dll = NULL;
 static const struct fl_api_v1 *s_api = NULL;
+static fl_get_extra_cosmetic_fn s_get_extra_fn = NULL;
 static int s_hub_managed = 0;
 
 static int fl_env_is_one(const char *name)
@@ -96,6 +97,7 @@ static void fl_load_runtime_dll(void)
 		{
 			s_dll = mod;
 			s_api = api;
+			s_get_extra_fn = (fl_get_extra_cosmetic_fn)(void *)GetProcAddress(mod, "faber_lite_get_extra_cosmetic");
 			return;
 		}
 		FreeLibrary(mod);
@@ -125,6 +127,7 @@ void fl_loader_shutdown(void)
 	if (s_api && s_api->shutdown)
 		s_api->shutdown();
 	s_api = NULL;
+	s_get_extra_fn = NULL;
 	if (s_dll)
 	{
 		FreeLibrary(s_dll);
@@ -256,4 +259,17 @@ void fl_loader_poll(void)
 	if (!s_hub_managed && s_api && s_api->poll)
 		s_api->poll();
 #endif
+}
+
+int fl_loader_get_extra_cosmetic(const char *key, char *out_val, size_t cap)
+{
+	if (out_val && cap > 0)
+		out_val[0] = '\0';
+#ifdef _WIN32
+	if (!s_hub_managed && s_get_extra_fn && key && key[0])
+		return s_get_extra_fn(key, out_val, cap);
+#else
+	(void)key;
+#endif
+	return 0;
 }

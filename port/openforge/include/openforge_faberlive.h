@@ -7,6 +7,9 @@
 extern "C" {
 #endif
 
+#define OPENFORGE_EMBLEM_FG_COUNT 196
+#define OPENFORGE_VISOR_STYLE_COUNT 16
+
 struct openforge_faberlive_profile {
 	int signed_in;
 	int hub_managed;
@@ -18,6 +21,7 @@ struct openforge_faberlive_profile {
 	int primary_color;
 	int secondary_color;
 	int background_color;
+	int visor_style;
 	char gamertag[32];
 	char clan_tag[16];
 	char country[16];

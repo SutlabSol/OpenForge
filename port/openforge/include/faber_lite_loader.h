@@ -62,6 +62,7 @@ struct fl_api_v1
 };
 
 typedef const struct fl_api_v1 * (__cdecl *fl_query_api_fn)(unsigned int abi_version);
+typedef int (__cdecl *fl_get_extra_cosmetic_fn)(const char *key, char *out_val, size_t cap);
 
 int fl_loader_init(const struct fl_host_callbacks *cb, const char *game_id, const char *app_ver);
 void fl_loader_shutdown(void);
@@ -75,6 +76,7 @@ int fl_loader_get_cosmetic_png(int np_id, char *out_path, size_t cap);
 int fl_loader_get_emblem_atlases(char *out_fg_path, size_t fg_cap, char *out_bg_path, size_t bg_cap);
 int fl_loader_submit_stats(const char *json_body);
 int fl_loader_generate_device_code(char *out_code, size_t cap, char *out_err, size_t err_cap);
+int fl_loader_get_extra_cosmetic(const char *key, char *out_val, size_t cap);
 void fl_loader_poll(void);
 
 #ifdef __cplusplus

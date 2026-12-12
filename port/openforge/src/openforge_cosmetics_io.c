@@ -132,7 +132,8 @@ unsigned char *openforge_cosmetics_compose_emblem_64(
 	int secondary_layer,
 	int c1,
 	int c2,
-	int c3)
+	int c3,
+	int *out_atlas_too_small)
 {
 	unsigned long fg_w = 0, fg_h = 0, bg_w = 0, bg_h = 0;
 	unsigned char *fg_px = NULL;
@@ -143,6 +144,8 @@ unsigned char *openforge_cosmetics_compose_emblem_64(
 	int px, py;
 	int idx1, idx2, idx3;
 
+	if (out_atlas_too_small)
+		*out_atlas_too_small = 0;
 	if (!fg_atlas_path || !fg_atlas_path[0])
 		return NULL;
 	fg_px = openforge_cosmetics_decode_png_file(fg_atlas_path, &fg_w, &fg_h);
@@ -153,10 +156,14 @@ unsigned char *openforge_cosmetics_compose_emblem_64(
 	}
 	if (fg < 0)
 		fg = 0;
+	if (fg >= 196)
+		fg = 195;
 	fg_tx = (unsigned long)(fg % 16) * 64u;
 	fg_ty = (unsigned long)(fg / 16) * 64u;
 	if (fg_tx + 64u > fg_w || fg_ty + 64u > fg_h)
 	{
+		if (out_atlas_too_small)
+			*out_atlas_too_small = 1;
 		fg_tx = 0;
 		fg_ty = 0;
 	}

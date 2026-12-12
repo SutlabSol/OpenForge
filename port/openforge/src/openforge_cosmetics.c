@@ -31,6 +31,7 @@ extern void draw_quad(rectangle2d *rectangle, pixel32 color);
 extern void openforge_ui_draw_str(int large, long font, short x, short y, char const *ascii, uint32_t argb);
 extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
 extern void platform_video_window_size(int *width, int *height);
+extern long player_control_get_unit_index(short player_index);
 
 extern unsigned char *openforge_cosmetics_decode_png_file(char const *path, unsigned long *out_w, unsigned long *out_h);
 extern unsigned char *openforge_cosmetics_compose_emblem_64(
@@ -41,7 +42,8 @@ extern unsigned char *openforge_cosmetics_compose_emblem_64(
 	int secondary_layer,
 	int c1,
 	int c2,
-	int c3);
+	int c3,
+	int *out_atlas_too_small);
 extern void openforge_cosmetics_free(void *ptr);
 
 #ifndef HALO_WINDOWS
@@ -56,17 +58,68 @@ struct openforge_faberlive_profile {
 	int primary_color;
 	int secondary_color;
 	int background_color;
+	int visor_style;
 	char gamertag[32];
 	char clan_tag[16];
 	char country[16];
 };
 #endif
 
+struct openforge_visor_style_desc {
+	int id;
+	char const *name;
+	unsigned char hi_r, hi_g, hi_b;
+	unsigned char lo_r, lo_g, lo_b;
+	int stock_fallback;
+};
+
+static const struct openforge_visor_style_desc k_visor_styles[16] = {
+	{  0, "Standard Gold",        250, 204,  21, 133,  77,  14,  5 },
+	{  1, "UNSC Chrome",          226, 232, 240,  71,  85, 105,  0 },
+	{  2, "Field Olive",          132, 169, 108,  54,  77,  41, 13 },
+	{  3, "Cobalt MK-V",           59, 130, 246,  30,  58, 138, 10 },
+	{  4, "Midnight Obsidian",     71,  85, 105,   9,  13,  22,  1 },
+	{  5, "Crimson Stalker",      239,  68,  68, 127,  29,  29,  2 },
+	{  6, "Emerald Cartographer",  34, 197,  94,  20,  83,  45,  6 },
+	{  7, "Slipspace Cyan",        34, 211, 238,  14, 116, 144,  9 },
+	{  8, "Covenant Violet",      168,  85, 247,  76,  29, 149,  8 },
+	{  9, "Blood Gulch Copper",   251, 146,  60, 124,  45,  18, 14 },
+	{ 10, "Arctic Platinum",      248, 250, 252, 100, 116, 139,  0 },
+	{ 11, "Flood Necrotic",       163, 230,  53,  54,  83,  20, 13 },
+	{ 12, "Cortana Hologram",      96, 165, 250,  29,  78, 216,  3 },
+	{ 13, "Solar Flare",          253, 224,  71, 234,  88,  12,  5 },
+	{ 14, "Forerunner Hardlight", 103, 232, 249,  99, 102, 241,  9 },
+	{ 15, "Mythic Prism",         244, 114, 182,  56, 189, 248,  7 }
+};
+
+static const struct openforge_visor_style_desc *of_visor_get(int visor_id)
+{
+	if (visor_id < 0)
+		visor_id = 0;
+	if (visor_id >= 16)
+		visor_id = 15;
+	return &k_visor_styles[visor_id];
+}
+
+static uint32_t of_rgb_argb(unsigned char r, unsigned char g, unsigned char b)
+{
+	return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+static uint32_t of_blend_rgb_argb(const struct openforge_visor_style_desc *vs)
+{
+	unsigned int r = ((unsigned int)vs->hi_r + (unsigned int)vs->lo_r) / 2u;
+	unsigned int g = ((unsigned int)vs->hi_g + (unsigned int)vs->lo_g) / 2u;
+	unsigned int b = ((unsigned int)vs->hi_b + (unsigned int)vs->lo_b) / 2u;
+	return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
 static struct openforge_faberlive_profile s_prof;
 static unsigned long s_last_cos_gen = 0;
 static unsigned long s_last_art_forget_gen = 0;
 static unsigned long s_last_sync_req_gen = 0;
 static int s_last_sync_req_np = -999;
+static int s_last_sync_req_fg = -1;
 
 static struct bitmap_data s_np_bmp;
 static unsigned char s_np_dummy[16];
@@ -317,10 +370,19 @@ void openforge_cosmetics_sync(void)
 
 			if (!key_match)
 			{
+				int atlas_too_small = 0;
 				unsigned char *px = openforge_cosmetics_compose_emblem_64(
 					fg_path, bg_path[0] ? bg_path : NULL,
 					s_prof.fg, s_prof.bg, s_prof.secondary_layer,
-					s_prof.primary_color, s_prof.secondary_color, s_prof.background_color);
+					s_prof.primary_color, s_prof.secondary_color, s_prof.background_color,
+					&atlas_too_small);
+				if (atlas_too_small && !s_prof.hub_managed && s_prof.ready &&
+					(s_last_sync_req_gen != cos_gen || s_last_sync_req_fg != s_prof.fg))
+				{
+					s_last_sync_req_gen = cos_gen;
+					s_last_sync_req_fg = s_prof.fg;
+					openforge_faberlive_request_cosmetics_sync(s_prof.nameplate);
+				}
 				if (px)
 				{
 					of_clear_emblem_texture();
@@ -469,14 +531,27 @@ void openforge_main_menu_faberlive_draw(short vp_w, short vp_h, long font_index)
 	s_pill_vp_w = vp_w;
 	s_pill_vp_h = vp_h;
 
-	fill_col = s_pill_hovered ? 0xE6142C48u : 0xCC0A1828u;
-	accent_col = signed_in ? 0xFF3FD0FFu : 0xFF7FA6C4u;
-	border_col = s_pill_hovered ? 0xFF66D8FFu : 0xAA4EA8DEu;
-	text_col = s_pill_hovered ? 0xFFFFFFFFu : 0xFFE6F4FFu;
+	{
+		const struct openforge_visor_style_desc *vs = of_visor_get(s_prof.visor_style);
+		fill_col = s_pill_hovered ? 0xE6142C48u : 0xCC0A1828u;
+		accent_col = signed_in ? of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b) : 0xFF7FA6C4u;
+		border_col = s_pill_hovered ? 0xFF66D8FFu : 0xAA4EA8DEu;
+		text_col = s_pill_hovered ? 0xFFFFFFFFu : 0xFFE6F4FFu;
 
-	of_draw_rect(x0, y0, x1, y1, fill_col);
-	of_draw_border(x0, y0, x1, y1, 1, border_col);
-	of_draw_rect(x0, y0, (short)(x0 + 3), y1, accent_col);
+		of_draw_rect(x0, y0, x1, y1, fill_col);
+		of_draw_border(x0, y0, x1, y1, 1, border_col);
+		of_draw_rect(x0, y0, (short)(x0 + 3), y1, accent_col);
+		if (signed_in && (x1 - (x0 + 3)) >= 6)
+		{
+			short sx0 = (short)(x0 + 3);
+			short sw = (short)(x1 - sx0);
+			short smid1 = (short)(sx0 + (sw * 45) / 100);
+			short smid2 = (short)(sx0 + (sw * 72) / 100);
+			of_draw_rect(sx0, (short)(y1 - 2), smid1, y1, of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b));
+			of_draw_rect(smid1, (short)(y1 - 2), smid2, y1, of_blend_rgb_argb(vs));
+			of_draw_rect(smid2, (short)(y1 - 2), x1, y1, of_rgb_argb(vs->lo_r, vs->lo_g, vs->lo_b));
+		}
+	}
 
 	text_x0 = (short)(x0 + 9);
 	if (signed_in && s_emblem_valid && s_emblem_bmp_init && s_emblem_bmp.hardware_format)
@@ -609,7 +684,25 @@ void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, sh
 		of_draw_rect(x0, y0, x1, y1, of_scale_argb(0x44060D18u, alpha));
 	}
 	of_draw_border(x0, y0, x1, y1, 1, border_col);
-	of_draw_rect(x0, y0, (short)(x0 + 3), y1, accent_col);
+	if (is_online)
+	{
+		const struct openforge_visor_style_desc *vs = of_visor_get(s_prof.visor_style);
+		short sx0 = (short)(x0 + 3);
+		short sw = (short)(x1 - sx0);
+		of_draw_rect(x0, y0, (short)(x0 + 3), y1, of_scale_argb(of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b), alpha));
+		if (sw >= 6)
+		{
+			short smid1 = (short)(sx0 + (sw * 42) / 100);
+			short smid2 = (short)(sx0 + (sw * 72) / 100);
+			of_draw_rect(sx0, (short)(y1 - 3), smid1, y1, of_scale_argb(of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b), alpha));
+			of_draw_rect(smid1, (short)(y1 - 3), smid2, y1, of_scale_argb(of_blend_rgb_argb(vs), alpha));
+			of_draw_rect(smid2, (short)(y1 - 3), x1, y1, of_scale_argb(of_rgb_argb(vs->lo_r, vs->lo_g, vs->lo_b), alpha));
+		}
+	}
+	else
+	{
+		of_draw_rect(x0, y0, (short)(x0 + 3), y1, accent_col);
+	}
 
 	text_x0 = (short)(x0 + 10);
 	if (is_online && s_emblem_valid && s_emblem_bmp_init && s_emblem_bmp.hardware_format)
@@ -688,7 +781,74 @@ int openforge_cosmetics_force_scoreboard(void)
 	if (cached < 0)
 	{
 		char const *vshot = getenv("OPENFORGE_VISUAL_SHOT");
-		cached = (vshot && strcmp(vshot, "v1142_scoreboard") == 0) ? 1 : 0;
+		cached = (vshot && (strcmp(vshot, "v1142_scoreboard") == 0 ||
+			strcmp(vshot, "v1150_scoreboard") == 0)) ? 1 : 0;
 	}
 	return cached;
+}
+
+static float of_clamp01(float v)
+{
+	if (v < 0.0f) return 0.0f;
+	if (v > 1.0f) return 1.0f;
+	return v;
+}
+
+void openforge_cosmetics_apply_local_visor_shader(
+	long unique_identifier,
+	int first_person,
+	short change_color_source,
+	int has_reflection_cube,
+	float perp_brightness,
+	float par_brightness,
+	float *diffuse_r,
+	float *diffuse_g,
+	float *diffuse_b,
+	float *perp_r,
+	float *perp_g,
+	float *perp_b,
+	float *par_r,
+	float *par_g,
+	float *par_b)
+{
+	const struct openforge_visor_style_desc *vs;
+	float hi_r, hi_g, hi_b, lo_r, lo_g, lo_b;
+
+	if (first_person || unique_identifier == NONE || change_color_source != 0 || !has_reflection_cube)
+		return;
+	if (perp_brightness <= 0.25f || par_brightness <= 0.25f)
+		return;
+
+	openforge_cosmetics_sync();
+	if (!s_prof.signed_in || s_prof.visor_style <= 0 || s_prof.visor_style >= 16)
+		return;
+	if (player_control_get_unit_index(0) != unique_identifier)
+		return;
+
+	vs = of_visor_get(s_prof.visor_style);
+	hi_r = (float)vs->hi_r / 255.0f;
+	hi_g = (float)vs->hi_g / 255.0f;
+	hi_b = (float)vs->hi_b / 255.0f;
+	lo_r = (float)vs->lo_r / 255.0f;
+	lo_g = (float)vs->lo_g / 255.0f;
+	lo_b = (float)vs->lo_b / 255.0f;
+
+	if (diffuse_r && diffuse_g && diffuse_b)
+	{
+		*diffuse_r = of_clamp01((*diffuse_r) * (0.28f + 0.72f * hi_r));
+		*diffuse_g = of_clamp01((*diffuse_g) * (0.28f + 0.72f * hi_g));
+		*diffuse_b = of_clamp01((*diffuse_b) * (0.28f + 0.72f * hi_b));
+	}
+	if (perp_r && perp_g && perp_b)
+	{
+		*perp_r = of_clamp01(hi_r);
+		*perp_g = of_clamp01(hi_g);
+		*perp_b = of_clamp01(hi_b);
+	}
+	if (par_r && par_g && par_b)
+	{
+		*par_r = of_clamp01(lo_r * 1.15f + 0.12f * hi_r);
+		*par_g = of_clamp01(lo_g * 1.15f + 0.12f * hi_g);
+		*par_b = of_clamp01(lo_b * 1.15f + 0.12f * hi_b);
+	}
 }

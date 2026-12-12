@@ -17,6 +17,22 @@ int openforge_main_menu_faberlive_handle_pointer(float win_x, float win_y,
 void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, short panel_x1, float alpha);
 void openforge_scoreboard_draw_local_row_badge(short row_x0, short row_y0, short row_x1, short row_y1, float alpha);
 int openforge_cosmetics_force_scoreboard(void);
+void openforge_cosmetics_apply_local_visor_shader(
+	long unique_identifier,
+	int first_person,
+	short change_color_source,
+	int has_reflection_cube,
+	float perp_brightness,
+	float par_brightness,
+	float *diffuse_r,
+	float *diffuse_g,
+	float *diffuse_b,
+	float *perp_r,
+	float *perp_g,
+	float *perp_b,
+	float *par_r,
+	float *par_g,
+	float *par_b);
 
 #ifdef __cplusplus
 }
