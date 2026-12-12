@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.15.0"
+    return "1.16.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,10 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.16.0:\n"
+        "- FaberOnline v4.3.0 & FaberOnlineLite.dll v4.3.0 Sync: bundled updated v4.3.0 Lite DLL (ABI v1 unchanged) parsing FX_ID, VISOR_ENABLED, and FX_ENABLED across both Hub-managed and standalone Lite modes\n"
+        "- Client-Side Mythic Armor Effects (FX_ID:0..15): renders procedural radial-glow particles anchored to your local Spartan head, spine, or aura in third-person views (line-of-sight occluded via collision_test_line, hidden in first-person <0.45u and cinematics) plus an active FX glow badge on the local scoreboard card\n"
+        "- Cosmetic Opt-Out Toggles: added display.custom_visors (HALO_COSMETICS_VISORS) and display.armor_effects (HALO_COSMETICS_ARMOR_FX) alongside FaberOnline's VISOR_ENABLED / FX_ENABLED flags to gate visor shader/card sheen and armor particle rendering locally\n\n"
         "New in v1.15.0:\n"
         "- FaberOnline v4.2.0 & Season 2 Cosmetics Sync: updated FaberOnlineLite.dll v4.2.0 and frozen Lite SDK shim with fl_loader_get_extra_cosmetic() support (ABI v1 unchanged; zero pre-bundled PNGs)\n"
         "- 196 Emblems & Season 2 Nameplates (np_157..np_180): expanded foreground emblem bounds from 164 to 196 across dynamic 1024x832 (16x13) atlases and synced Season 2 nameplates on demand\n"

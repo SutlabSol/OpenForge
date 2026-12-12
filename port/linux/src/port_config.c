@@ -242,6 +242,10 @@ static const struct config_setting config_settings[] =
 		"The PC menus' language: \"maps\" for the language of the Custom Edition\n"
 		"whose loc.map is in custom_maps (as that edition shows them; English\n"
 		"without one), \"english\" for English. The port's own lines are English." },
+	{ "display.custom_visors", _config_boolean, "true", "HALO_COSMETICS_VISORS", _environment_value, _platform_all,
+		"Apply FaberOnline custom visor tints to local Spartan visors and cards." },
+	{ "display.armor_effects", _config_boolean, "true", "HALO_COSMETICS_ARMOR_FX", _environment_value, _platform_all,
+		"Render client-side Mythic Armor Effects on local Spartans in third-person views." },
 	{ "display.player_names", _config_string, "\"all\"", "HALO_PLAYER_NAMES", _environment_value, _platform_all,
 		"In multiplayer, whose names are drawn above their heads: \"all\",\n"
 		"\"allies\", \"enemies\" or \"none\". An enemy's shows only within the\n"

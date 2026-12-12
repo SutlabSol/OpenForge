@@ -16,9 +16,18 @@
 
 #include "bitmaps/bitmap_group.h"
 #include "bitmaps/bitmaps.h"
+#include "cutscene/cinematics.h"
+#include "game/players.h"
 #include "interface/interface.h"
+#include "math/real_math.h"
+#include "memory/data.h"
+#include "objects/object_types.h"
+#include "objects/objects.h"
+#include "physics/collisions.h"
 #include "rasterizer/rasterizer.h"
 #include "render/render.h"
+#include "render/render_camera_projection.h"
+#include "units/units.h"
 #include "halo_menus.h"
 
 #include <stdio.h>
@@ -32,6 +41,7 @@ extern void openforge_ui_draw_str(int large, long font, short x, short y, char c
 extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
 extern void platform_video_window_size(int *width, int *height);
 extern long player_control_get_unit_index(short player_index);
+extern int config_boolean(char const *name);
 
 extern unsigned char *openforge_cosmetics_decode_png_file(char const *path, unsigned long *out_w, unsigned long *out_h);
 extern unsigned char *openforge_cosmetics_compose_emblem_64(
@@ -59,11 +69,71 @@ struct openforge_faberlive_profile {
 	int secondary_color;
 	int background_color;
 	int visor_style;
+	int armor_fx;
+	int visor_enabled;
+	int armor_fx_enabled;
 	char gamertag[32];
 	char clan_tag[16];
 	char country[16];
 };
 #endif
+
+enum openforge_fx_anchor {
+	_of_fx_anchor_none = 0,
+	_of_fx_anchor_spine = 1,
+	_of_fx_anchor_head = 2,
+	_of_fx_anchor_aura = 3
+};
+
+enum openforge_fx_style {
+	_of_fx_none = 0,
+	_of_fx_aura,
+	_of_fx_mist,
+	_of_fx_sparks,
+	_of_fx_flame,
+	_of_fx_ring,
+	_of_fx_spore,
+	_of_fx_confetti,
+	_of_fx_lightning
+};
+
+struct openforge_armor_fx_desc {
+	int id;
+	char const *name;
+	char const *badge_label;
+	int anchor;
+	int style;
+	unsigned char hi_r, hi_g, hi_b;
+	unsigned char lo_r, lo_g, lo_b;
+};
+
+static const struct openforge_armor_fx_desc k_armor_fx_specs[16] = {
+	{  0, "None",                "NONE",     _of_fx_anchor_none,  _of_fx_none,      100, 116, 139,  30,  41,  59 },
+	{  1, "Shield Shimmer",      "SHIMMER",  _of_fx_anchor_spine, _of_fx_aura,       56, 189, 248,   3, 105, 161 },
+	{  2, "Cryo Mist",           "CRYO",     _of_fx_anchor_head,  _of_fx_mist,      186, 230, 253,   2, 132, 199 },
+	{  3, "Overcharge Sparks",   "SPARKS",   _of_fx_anchor_spine, _of_fx_sparks,    250, 204,  21, 180,  83,   9 },
+	{  4, "Covenant Plasma",     "PLASMA",   _of_fx_anchor_head,  _of_fx_flame,     168,  85, 247,  76,  29, 149 },
+	{  5, "Sentinel Pulse",      "SENTINEL", _of_fx_anchor_spine, _of_fx_ring,       34, 197,  94,  20,  83,  45 },
+	{  6, "Canyon Embers",       "EMBERS",   _of_fx_anchor_spine, _of_fx_sparks,    251, 146,  60, 154,  52,  18 },
+	{  7, "Sidewinder Flurry",   "FLURRY",   _of_fx_anchor_aura,  _of_fx_mist,      224, 242, 254,  14, 165, 233 },
+	{  8, "Flood Pestilence",    "FLOOD",    _of_fx_anchor_spine, _of_fx_spore,     163, 230,  53,  54,  83,  20 },
+	{  9, "Grunt Birthday",      "BIRTHDAY", _of_fx_anchor_head,  _of_fx_confetti,  244, 114, 182, 253, 224,  71 },
+	{ 10, "Solar Flame",         "SOLAR",    _of_fx_anchor_head,  _of_fx_flame,     251, 146,  60, 220,  38,  38 },
+	{ 11, "Cartographer Halo",   "HALO FX",  _of_fx_anchor_head,  _of_fx_ring,      103, 232, 249,  37,  99, 235 },
+	{ 12, "Slipspace Lightning", "SLIPSPCE", _of_fx_anchor_spine, _of_fx_lightning,  56, 189, 248,  99, 102, 241 },
+	{ 13, "Blue Flame",          "BLUE FLM", _of_fx_anchor_head,  _of_fx_flame,      96, 165, 250,  29,  78, 216 },
+	{ 14, "Hardlight Crown",     "HARDLGHT", _of_fx_anchor_head,  _of_fx_ring,      103, 232, 249, 129, 140, 248 },
+	{ 15, "Mythic Supernova",    "SUPRNOVA", _of_fx_anchor_aura,  _of_fx_lightning, 244, 114, 182,  56, 189, 248 }
+};
+
+static const struct openforge_armor_fx_desc *of_armor_fx_get(int fx_id)
+{
+	if (fx_id < 0)
+		fx_id = 0;
+	if (fx_id >= 16)
+		fx_id = 15;
+	return &k_armor_fx_specs[fx_id];
+}
 
 struct openforge_visor_style_desc {
 	int id;
@@ -116,6 +186,16 @@ static uint32_t of_blend_rgb_argb(const struct openforge_visor_style_desc *vs)
 
 static struct openforge_faberlive_profile s_prof;
 static unsigned long s_last_cos_gen = 0;
+
+static int of_visors_enabled(void)
+{
+	return config_boolean("display.custom_visors") && s_prof.visor_enabled;
+}
+
+static int of_armor_fx_enabled(void)
+{
+	return config_boolean("display.armor_effects") && s_prof.armor_fx_enabled;
+}
 static unsigned long s_last_art_forget_gen = 0;
 static unsigned long s_last_sync_req_gen = 0;
 static int s_last_sync_req_np = -999;
@@ -138,6 +218,13 @@ static int s_emblem_valid = 0;
 static int s_emblem_key[6] = { -1, -1, -1, -1, -1, -1 };
 static char s_emblem_fg_loaded[512];
 static char s_emblem_bg_loaded[512];
+
+static struct bitmap_data s_fx_glow_bmp;
+static unsigned char s_fx_glow_dummy[16];
+static int s_fx_glow_bmp_init = 0;
+static unsigned char s_fx_glow_rgba[64 * 64 * 4];
+static int s_fx_glow_rgba_init = 0;
+static unsigned long s_fx_glow_forget_gen = 0;
 
 /* Main Menu pill bounds cached for hit-testing against SDL pointer */
 static short s_pill_x0 = 0;
@@ -187,7 +274,7 @@ static void of_draw_border(short x0, short y0, short x1, short y1, short thick, 
 	of_draw_rect((short)(x1 - thick), y0, x1, y1, argb);
 }
 
-static void of_draw_bitmap_quad(struct bitmap_data *bitmap, short x0, short y0, short x1, short y1, uint32_t tint_argb)
+static void of_draw_bitmap_quad_blend(struct bitmap_data *bitmap, float x0, float y0, float x1, float y1, uint32_t tint_argb, short blend_fn)
 {
 	struct dynamic_screen_vertex vertices[4];
 	struct rasterizer_dynamic_screen_geometry_parameters parameters;
@@ -198,8 +285,8 @@ static void of_draw_bitmap_quad(struct bitmap_data *bitmap, short x0, short y0, 
 
 	for (v = 0; v < 4; v++)
 	{
-		vertices[v].position.x = (v % 3) ? (real)x1 : (real)x0;
-		vertices[v].position.y = (v > 1) ? (real)y1 : (real)y0;
+		vertices[v].position.x = (v % 3) ? x1 : x0;
+		vertices[v].position.y = (v > 1) ? y1 : y0;
 		vertices[v].texture_coordinates.x = (v % 3) ? 1.0f : 0.0f;
 		vertices[v].texture_coordinates.y = (v > 1) ? 1.0f : 0.0f;
 		vertices[v].color = tint_argb;
@@ -216,12 +303,17 @@ static void of_draw_bitmap_quad(struct bitmap_data *bitmap, short x0, short y0, 
 	parameters.map_texture_scale[0].i = 1.0f;
 	parameters.map_texture_scale[0].j = 1.0f;
 	parameters.point_sampled = FALSE;
-	parameters.framebuffer_blend_function = 0;
+	parameters.framebuffer_blend_function = blend_fn;
 	parameters.map[0] = bitmap;
 	parameters.map[1] = NULL;
 	parameters.map[2] = NULL;
 
 	rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);
+}
+
+static void of_draw_bitmap_quad(struct bitmap_data *bitmap, short x0, short y0, short x1, short y1, uint32_t tint_argb)
+{
+	of_draw_bitmap_quad_blend(bitmap, (float)x0, (float)y0, (float)x1, (float)y1, tint_argb, 0);
 }
 
 static int of_ensure_bitmap_slot(struct bitmap_data *bmp, unsigned char dummy[16], int *inited)
@@ -244,6 +336,44 @@ static int of_ensure_bitmap_slot(struct bitmap_data *bmp, unsigned char dummy[16
 		return 1;
 	}
 	return 0;
+}
+
+static struct bitmap_data *of_ensure_fx_glow_bitmap(void)
+{
+	unsigned long forget_gen = halo_menus_art_forget_generation();
+
+	if (!s_fx_glow_rgba_init)
+	{
+		int x, y;
+		for (y = 0; y < 64; y++)
+		{
+			real dy = (((real)y + 0.5f) / 32.0f) - 1.0f;
+			for (x = 0; x < 64; x++)
+			{
+				real dx = (((real)x + 0.5f) / 32.0f) - 1.0f;
+				real r = square_root(dx * dx + dy * dy);
+				real g = (r < 1.0f) ? (1.0f - r) : 0.0f;
+				unsigned int a = (unsigned int)(g * g * 255.0f + 0.5f);
+				unsigned char *px = s_fx_glow_rgba + ((size_t)y * 64u + (size_t)x) * 4u;
+				if (a > 255u)
+					a = 255u;
+				px[0] = 255u;
+				px[1] = 255u;
+				px[2] = 255u;
+				px[3] = (unsigned char)a;
+			}
+		}
+		s_fx_glow_rgba_init = 1;
+	}
+
+	if (!s_fx_glow_bmp_init || !s_fx_glow_bmp.hardware_format || s_fx_glow_forget_gen != forget_gen)
+	{
+		if (!of_ensure_bitmap_slot(&s_fx_glow_bmp, s_fx_glow_dummy, &s_fx_glow_bmp_init))
+			return NULL;
+		halo_menus_art_register_rgba(s_fx_glow_bmp.hardware_format, s_fx_glow_rgba, 64u, 64u);
+		s_fx_glow_forget_gen = forget_gen;
+	}
+	return &s_fx_glow_bmp;
 }
 
 static void of_clear_np_texture(void)
@@ -533,15 +663,16 @@ void openforge_main_menu_faberlive_draw(short vp_w, short vp_h, long font_index)
 
 	{
 		const struct openforge_visor_style_desc *vs = of_visor_get(s_prof.visor_style);
+		int show_visor_sheen = (signed_in && of_visors_enabled()) ? 1 : 0;
 		fill_col = s_pill_hovered ? 0xE6142C48u : 0xCC0A1828u;
-		accent_col = signed_in ? of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b) : 0xFF7FA6C4u;
+		accent_col = show_visor_sheen ? of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b) : 0xFF7FA6C4u;
 		border_col = s_pill_hovered ? 0xFF66D8FFu : 0xAA4EA8DEu;
 		text_col = s_pill_hovered ? 0xFFFFFFFFu : 0xFFE6F4FFu;
 
 		of_draw_rect(x0, y0, x1, y1, fill_col);
 		of_draw_border(x0, y0, x1, y1, 1, border_col);
 		of_draw_rect(x0, y0, (short)(x0 + 3), y1, accent_col);
-		if (signed_in && (x1 - (x0 + 3)) >= 6)
+		if (show_visor_sheen && (x1 - (x0 + 3)) >= 6)
 		{
 			short sx0 = (short)(x0 + 3);
 			short sw = (short)(x1 - sx0);
@@ -653,8 +784,8 @@ void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, sh
 	openforge_cosmetics_sync();
 
 	card_w = (short)(panel_x1 - panel_x0);
-	if (card_w > 268)
-		card_w = 268;
+	if (card_w > 296)
+		card_w = 296;
 	if (card_w < 140)
 		card_w = 140;
 
@@ -684,7 +815,7 @@ void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, sh
 		of_draw_rect(x0, y0, x1, y1, of_scale_argb(0x44060D18u, alpha));
 	}
 	of_draw_border(x0, y0, x1, y1, 1, border_col);
-	if (is_online)
+	if (is_online && of_visors_enabled())
 	{
 		const struct openforge_visor_style_desc *vs = of_visor_get(s_prof.visor_style);
 		short sx0 = (short)(x0 + 3);
@@ -741,7 +872,37 @@ void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, sh
 
 	font_index = hud_get_font_index();
 	openforge_ui_draw_str_box(0, font_index, text_x0, (short)(y0 + 5), (short)(x1 - 6), (short)(y0 + 21), 0, name_line, title_col);
-	openforge_ui_draw_str_box(0, font_index, text_x0, (short)(y0 + 21), (short)(x1 - 6), (short)(y1 - 3), 0, sub_line, sub_col);
+	{
+		short sub_x1 = (short)(x1 - 6);
+		if (is_online && of_armor_fx_enabled() && s_prof.armor_fx > 0 && s_prof.armor_fx < 16 && card_w >= 210)
+		{
+			const struct openforge_armor_fx_desc *fx = of_armor_fx_get(s_prof.armor_fx);
+			struct bitmap_data *glow = of_ensure_fx_glow_bitmap();
+			short badge_w = (short)(24 + (int)strlen(fx->badge_label) * 9);
+			short max_badge_w = (short)(x1 - text_x0 - 96);
+			if (badge_w > 106)
+				badge_w = 106;
+			if (badge_w > max_badge_w)
+				badge_w = max_badge_w;
+			if (badge_w >= 54)
+			{
+				short bx1 = (short)(x1 - 6);
+				short bx0 = (short)(bx1 - badge_w);
+				short by0 = (short)(y0 + 21);
+				short by1 = (short)(y1 - 5);
+				uint32_t hi_c = of_rgb_argb(fx->hi_r, fx->hi_g, fx->hi_b);
+				uint32_t lo_c = of_rgb_argb(fx->lo_r, fx->lo_g, fx->lo_b);
+				of_draw_rect(bx0, by0, bx1, by1, of_scale_argb((lo_c & 0x00FFFFFFu) | 0xA8000000u, alpha));
+				of_draw_border(bx0, by0, bx1, by1, 1, of_scale_argb((hi_c & 0x00FFFFFFu) | 0xB8000000u, alpha));
+				if (glow && glow->hardware_format)
+					of_draw_bitmap_quad_blend(glow, (float)bx0 + 1.0f, (float)by0 + 1.0f, (float)bx0 + 13.0f, (float)by1 - 1.0f, of_scale_argb(hi_c, alpha), 0);
+				of_draw_rect((short)(bx0 + 5), (short)(by0 + 5), (short)(bx0 + 9), (short)(by1 - 5), of_scale_argb(0xFFF8FAFCu, alpha));
+				openforge_ui_draw_str_box(0, font_index, (short)(bx0 + 14), (short)(by0 + 1), (short)(bx1 - 3), by1, 0, fx->badge_label, of_scale_argb(0xFFF2F8FFu, alpha));
+				sub_x1 = (short)(bx0 - 4);
+			}
+		}
+		openforge_ui_draw_str_box(0, font_index, text_x0, (short)(y0 + 21), sub_x1, (short)(y1 - 3), 0, sub_line, sub_col);
+	}
 }
 
 void openforge_scoreboard_draw_local_row_badge(short row_x0, short row_y0, short row_x1, short row_y1, float alpha)
@@ -782,9 +943,187 @@ int openforge_cosmetics_force_scoreboard(void)
 	{
 		char const *vshot = getenv("OPENFORGE_VISUAL_SHOT");
 		cached = (vshot && (strcmp(vshot, "v1142_scoreboard") == 0 ||
-			strcmp(vshot, "v1150_scoreboard") == 0)) ? 1 : 0;
+			strcmp(vshot, "v1150_scoreboard") == 0 ||
+			strcmp(vshot, "v1160_scoreboard") == 0)) ? 1 : 0;
 	}
 	return cached;
+}
+
+void openforge_cosmetics_draw_armor_fx(void)
+{
+#ifdef HALO_WINDOWS
+	struct openforge_armor_fx_desc const *spec;
+	struct bitmap_data *glow;
+	long local0_pi;
+	long unit_index;
+	long ignore_idx;
+	struct player_datum *pd;
+	struct unit_datum *ud;
+	real_point3d origin;
+	real_point3d anchor;
+	struct collision_result col;
+	real dist;
+	short vx0, vy0, vx1, vy1;
+	real vw, vh;
+	unsigned long now_ms;
+	real t_sec;
+	int i;
+	int pcount = 14;
+
+	openforge_cosmetics_sync();
+	if (!s_prof.signed_in || !of_armor_fx_enabled() || s_prof.armor_fx <= 0 || s_prof.armor_fx >= 16)
+		return;
+	if (!player_data || cinematic_in_progress())
+		return;
+
+	local0_pi = local_player_get_player_index(0);
+	if (local0_pi == NONE)
+		return;
+	pd = player_get(local0_pi);
+	if (!pd || pd->quit_out_of_game || pd->unit_index == NONE)
+		return;
+	unit_index = pd->unit_index;
+	ud = (struct unit_datum *)object_try_and_get_and_verify_type(unit_index, _object_mask_unit);
+	if (!ud || TEST_FLAG(ud->object.damage_flags, _object_dead_bit))
+		return;
+
+	spec = of_armor_fx_get(s_prof.armor_fx);
+	if (spec->anchor == _of_fx_anchor_none || spec->style == _of_fx_none)
+		return;
+
+	object_get_origin(unit_index, &origin);
+	anchor = origin;
+	if (spec->anchor == _of_fx_anchor_head)
+		anchor.z += 0.58f;
+	else if (spec->anchor == _of_fx_anchor_aura)
+		anchor.z += 0.42f;
+	else
+		anchor.z += 0.36f;
+
+	dist = distance3d(&render.camera.position, &anchor);
+	if (dist < 0.45f || dist > 45.0f)
+		return;
+
+	ignore_idx = (ud->object.parent_object_index != NONE) ? ud->object.parent_object_index : unit_index;
+	if (collision_test_line(_collision_test_for_line_of_sight_flags, &render.camera.position, &anchor, ignore_idx, &col) &&
+		col.t < 0.92f)
+	{
+		return;
+	}
+
+	glow = of_ensure_fx_glow_bitmap();
+	if (!glow || !glow->hardware_format)
+		return;
+
+	vx0 = render.camera.viewport_bounds.x0;
+	vy0 = render.camera.viewport_bounds.y0;
+	vx1 = render.camera.viewport_bounds.x1;
+	vy1 = render.camera.viewport_bounds.y1;
+	vw = (real)(vx1 - vx0);
+	vh = (real)(vy1 - vy0);
+	if (vw <= 1.0f || vh <= 1.0f)
+		return;
+
+	now_ms = system_milliseconds();
+	t_sec = (real)(now_ms % 600000UL) * 0.001f;
+
+	for (i = 0; i < pcount; i++)
+	{
+		real phase = t_sec * 1.65f + (real)i * 0.4487989f;
+		real cyc = phase - (real)(int)phase;
+		real ang = phase * 2.1f + (real)i * 1.0471975f;
+		real_point3d wp = anchor;
+		real_point3d vp;
+		real_point2d sp;
+		real sx, sy, sz_px, half, mix;
+		unsigned char r, g, b, a;
+		uint32_t col_argb;
+
+		if (spec->style == _of_fx_flame)
+		{
+			real rad = 0.08f * (1.0f - cyc * 0.55f);
+			wp.x += cosine(ang) * rad;
+			wp.y += sine(ang) * rad;
+			wp.z += cyc * 0.24f - 0.04f;
+		}
+		else if (spec->style == _of_fx_ring)
+		{
+			real rad = 0.21f;
+			wp.x += cosine(ang) * rad;
+			wp.y += sine(ang) * rad;
+			wp.z += sine(t_sec * 2.4f + (real)i * 0.4f) * 0.03f;
+		}
+		else if (spec->style == _of_fx_lightning)
+		{
+			real rad = 0.16f + 0.08f * sine(phase * 7.3f);
+			wp.x += cosine(ang * 2.7f) * rad;
+			wp.y += sine(ang * 2.7f) * rad;
+			wp.z += (real)((i % 5) - 2) * 0.08f;
+		}
+		else if (spec->style == _of_fx_confetti)
+		{
+			real rad = 0.18f * cyc + 0.06f;
+			wp.x += cosine(ang) * rad;
+			wp.y += sine(ang) * rad;
+			wp.z += 0.22f - cyc * 0.36f;
+		}
+		else if (spec->style == _of_fx_spore)
+		{
+			real rad = 0.22f + 0.08f * sine(phase);
+			wp.x += cosine(ang * 0.7f) * rad;
+			wp.y += sine(ang * 0.7f) * rad;
+			wp.z += (cyc - 0.5f) * 0.28f;
+		}
+		else
+		{
+			real rad = 0.15f + 0.07f * cyc;
+			wp.x += cosine(ang) * rad;
+			wp.y += sine(ang) * rad;
+			wp.z += (cyc - 0.35f) * 0.24f;
+		}
+
+		matrix4x3_transform_point(&render.frustum.world_to_view, &wp, &vp);
+		if (!render_camera_view_to_screen(&render.camera, &render.frustum, &vp, &sp))
+			continue;
+
+		sx = sp.x - (real)vx0;
+		sy = sp.y - (real)vy0;
+
+		sz_px = (vh * 0.14f) / (dist > 0.6f ? dist : 0.6f);
+		if (spec->style == _of_fx_flame)
+			sz_px *= 1.25f;
+		else if (spec->style == _of_fx_ring)
+			sz_px *= 0.85f;
+		if (sz_px < 4.0f)
+			sz_px = 4.0f;
+		if (sz_px > 42.0f)
+			sz_px = 42.0f;
+		half = sz_px * 0.5f;
+
+		if (sx + half <= 0.0f || sx - half >= vw || sy + half <= 0.0f || sy - half >= vh)
+			continue;
+
+		mix = (i & 1) ? 0.75f : 0.25f;
+		if (spec->style == _of_fx_confetti)
+		{
+			static unsigned char const k_conf[4][3] = {
+				{ 244, 114, 182 }, { 253, 224, 71 }, { 56, 189, 248 }, { 52, 211, 153 }
+			};
+			r = k_conf[i & 3][0];
+			g = k_conf[i & 3][1];
+			b = k_conf[i & 3][2];
+		}
+		else
+		{
+			r = (unsigned char)((real)spec->lo_r + ((real)spec->hi_r - (real)spec->lo_r) * mix);
+			g = (unsigned char)((real)spec->lo_g + ((real)spec->hi_g - (real)spec->lo_g) * mix);
+			b = (unsigned char)((real)spec->lo_b + ((real)spec->hi_b - (real)spec->lo_b) * mix);
+		}
+		a = (unsigned char)(140.0f + 90.0f * (1.0f - cyc));
+		col_argb = ((uint32_t)a << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+		of_draw_bitmap_quad_blend(glow, sx - half, sy - half, sx + half, sy + half, col_argb, 0);
+	}
+#endif
 }
 
 static float of_clamp01(float v)
@@ -820,7 +1159,7 @@ void openforge_cosmetics_apply_local_visor_shader(
 		return;
 
 	openforge_cosmetics_sync();
-	if (!s_prof.signed_in || s_prof.visor_style <= 0 || s_prof.visor_style >= 16)
+	if (!s_prof.signed_in || !of_visors_enabled() || s_prof.visor_style <= 0 || s_prof.visor_style >= 16)
 		return;
 	if (player_control_get_unit_index(0) != unique_identifier)
 		return;

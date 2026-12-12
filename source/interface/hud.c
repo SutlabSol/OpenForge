@@ -1545,6 +1545,15 @@ void hud_draw_screen(
 			hud_play_unit_sounds(player, FALSE);
 		}
 
+#ifdef OPENFORGE_BUILD
+		/* port: client-side Mythic Armor Effects (port/openforge/src/openforge_cosmetics.c) */
+		if (!cinematic_in_progress())
+		{
+			extern void openforge_cosmetics_draw_armor_fx(void);
+			openforge_cosmetics_draw_armor_fx();
+		}
+#endif
+
 		hud_messaging_update(render.local_player_index);
 		/* port: network games' text chat, the lines this view's player hears */
 		network_chat_draw(render.local_player_index);

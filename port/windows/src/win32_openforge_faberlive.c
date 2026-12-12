@@ -43,6 +43,9 @@ static HANDLE s_sync_thread = NULL;
 static struct fl_profile_view s_last_fl_prof;
 static int s_last_fl_prof_valid = 0;
 static int s_last_fl_visor_style = 0;
+static int s_last_fl_armor_fx = 0;
+static int s_last_fl_visor_enabled = 1;
+static int s_last_fl_armor_fx_enabled = 1;
 static FILETIME s_last_hub_cosmetics_mtime;
 static int s_last_hub_cosmetics_valid = 0;
 static ULONGLONG s_last_hub_check_ms = 0;
@@ -79,16 +82,16 @@ static int of_resolve_hub_cosmetics_file(char *out, size_t cap)
 	return 0;
 }
 
-static int of_query_lite_visor_style(void)
+static int of_query_lite_int_cosmetic(const char *key, int def_val, int lo, int hi)
 {
 	char buf[32];
 
-	if (!s_fl_initialized || fl_loader_is_hub_managed() || !fl_loader_is_ready())
-		return 0;
+	if (!key || !key[0] || !s_fl_initialized || fl_loader_is_hub_managed() || !fl_loader_is_ready())
+		return def_val;
 	buf[0] = '\0';
-	if (fl_loader_get_extra_cosmetic("visor_style", buf, sizeof(buf)) && buf[0])
-		return of_clamp_int(atoi(buf), 0, OPENFORGE_VISOR_STYLE_COUNT - 1);
-	return 0;
+	if (fl_loader_get_extra_cosmetic(key, buf, sizeof(buf)) && buf[0])
+		return of_clamp_int(atoi(buf), lo, hi);
+	return def_val;
 }
 
 static void of_copy_str(char *dst, size_t cap, char const *src)
@@ -241,6 +244,9 @@ void openforge_faberlive_init(void)
 	s_fl_initialized = 1;
 	s_last_fl_prof_valid = 0;
 	s_last_fl_visor_style = 0;
+	s_last_fl_armor_fx = 0;
+	s_last_fl_visor_enabled = 1;
+	s_last_fl_armor_fx_enabled = 1;
 	s_last_hub_cosmetics_valid = 0;
 	memset(&cb, 0, sizeof(cb));
 	cb.on_toast = of_fl_on_toast;
@@ -254,7 +260,10 @@ void openforge_faberlive_init(void)
 		else
 		{
 			platform_log("faberonline: FaberOnlineLite.dll ready (game_id=openforge, ver=%s)", OPENFORGE_VERSION_STRING);
-			s_last_fl_visor_style = of_query_lite_visor_style();
+			s_last_fl_visor_style = of_query_lite_int_cosmetic("visor_style", 0, 0, OPENFORGE_VISOR_STYLE_COUNT - 1);
+			s_last_fl_armor_fx = of_query_lite_int_cosmetic("armor_fx", 0, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
+			s_last_fl_visor_enabled = of_query_lite_int_cosmetic("visor_enabled", 1, 0, 1);
+			s_last_fl_armor_fx_enabled = of_query_lite_int_cosmetic("armor_fx_enabled", 1, 0, 1);
 			if (fl_loader_get_profile(&prof))
 			{
 				s_last_fl_prof = prof;
@@ -304,12 +313,20 @@ void openforge_faberlive_poll(void)
 	}
 	if (fl_loader_is_ready() && fl_loader_get_profile(&prof))
 	{
-		int cur_vs = of_query_lite_visor_style();
-		if (!s_last_fl_prof_valid || of_profile_changed(&s_last_fl_prof, &prof) || cur_vs != s_last_fl_visor_style)
+		int cur_vs = of_query_lite_int_cosmetic("visor_style", 0, 0, OPENFORGE_VISOR_STYLE_COUNT - 1);
+		int cur_fx = of_query_lite_int_cosmetic("armor_fx", 0, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
+		int cur_ve = of_query_lite_int_cosmetic("visor_enabled", 1, 0, 1);
+		int cur_fxe = of_query_lite_int_cosmetic("armor_fx_enabled", 1, 0, 1);
+		if (!s_last_fl_prof_valid || of_profile_changed(&s_last_fl_prof, &prof) ||
+			cur_vs != s_last_fl_visor_style || cur_fx != s_last_fl_armor_fx ||
+			cur_ve != s_last_fl_visor_enabled || cur_fxe != s_last_fl_armor_fx_enabled)
 		{
 			s_last_fl_prof = prof;
 			s_last_fl_prof_valid = 1;
 			s_last_fl_visor_style = cur_vs;
+			s_last_fl_armor_fx = cur_fx;
+			s_last_fl_visor_enabled = cur_ve;
+			s_last_fl_armor_fx_enabled = cur_fxe;
 			InterlockedIncrement(&s_cosmetics_gen);
 			if (prof.signed_in && !prof.offline)
 				openforge_faberlive_request_cosmetics_sync(prof.nameplate);
@@ -404,6 +421,33 @@ static int of_read_hub_cosmetics_file(struct openforge_faberlive_profile *out)
 				got_cos = 1;
 			}
 		}
+		else if (strncmp(line, "FX_ID:", 6) == 0)
+		{
+			int fx = 0;
+			if (sscanf(line + 6, "%d", &fx) == 1)
+			{
+				out->armor_fx = of_clamp_int(fx, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
+				got_cos = 1;
+			}
+		}
+		else if (strncmp(line, "VISOR_ENABLED:", 14) == 0)
+		{
+			int ve = 1;
+			if (sscanf(line + 14, "%d", &ve) == 1)
+			{
+				out->visor_enabled = (ve != 0) ? 1 : 0;
+				got_cos = 1;
+			}
+		}
+		else if (strncmp(line, "FX_ENABLED:", 11) == 0)
+		{
+			int fxe = 1;
+			if (sscanf(line + 11, "%d", &fxe) == 1)
+			{
+				out->armor_fx_enabled = (fxe != 0) ? 1 : 0;
+				got_cos = 1;
+			}
+		}
 		else if (strncmp(line, "COUNTRY:", 8) == 0)
 		{
 			of_copy_str(out->country, sizeof(out->country), line + 8);
@@ -424,6 +468,8 @@ int openforge_faberlive_get_profile(struct openforge_faberlive_profile *out)
 	if (!out)
 		return 0;
 	memset(out, 0, sizeof(*out));
+	out->visor_enabled = 1;
+	out->armor_fx_enabled = 1;
 	out->hub_managed = fl_loader_is_hub_managed() ? 1 : 0;
 	out->ready = (s_fl_initialized && fl_loader_is_ready()) ? 1 : 0;
 
@@ -451,7 +497,10 @@ int openforge_faberlive_get_profile(struct openforge_faberlive_profile *out)
 		out->primary_color = of_clamp_int(prof.primary_color, 0, 17);
 		out->secondary_color = of_clamp_int(prof.secondary_color, 0, 17);
 		out->background_color = of_clamp_int(prof.background_color, 0, 17);
-		out->visor_style = of_query_lite_visor_style();
+		out->visor_style = of_query_lite_int_cosmetic("visor_style", 0, 0, OPENFORGE_VISOR_STYLE_COUNT - 1);
+		out->armor_fx = of_query_lite_int_cosmetic("armor_fx", 0, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
+		out->visor_enabled = of_query_lite_int_cosmetic("visor_enabled", 1, 0, 1);
+		out->armor_fx_enabled = of_query_lite_int_cosmetic("armor_fx_enabled", 1, 0, 1);
 		of_copy_str(out->gamertag, sizeof(out->gamertag), prof.gamertag);
 		of_copy_str(out->clan_tag, sizeof(out->clan_tag), prof.clan_tag);
 		return 1;
