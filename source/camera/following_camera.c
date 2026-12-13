@@ -170,6 +170,11 @@ void following_camera_deterministic(
 
 	pitch = arcsine(forward->k);
 	camera_track_splut(camera, pitch, &offset);
+	{ /* port: widen follow camera offset for dynamic donor aircraft */
+		float cam_scale = forge_flyable_camera_scale(unit_index);
+		if (cam_scale > 1.0f)
+			scale_vector3d(&offset, cam_scale, &offset);
+	}
 
 	forward_x = forward->i;
 	forward_y = forward->j;
@@ -269,6 +274,11 @@ void following_camera_update(
 			"magnitude3d(&result->forward) > 0.9999f && magnitude3d(&result->forward) < 1.0001f");
 
 		camera_track_splut(camera_info.camera, facing.pitch, &track_offset);
+		{ /* port: widen follow camera offset for dynamic donor aircraft */
+			float cam_scale = forge_flyable_camera_scale(camera_info.unit_index);
+			if (cam_scale > 1.0f)
+				scale_vector3d(&track_offset, cam_scale, &track_offset);
+		}
 		command->depth = magnitude3d(&track_offset);
 		command->offset.i =
 			(command->depth * cosine(facing.pitch) + track_offset.i) * camera->distance_scale;

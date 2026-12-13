@@ -9,6 +9,8 @@
 #ifndef OPENFORGE_LIGHTMAP_H
 #define OPENFORGE_LIGHTMAP_H
 
+#include "openforge_lightmap_core.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -67,13 +69,24 @@ struct openforge_lightmap_rebake_opts
 	float keep_interior_lamps; /* 0..1 preserves stock interior artificial light where sky_vis is low */
 	int uv_dilation_px;        /* 0..8 flood-fill UV gutter dilation passes */
 	int denoise_passes;        /* 0..2 edge-preserving bilateral denoise passes */
+	int use_sky_radiosity;     /* 1 = use extracted sky_rad indoor/outdoor & sky lights */
+	int force_cpu;             /* 1 = bypass GPU compute and use CPU fallback */
+	struct openforge_sky_radiosity sky_rad;
 };
 
 struct forge_byte_buf;
 
 void openforge_lightmap_grade_defaults(struct openforge_lightmap_grade *g);
 void openforge_lightmap_rebake_defaults(struct openforge_lightmap_rebake_opts *r);
+int openforge_lightmap_extract_sky_radiosity_live(long sky_tag_index, struct openforge_sky_radiosity *out);
+void openforge_lightmap_apply_sky_radiosity_to_opts(
+	struct openforge_sky_radiosity const *sr,
+	struct openforge_lightmap_rebake_opts *opts);
+int openforge_lightmap_gpu_is_ready(void);
+int openforge_lightmap_last_used_gpu(void);
+double openforge_lightmap_last_bake_ms(void);
 void openforge_lightmap_level_reset(void);
+int openforge_lightmap_restore_dynamic_normals_live(void);
 int openforge_lightmap_reset_live(void);
 int openforge_lightmap_baked_page_count(void);
 int openforge_lightmap_toggle_before_after(

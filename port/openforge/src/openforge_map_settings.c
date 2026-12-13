@@ -507,6 +507,11 @@ static void sky_apply(void)
 	sky_state.applied = wanted;
 	if (wanted != NONE)
 		error(_error_silent, "forge map settings: sky %s over %d of the map's", settings.sky, (int)sky_state.count);
+	{
+		extern void openforge_env_on_sky_switched(long new_sky_tag, int is_map_default);
+		long active_sky = (wanted != NONE) ? wanted : (sky_state.count > 0 ? sky_state.indices[0] : NONE);
+		openforge_env_on_sky_switched(active_sky, wanted == NONE);
+	}
 }
 
 /* the player's slot: its team's in a team game, else free for all's (a

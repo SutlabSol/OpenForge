@@ -29,6 +29,17 @@ extern "C" {
 #define FORGE_MAX_DEFAULT_OBJECT_EDITS 1024
 #define FORGE_TAG_PATH_MAX 256
 
+enum forge_scenario_block_category
+{
+	FORGE_SCEN_CAT_NONE = -1,
+	FORGE_SCEN_CAT_SCENERY = 0,
+	FORGE_SCEN_CAT_VEHICLE = 1,
+	FORGE_SCEN_CAT_NETGAME_EQUIPMENT = 2,
+	FORGE_SCEN_CAT_MACHINE = 3,
+	FORGE_SCEN_CAT_CONTROL = 4,
+	FORGE_SCEN_CAT_LIGHT_FIXTURE = 5
+};
+
 enum forge_placed_object_category
 {
 	_forge_object_scenery = 0,
@@ -54,7 +65,18 @@ enum forge_ai_team_designator
 
 struct forge_placed_object_entry
 {
-	int32_t category; /* enum forge_placed_object_category */
+	int32_t category; /* enum forge_scenario_block_category
+{
+	FORGE_SCEN_CAT_NONE = -1,
+	FORGE_SCEN_CAT_SCENERY = 0,
+	FORGE_SCEN_CAT_VEHICLE = 1,
+	FORGE_SCEN_CAT_NETGAME_EQUIPMENT = 2,
+	FORGE_SCEN_CAT_MACHINE = 3,
+	FORGE_SCEN_CAT_CONTROL = 4,
+	FORGE_SCEN_CAT_LIGHT_FIXTURE = 5
+};
+
+enum forge_placed_object_category */
 	uint32_t group_tag; /* 'scen', 'vehi', 'weap', 'eqip', 'mach', 'ctrl', 'lifi', 'bipd' */
 	char tag_path[FORGE_TAG_PATH_MAX];
 	float x, y, z;
@@ -63,6 +85,7 @@ struct forge_placed_object_entry
 	int16_t bsp_index;
 	uint16_t placement_flags;
 	uint16_t gametype_flags; /* 0 = All Modes, bit0=CTF, bit1=Slayer, bit2=Oddball, bit3=KOTH, bit4=Race */
+	int16_t respawn_timer_sec; /* 0 = Default/Never, >0 = Respawn delay in seconds */
 	uint8_t source_cache_id;
 	uint8_t active;
 	/* (a vehicle's ALWAYS SPAWN: forge_live_instance's, saved as the
@@ -77,6 +100,8 @@ struct forge_placed_object_entry
 	/* (a door's OPENS CLOSED ONLY, saved as the OBJECT_CLOSED_DOOR line
 	before its OBJECT line) */
 	uint8_t closed_door;
+	uint8_t physics_mode; /* 0 = Normal, 1 = Fixed, 2 = Phased */
+	uint8_t group_id;     /* 0 = None, 1..16 = Weld Group */
 	/* (its SCALE, 0 for none: forge_live_instance's, saved as the
 	OBJECT_SCALE line before its OBJECT line) */
 	float scale;
@@ -88,6 +113,11 @@ struct forge_default_object_edit
 	uint8_t deleted;
 	uint8_t active;
 	uint16_t gametype_flags; /* 0 = All Modes, bit0=CTF, bit1=Slayer, bit2=Oddball, bit3=KOTH, bit4=Race */
+	int16_t respawn_timer_sec;
+	int16_t scenario_category; /* enum forge_scenario_block_category, -1 = unspecified */
+	int16_t scenario_block_index; /* -1 = unspecified */
+	uint8_t physics_mode;    /* 0 = Normal, 1 = Fixed, 2 = Phased */
+	uint8_t group_id;        /* 0 = None, 1..16 = Weld Group */
 	char tag_path[FORGE_TAG_PATH_MAX];
 	float orig_x, orig_y, orig_z;
 	float new_x, new_y, new_z;
@@ -180,6 +210,7 @@ struct forge_scenario_edit_state
 	int replace_placed_objects;
 	int replace_ai_spawns; /* the map's own squads are in ai_spawns: one left out is gone */
 	int ai_spawns_edited; /* (nothing is saved of a map's AI that was not touched) */
+	int clear_stock_objects; /* Canvas Mode: clear default stock map objects */
 
 	int32_t player_spawn_count;
 	struct forge_player_spawn_entry player_spawns[FORGE_MAX_PLAYER_SPAWNS];

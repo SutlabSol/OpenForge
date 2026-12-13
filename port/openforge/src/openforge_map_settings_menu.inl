@@ -80,6 +80,7 @@ enum
 	_map_settings_row_name = 0,
 	_map_settings_row_sky,
 	_map_settings_row_fog_menu,
+	_map_settings_row_lightmap,
 	_map_settings_row_bipeds_menu,
 	_map_settings_row_render_distance,
 	_map_settings_row_monitor_speed,
@@ -609,6 +610,19 @@ static void map_settings_row_act(int row, int dir, int enter)
 		}
 		return;
 	}
+	if (row == _map_settings_row_lightmap)
+	{
+		extern void openforge_env_menu_open_tab(int tab);
+		extern int openforge_env_rebake_from_active_sky(void);
+		if (enter)
+			openforge_env_menu_open_tab(OPENFORGE_ENV_TAB_LIGHTMAPS);
+		else if (!map_settings_refuse())
+		{
+			if (!openforge_env_rebake_from_active_sky())
+				forge_set_status("No active sky tag to relightmap from");
+		}
+		return;
+	}
 	if (row == _map_settings_row_mission_studio)
 	{
 		if (enter)
@@ -1015,6 +1029,21 @@ static void map_settings_row_text(int row, char *label, size_t label_size, char 
 		snprintf(label, label_size, "FOG SETTINGS");
 		snprintf(value, value_size, "%s", map_settings_fog_summary());
 		break;
+	case _map_settings_row_lightmap:
+	{
+		extern int openforge_lightmap_rebake_in_progress(void);
+		extern int openforge_lightmap_baked_page_count(void);
+		extern int openforge_lightmap_gpu_is_ready(void);
+		snprintf(label, label_size, "LIGHTMAP / REBAKE");
+		if (openforge_lightmap_rebake_in_progress())
+			snprintf(value, value_size, "BAKING...");
+		else if (openforge_lightmap_baked_page_count() > 0)
+			snprintf(value, value_size, "%s (%dP)", openforge_lightmap_gpu_is_ready() ? "GPU" : "CPU",
+				openforge_lightmap_baked_page_count());
+		else
+			snprintf(value, value_size, "%s READY", openforge_lightmap_gpu_is_ready() ? "GPU" : "CPU");
+		break;
+	}
 	case _map_settings_row_bipeds_menu:
 		snprintf(label, label_size, "PLAYER BIPEDS");
 		break;
@@ -1170,6 +1199,7 @@ static char const *map_settings_row_help(int row)
 	case _map_settings_row_name: return "The name map lists show. A types it.";
 	case _map_settings_row_sky: return "A lists the skies: the map's, and a profile's.";
 	case _map_settings_row_fog_menu: return "The map's fog: presets, or your own.";
+	case _map_settings_row_lightmap: return "A opens GPU Lightmapper; Left/Right rebakes BSP to match sky.";
 	case _map_settings_row_bipeds_menu: return "What players spawn as, team by team.";
 	case _map_settings_row_render_distance: return "How far the map is drawn: further for big maps.";
 	case _map_settings_row_monitor_speed: return "How fast the Monitor flies in Forge.";

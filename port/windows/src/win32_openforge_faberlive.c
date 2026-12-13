@@ -15,6 +15,7 @@
 #endif
 #include <windows.h>
 #include <winhttp.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -508,7 +509,11 @@ static int of_read_hub_cosmetics_file(struct openforge_faberlive_profile *out)
 		}
 		else if (strncmp(line, "COUNTRY:", 8) == 0)
 		{
-			of_copy_str(out->country, sizeof(out->country), line + 8);
+			char const *cv = line + 8;
+			if (isalpha((unsigned char)cv[0]))
+				of_copy_str(out->country, sizeof(out->country), cv);
+			else
+				out->country[0] = '\0';
 		}
 		else if (strncmp(line, "CLAN:", 5) == 0)
 		{

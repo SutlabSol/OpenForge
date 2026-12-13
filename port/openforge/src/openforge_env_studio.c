@@ -2,7 +2,7 @@
  * OPENFORGE_ENV_STUDIO.C
  *
  * Phase 3: World & Environment Studio implementation (v1.3.0).
- * 7-tab OF_PANEL_LEFT_INSPECTOR UI: SKY | FOG | SUN | LMAP | SND | WTHR | MATS.
+ * 7-tab OF_PANEL_LEFT_COMPACT UI: SKY | FOG | SUN | LIGHTMAPS | SOUND | WEATHER | MATERIALS.
  * - Live cross-map Sky swapping + Cloud drift/density modulation ('schi'/'scex')
  * - Sun Azimuth/Elevation, 3D Sun/Shadow Gizmo & Synchronized Terrain + Dynamic Shadows
  * - Outdoor/Indoor Atmospheric Fog + Planar Fog safety fallback
@@ -36,6 +36,8 @@
 
 extern unsigned long tag_get_group_tag(long tag_index);
 extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
+extern void openforge_ui_draw_str_box_vcenter(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
+extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 
 #include <ctype.h>
 #include <math.h>
@@ -146,6 +148,8 @@ extern void openforge_draw_world_diamond(float const center[3], float radius, in
 
 static struct openforge_env_state s_env;
 static int s_env_initialized = 0;
+static long s_last_relight_sky_tag = NONE;
+static long s_last_relight_bsp = NONE;
 
 struct snde_preset_def
 {
@@ -193,6 +197,18 @@ static struct
 } s_env_ui;
 
 /* Reversible per-level baselines */
+struct ev_sky_cap
+{
+	long sky_idx;
+	int has_fog;
+	struct sky_atmospheric_fog outdoor_fog;
+	struct sky_atmospheric_fog indoor_fog;
+	int has_light0;
+	char marker[32];
+	float yaw;
+	float pitch;
+};
+
 static struct
 {
 	int captured_level;
@@ -200,6 +216,11 @@ static struct
 	float orig_sky_yaw;
 	float orig_sky_pitch;
 	char orig_sky_marker[32];
+
+	struct ev_sky_cap sky_caps[16];
+	int sky_cap_count;
+	long last_applied_sky_idx;
+	struct openforge_env_state stock_seed;
 
 	int has_wp;
 	long orig_wp_count;
@@ -254,6 +275,8 @@ static struct
 	float orig_snde_room, orig_snde_decay, orig_snde_refl, orig_snde_rev, orig_snde_diff, orig_snde_dens;
 
 	int prev_sky_override;
+	int prev_sun_override;
+	int prev_sun_sync_dynamic_shadows;
 	int prev_outdoor_override;
 	int prev_indoor_override;
 	int prev_planar_override;
@@ -413,70 +436,85 @@ struct openforge_env_state const *openforge_env_get(void)
 	return &s_env;
 }
 
+static void ev_fill_defaults(struct openforge_env_state *dst)
+{
+	memset(dst, 0, sizeof(*dst));
+	dst->sky_cluster_target = -1;
+	dst->sun_tint[0] = 1.0f; dst->sun_tint[1] = 1.0f; dst->sun_tint[2] = 1.0f;
+	dst->sun_intensity = 1.0f;
+	dst->sun_azimuth_deg = 45.0f;
+	dst->sun_elevation_deg = 42.0f;
+	dst->sun_shadow_strength = 0.85f;
+	dst->sun_sync_lightmap = 1;
+	dst->sun_sync_dynamic_shadows = 1;
+	dst->sun_show_gizmo = 1;
+
+	dst->cloud_density = 1.0f;
+	dst->cloud_drift_speed = 1.0f;
+	dst->cloud_drift_angle_deg = 35.0f;
+	dst->cloud_tint[0] = 1.0f; dst->cloud_tint[1] = 1.0f; dst->cloud_tint[2] = 1.0f;
+
+	dst->outdoor_color[0] = 0.55f; dst->outdoor_color[1] = 0.62f; dst->outdoor_color[2] = 0.72f;
+	dst->outdoor_density = 0.50f;
+	dst->outdoor_start = 8.0f;
+	dst->outdoor_opaque = 140.0f;
+	dst->indoor_color[0] = 0.45f; dst->indoor_color[1] = 0.50f; dst->indoor_color[2] = 0.60f;
+	dst->indoor_density = 0.60f;
+	dst->indoor_start = 4.0f;
+	dst->indoor_opaque = 75.0f;
+	dst->planar_color[0] = 0.15f; dst->planar_color[1] = 0.25f; dst->planar_color[2] = 0.35f;
+	dst->planar_density = 0.85f;
+
+	dst->ambient_color[0] = 0.18f; dst->ambient_color[1] = 0.20f; dst->ambient_color[2] = 0.26f;
+	dst->distant0_color[0] = 0.90f; dst->distant0_color[1] = 0.85f; dst->distant0_color[2] = 0.78f;
+	dst->distant0_dir[0] = 0.45f; dst->distant0_dir[1] = 0.45f; dst->distant0_dir[2] = -0.77f;
+	dst->shadow_color[0] = 0.08f; dst->shadow_color[1] = 0.10f; dst->shadow_color[2] = 0.15f;
+
+	openforge_lightmap_grade_defaults(&dst->grade);
+	openforge_lightmap_rebake_defaults(&dst->rebake);
+	dst->auto_relightmap_on_sky = 1;
+
+	dst->sound_cluster_target = -1;
+	dst->snde_preset = OPENFORGE_SNDE_MAP_DEFAULT;
+	dst->snde_room_intensity = -0.25f;
+	dst->snde_decay_time = 2.0f;
+	dst->snde_reflections = -0.30f;
+	dst->snde_reverb = -0.15f;
+	dst->snde_diffusion = 0.80f;
+	dst->snde_density = 0.80f;
+
+	dst->weather_density = 1.0f;
+	dst->weather_flake_scale = 1.0f;
+	dst->wind_azimuth_deg = 35.0f;
+	dst->wind_speed = 1.0f;
+	dst->wind_dir[0] = 0.7f; dst->wind_dir[1] = 0.5f; dst->wind_dir[2] = -0.2f;
+	dst->wind_vel_min = 4.0f;
+	dst->wind_vel_max = 12.0f;
+
+	dst->frost_strength = 0.35f;
+	dst->frost_tint[0] = 0.88f; dst->frost_tint[1] = 0.93f; dst->frost_tint[2] = 1.0f;
+	dst->frost_upward_bias = 0.75f;
+}
+
 static void ev_set_defaults_only(void)
 {
-	memset(&s_env, 0, sizeof(s_env));
-	s_env.sky_cluster_target = -1;
-	s_env.sun_tint[0] = 1.0f; s_env.sun_tint[1] = 1.0f; s_env.sun_tint[2] = 1.0f;
-	s_env.sun_intensity = 1.0f;
-	s_env.sun_azimuth_deg = 45.0f;
-	s_env.sun_elevation_deg = 42.0f;
-	s_env.sun_shadow_strength = 0.85f;
-	s_env.sun_sync_lightmap = 1;
-	s_env.sun_sync_dynamic_shadows = 1;
-	s_env.sun_show_gizmo = 1;
-
-	s_env.cloud_density = 1.0f;
-	s_env.cloud_drift_speed = 1.0f;
-	s_env.cloud_drift_angle_deg = 35.0f;
-	s_env.cloud_tint[0] = 1.0f; s_env.cloud_tint[1] = 1.0f; s_env.cloud_tint[2] = 1.0f;
-
-	s_env.outdoor_color[0] = 0.55f; s_env.outdoor_color[1] = 0.62f; s_env.outdoor_color[2] = 0.72f;
-	s_env.outdoor_density = 0.50f;
-	s_env.outdoor_start = 8.0f;
-	s_env.outdoor_opaque = 140.0f;
-	s_env.indoor_color[0] = 0.45f; s_env.indoor_color[1] = 0.50f; s_env.indoor_color[2] = 0.60f;
-	s_env.indoor_density = 0.60f;
-	s_env.indoor_start = 4.0f;
-	s_env.indoor_opaque = 75.0f;
-	s_env.planar_color[0] = 0.15f; s_env.planar_color[1] = 0.25f; s_env.planar_color[2] = 0.35f;
-	s_env.planar_density = 0.85f;
-
-	s_env.ambient_color[0] = 0.18f; s_env.ambient_color[1] = 0.20f; s_env.ambient_color[2] = 0.26f;
-	s_env.distant0_color[0] = 0.90f; s_env.distant0_color[1] = 0.85f; s_env.distant0_color[2] = 0.78f;
-	s_env.distant0_dir[0] = 0.45f; s_env.distant0_dir[1] = 0.45f; s_env.distant0_dir[2] = -0.77f;
-	s_env.shadow_color[0] = 0.08f; s_env.shadow_color[1] = 0.10f; s_env.shadow_color[2] = 0.15f;
-
-	openforge_lightmap_grade_defaults(&s_env.grade);
-	openforge_lightmap_rebake_defaults(&s_env.rebake);
-
-	s_env.sound_cluster_target = -1;
-	s_env.snde_preset = OPENFORGE_SNDE_MAP_DEFAULT;
-	s_env.snde_room_intensity = -0.25f;
-	s_env.snde_decay_time = 2.0f;
-	s_env.snde_reflections = -0.30f;
-	s_env.snde_reverb = -0.15f;
-	s_env.snde_diffusion = 0.80f;
-	s_env.snde_density = 0.80f;
-
-	s_env.weather_density = 1.0f;
-	s_env.weather_flake_scale = 1.0f;
-	s_env.wind_azimuth_deg = 35.0f;
-	s_env.wind_speed = 1.0f;
-	s_env.wind_dir[0] = 0.7f; s_env.wind_dir[1] = 0.5f; s_env.wind_dir[2] = -0.2f;
-	s_env.wind_vel_min = 4.0f;
-	s_env.wind_vel_max = 12.0f;
-
-	s_env.frost_strength = 0.35f;
-	s_env.frost_tint[0] = 0.88f; s_env.frost_tint[1] = 0.93f; s_env.frost_tint[2] = 1.0f;
-	s_env.frost_upward_bias = 0.75f;
-
+	ev_fill_defaults(&s_env);
 	s_env_initialized = 1;
 }
 
 void openforge_env_reset(void)
 {
-	ev_set_defaults_only();
+	if (s_cap.captured_level)
+	{
+		s_env = s_cap.stock_seed;
+		s_env_initialized = 1;
+	}
+	else
+	{
+		ev_set_defaults_only();
+	}
+	s_last_relight_sky_tag = NONE;
+	s_last_relight_bsp = NONE;
 	if (s_cap.captured_level && global_scenario_try_and_get() != NULL)
 	{
 		s_cap.weather_dirty_init = 1;
@@ -494,6 +532,10 @@ void openforge_env_level_reset(void)
 	memset(&s_cap, 0, sizeof(s_cap));
 	s_cap.rain_cap_idx = NONE;
 	s_cap.orig_sky_idx = NONE;
+	s_cap.last_applied_sky_idx = NONE;
+	ev_fill_defaults(&s_cap.stock_seed);
+	s_last_relight_sky_tag = NONE;
+	s_last_relight_bsp = NONE;
 }
 
 void openforge_env_apply_twilight_preset(void)
@@ -737,12 +779,47 @@ static char const *ev_find_loaded_tag_name(long tag_index)
 	return NULL;
 }
 
+static struct ev_sky_cap const *ev_capture_sky_baseline(long sky_idx, struct sky const *sk)
+{
+	int i;
+	struct ev_sky_cap *sc;
+	struct tag_block *lights_blk;
+
+	if (sky_idx == NONE || !sk)
+		return NULL;
+	for (i = 0; i < s_cap.sky_cap_count; i++)
+	{
+		if (s_cap.sky_caps[i].sky_idx == sky_idx)
+			return &s_cap.sky_caps[i];
+	}
+	if (s_cap.sky_cap_count >= (int)(sizeof(s_cap.sky_caps) / sizeof(s_cap.sky_caps[0])))
+		return NULL;
+	sc = &s_cap.sky_caps[s_cap.sky_cap_count++];
+	memset(sc, 0, sizeof(*sc));
+	sc->sky_idx = sky_idx;
+	sc->has_fog = 1;
+	sc->outdoor_fog = sk->outdoor_fog;
+	sc->indoor_fog = sk->indoor_fog;
+	lights_blk = (struct tag_block *)((uint8_t *)sk + 0xC4u);
+	if (lights_blk->count > 0 && lights_blk->address)
+	{
+		struct ev_sky_light_raw const *sl = (struct ev_sky_light_raw const *)lights_blk->address;
+		sc->has_light0 = 1;
+		sc->yaw = sl->direction.yaw;
+		sc->pitch = sl->direction.pitch;
+		memcpy(sc->marker, sl->marker_name, 32);
+	}
+	return sc;
+}
+
 static void ev_capture_live_baselines(struct scenario *scnr, struct structure_bsp *sbsp)
 {
 	int i;
 	if (s_cap.captured_level)
 		return;
 	s_cap.captured_level = 1;
+	ev_fill_defaults(&s_cap.stock_seed);
+	s_cap.last_applied_sky_idx = NONE;
 
 	s_cap.orig_sky_idx = NONE;
 	if (scnr && scnr->sky_references.count > 0)
@@ -753,10 +830,24 @@ static void ev_capture_live_baselines(struct scenario *scnr, struct structure_bs
 			s_cap.orig_sky_idx = sref->index;
 		if (sk)
 		{
+			struct ev_sky_cap const *sc = ev_capture_sky_baseline(s_cap.orig_sky_idx, sk);
 			struct tag_block *lights_blk = (struct tag_block *)((uint8_t *)sk + 0xC4u);
+			(void)sc;
 			s_cap.orig_fog_valid = 1;
 			s_cap.orig_outdoor_fog = sk->outdoor_fog;
 			s_cap.orig_indoor_fog = sk->indoor_fog;
+			s_cap.stock_seed.outdoor_color[0] = sk->outdoor_fog.color.red;
+			s_cap.stock_seed.outdoor_color[1] = sk->outdoor_fog.color.green;
+			s_cap.stock_seed.outdoor_color[2] = sk->outdoor_fog.color.blue;
+			s_cap.stock_seed.outdoor_density = sk->outdoor_fog.maximum_density;
+			s_cap.stock_seed.outdoor_start = sk->outdoor_fog.start_distance;
+			s_cap.stock_seed.outdoor_opaque = sk->outdoor_fog.opaque_distance;
+			s_cap.stock_seed.indoor_color[0] = sk->indoor_fog.color.red;
+			s_cap.stock_seed.indoor_color[1] = sk->indoor_fog.color.green;
+			s_cap.stock_seed.indoor_color[2] = sk->indoor_fog.color.blue;
+			s_cap.stock_seed.indoor_density = sk->indoor_fog.maximum_density;
+			s_cap.stock_seed.indoor_start = sk->indoor_fog.start_distance;
+			s_cap.stock_seed.indoor_opaque = sk->indoor_fog.opaque_distance;
 			if (lights_blk->count > 0 && lights_blk->address)
 			{
 				struct ev_sky_light_raw *sl = (struct ev_sky_light_raw *)lights_blk->address;
@@ -764,6 +855,8 @@ static void ev_capture_live_baselines(struct scenario *scnr, struct structure_bs
 				s_cap.orig_sky_yaw = sl->direction.yaw;
 				s_cap.orig_sky_pitch = sl->direction.pitch;
 				memcpy(s_cap.orig_sky_marker, sl->marker_name, 32);
+				s_cap.stock_seed.sun_azimuth_deg = fmodf(sl->direction.yaw / EV_DEG_TO_RAD + 360.0f, 360.0f);
+				s_cap.stock_seed.sun_elevation_deg = ev_clampf(fabsf(sl->direction.pitch / EV_DEG_TO_RAD), 5.0f, 89.0f);
 			}
 		}
 	}
@@ -774,7 +867,16 @@ static void ev_capture_live_baselines(struct scenario *scnr, struct structure_bs
 		s_cap.orig_wp_count = sbsp->weather_palette.count;
 		s_cap.orig_wp_addr = sbsp->weather_palette.address;
 		if (sbsp->weather_palette.count > 0 && sbsp->weather_palette.address)
+		{
 			memcpy(&s_cap.orig_wp0, sbsp->weather_palette.address, sizeof(s_cap.orig_wp0));
+			s_cap.stock_seed.wind_speed = ev_clampf(s_cap.orig_wp0.wind_magnitude, 0.0f, 4.0f);
+			if (fabsf(s_cap.orig_wp0.wind_direction.i) > 1e-4f || fabsf(s_cap.orig_wp0.wind_direction.j) > 1e-4f)
+			{
+				s_cap.stock_seed.wind_azimuth_deg = fmodf(
+					atan2f(s_cap.orig_wp0.wind_direction.j, s_cap.orig_wp0.wind_direction.i) / EV_DEG_TO_RAD + 360.0f,
+					360.0f);
+			}
+		}
 
 		s_cap.orig_fog_plane0_valid = 0;
 		if (sbsp->fog_planes.count > 0)
@@ -791,6 +893,21 @@ static void ev_capture_live_baselines(struct scenario *scnr, struct structure_bs
 		if (s_cap.orig_default_lighting_sz > sizeof(s_cap.orig_default_lighting))
 			s_cap.orig_default_lighting_sz = sizeof(s_cap.orig_default_lighting);
 		memcpy(s_cap.orig_default_lighting, &sbsp->default_lighting, s_cap.orig_default_lighting_sz);
+		s_cap.stock_seed.ambient_color[0] = sbsp->default_lighting.ambient_color.red;
+		s_cap.stock_seed.ambient_color[1] = sbsp->default_lighting.ambient_color.green;
+		s_cap.stock_seed.ambient_color[2] = sbsp->default_lighting.ambient_color.blue;
+		if (sbsp->default_lighting.distant_light_count > 0)
+		{
+			s_cap.stock_seed.distant0_color[0] = sbsp->default_lighting.distant_lights[0].color.red;
+			s_cap.stock_seed.distant0_color[1] = sbsp->default_lighting.distant_lights[0].color.green;
+			s_cap.stock_seed.distant0_color[2] = sbsp->default_lighting.distant_lights[0].color.blue;
+			s_cap.stock_seed.distant0_dir[0] = sbsp->default_lighting.distant_lights[0].direction.i;
+			s_cap.stock_seed.distant0_dir[1] = sbsp->default_lighting.distant_lights[0].direction.j;
+			s_cap.stock_seed.distant0_dir[2] = sbsp->default_lighting.distant_lights[0].direction.k;
+		}
+		s_cap.stock_seed.shadow_color[0] = sbsp->default_lighting.shadow_color.red;
+		s_cap.stock_seed.shadow_color[1] = sbsp->default_lighting.shadow_color.green;
+		s_cap.stock_seed.shadow_color[2] = sbsp->default_lighting.shadow_color.blue;
 
 		s_cap.orig_snde_valid = 0;
 		for (i = 0; i < sbsp->sound_environment_palette.count; i++)
@@ -809,6 +926,12 @@ static void ev_capture_live_baselines(struct scenario *scnr, struct structure_bs
 					s_cap.orig_snde_rev = sd->reverb_intensity;
 					s_cap.orig_snde_diff = sd->diffusion;
 					s_cap.orig_snde_dens = sd->density;
+					s_cap.stock_seed.snde_room_intensity = sd->room_intensity;
+					s_cap.stock_seed.snde_decay_time = sd->decay_time;
+					s_cap.stock_seed.snde_reflections = sd->reflections_intensity;
+					s_cap.stock_seed.snde_reverb = sd->reverb_intensity;
+					s_cap.stock_seed.snde_diffusion = sd->diffusion;
+					s_cap.stock_seed.snde_density = sd->density;
 					break;
 				}
 			}
@@ -870,6 +993,50 @@ static void ev_capture_live_baselines(struct scenario *scnr, struct structure_bs
 				}
 			}
 		}
+	}
+
+	/* Seed active UI sliders from captured stock baselines whenever overrides are OFF */
+	if (!s_env.outdoor_override)
+	{
+		memcpy(s_env.outdoor_color, s_cap.stock_seed.outdoor_color, sizeof(s_env.outdoor_color));
+		s_env.outdoor_density = s_cap.stock_seed.outdoor_density;
+		s_env.outdoor_start = s_cap.stock_seed.outdoor_start;
+		s_env.outdoor_opaque = s_cap.stock_seed.outdoor_opaque;
+	}
+	if (!s_env.indoor_override)
+	{
+		memcpy(s_env.indoor_color, s_cap.stock_seed.indoor_color, sizeof(s_env.indoor_color));
+		s_env.indoor_density = s_cap.stock_seed.indoor_density;
+		s_env.indoor_start = s_cap.stock_seed.indoor_start;
+		s_env.indoor_opaque = s_cap.stock_seed.indoor_opaque;
+	}
+	if (!s_env.sun_override)
+	{
+		s_env.sun_azimuth_deg = s_cap.stock_seed.sun_azimuth_deg;
+		s_env.sun_elevation_deg = s_cap.stock_seed.sun_elevation_deg;
+		s_env.sun_intensity = s_cap.stock_seed.sun_intensity;
+		s_env.sun_shadow_strength = s_cap.stock_seed.sun_shadow_strength;
+	}
+	if (!s_env.bsp_light_override)
+	{
+		memcpy(s_env.ambient_color, s_cap.stock_seed.ambient_color, sizeof(s_env.ambient_color));
+		memcpy(s_env.distant0_color, s_cap.stock_seed.distant0_color, sizeof(s_env.distant0_color));
+		memcpy(s_env.distant0_dir, s_cap.stock_seed.distant0_dir, sizeof(s_env.distant0_dir));
+		memcpy(s_env.shadow_color, s_cap.stock_seed.shadow_color, sizeof(s_env.shadow_color));
+	}
+	if (!s_env.snde_override)
+	{
+		s_env.snde_room_intensity = s_cap.stock_seed.snde_room_intensity;
+		s_env.snde_decay_time = s_cap.stock_seed.snde_decay_time;
+		s_env.snde_reflections = s_cap.stock_seed.snde_reflections;
+		s_env.snde_reverb = s_cap.stock_seed.snde_reverb;
+		s_env.snde_diffusion = s_cap.stock_seed.snde_diffusion;
+		s_env.snde_density = s_cap.stock_seed.snde_density;
+	}
+	if (!s_env.wind_override)
+	{
+		s_env.wind_azimuth_deg = s_cap.stock_seed.wind_azimuth_deg;
+		s_env.wind_speed = s_cap.stock_seed.wind_speed;
 	}
 }
 
@@ -965,6 +1132,27 @@ static void ev_apply_clouds_live(struct scenario *scnr)
 	}
 }
 
+static void ev_restore_captured_rain_tag(void)
+{
+	if (s_cap.rain_cap_idx != NONE && s_cap.rain_cap_count > 0)
+	{
+		uint8_t *rain_ptr = (uint8_t *)tag_get('rain', s_cap.rain_cap_idx);
+		if (rain_ptr)
+		{
+			struct tag_block *pt_blk = (struct tag_block *)(rain_ptr + 0x24u);
+			int ti;
+			for (ti = 0; ti < s_cap.rain_cap_count && ti < pt_blk->count && pt_blk->address; ti++)
+			{
+				uint8_t *pt = (uint8_t *)pt_blk->address + (size_t)ti * 0x25Cu;
+				ev_wf32(pt + 0xA4u, s_cap.rain_c0[ti]);
+				ev_wf32(pt + 0xA8u, s_cap.rain_c1[ti]);
+				ev_wf32(pt + 0xFCu, s_cap.rain_r0[ti]);
+				ev_wf32(pt + 0x100u, s_cap.rain_r1[ti]);
+			}
+		}
+	}
+}
+
 static void ev_apply_weather_wind_live(struct structure_bsp *sbsp)
 {
 	uint32_t h = 2166136261u;
@@ -988,6 +1176,7 @@ static void ev_apply_weather_wind_live(struct structure_bsp *sbsp)
 	{
 		if (s_cap.weather_dirty_init && h != s_cap.last_wthr_hash)
 		{
+			ev_restore_captured_rain_tag();
 			s_cap.fallback_wp.particle_system.index = NONE;
 			s_cap.fallback_wp.wind.index = NONE;
 			sbsp->weather_palette.count = s_cap.orig_wp_count;
@@ -1041,7 +1230,7 @@ static void ev_apply_weather_wind_live(struct structure_bsp *sbsp)
 	}
 	wp0 = (struct ev_weather_palette_entry *)sbsp->weather_palette.address;
 
-	if (rain_idx != NONE)
+	if (s_env.weather_override && rain_idx != NONE)
 	{
 		uint8_t *rain_ptr = (uint8_t *)tag_get('rain', rain_idx);
 		wp0->particle_system.group_tag = 'rain';
@@ -1052,6 +1241,7 @@ static void ev_apply_weather_wind_live(struct structure_bsp *sbsp)
 			int ti;
 			if (s_cap.rain_cap_idx != rain_idx)
 			{
+				ev_restore_captured_rain_tag();
 				s_cap.rain_cap_idx = rain_idx;
 				s_cap.rain_cap_count = (pt_blk->count < EV_MAX_CAP_RAIN_TYPES) ? (int)pt_blk->count : EV_MAX_CAP_RAIN_TYPES;
 				for (ti = 0; ti < s_cap.rain_cap_count && pt_blk->address; ti++)
@@ -1075,6 +1265,7 @@ static void ev_apply_weather_wind_live(struct structure_bsp *sbsp)
 	}
 	else if (s_env.weather_override == 0)
 	{
+		ev_restore_captured_rain_tag();
 		if (s_cap.orig_wp_count > 0)
 			wp0->particle_system = s_cap.orig_wp0.particle_system;
 		else
@@ -1093,6 +1284,23 @@ static void ev_apply_weather_wind_live(struct structure_bsp *sbsp)
 		wp0->wind_direction.j = sinf(az);
 		wp0->wind_direction.k = -0.15f;
 		wp0->wind_magnitude = s_env.wind_speed;
+	}
+	else
+	{
+		if (s_cap.orig_wp_count > 0)
+		{
+			wp0->wind = s_cap.orig_wp0.wind;
+			wp0->wind_direction = s_cap.orig_wp0.wind_direction;
+			wp0->wind_magnitude = s_cap.orig_wp0.wind_magnitude;
+		}
+		else
+		{
+			wp0->wind.index = NONE;
+			wp0->wind_direction.i = 0.0f;
+			wp0->wind_direction.j = 0.0f;
+			wp0->wind_direction.k = 0.0f;
+			wp0->wind_magnitude = 0.0f;
+		}
 	}
 
 	/* Bind all outdoor sky-visible clusters to weather palette entry 0 */
@@ -1249,6 +1457,8 @@ void openforge_env_apply_live(void)
 	}
 	else if (!s_env.sky_override && s_cap.prev_sky_override)
 	{
+		s_env.sky_tag_path[0] = '\0';
+		s_env.sky_source_map[0] = '\0';
 		forge_map_settings_set_tag(_forge_map_kind_sky, 0, NONE);
 		if (scnr->sky_references.count > 0 && s_cap.orig_sky_idx != NONE)
 		{
@@ -1256,19 +1466,25 @@ void openforge_env_apply_live(void)
 			if (sref)
 				sref->index = s_cap.orig_sky_idx;
 		}
+		openforge_env_on_sky_switched(s_cap.orig_sky_idx, 1);
 	}
 
 	ev_sun_dir_from_angles(s_env.sun_azimuth_deg, s_env.sun_elevation_deg, sun_dir);
 
 	if (scnr->sky_references.count > 0)
 	{
+		long cur_sky0 = TAG_BLOCK_GET_ELEMENT(&scnr->sky_references, 0, struct tag_reference)->index;
+		int sky_changed = (cur_sky0 != s_cap.last_applied_sky_idx) ? 1 : 0;
+
 		for (i = 0; i < scnr->sky_references.count; i++)
 		{
 			struct tag_reference *sref = TAG_BLOCK_GET_ELEMENT(&scnr->sky_references, i, struct tag_reference);
 			struct sky *sk;
+			struct ev_sky_cap const *sc;
 			if (!sref || sref->index == NONE) continue;
 			sk = sky_definition_get(sref->index);
 			if (!sk) continue;
+			sc = ev_capture_sky_baseline(sref->index, sk);
 
 			if (s_env.outdoor_override)
 			{
@@ -1278,6 +1494,10 @@ void openforge_env_apply_live(void)
 				sk->outdoor_fog.maximum_density = s_env.outdoor_density;
 				sk->outdoor_fog.start_distance = s_env.outdoor_start;
 				sk->outdoor_fog.opaque_distance = s_env.outdoor_opaque;
+			}
+			else if ((s_cap.prev_outdoor_override || sky_changed) && sc && sc->has_fog)
+			{
+				sk->outdoor_fog = sc->outdoor_fog;
 			}
 			else if (!s_env.sky_override && s_cap.prev_outdoor_override && s_cap.orig_fog_valid)
 			{
@@ -1291,6 +1511,10 @@ void openforge_env_apply_live(void)
 				sk->indoor_fog.maximum_density = s_env.indoor_density;
 				sk->indoor_fog.start_distance = s_env.indoor_start;
 				sk->indoor_fog.opaque_distance = s_env.indoor_opaque;
+			}
+			else if ((s_cap.prev_indoor_override || sky_changed) && sc && sc->has_fog)
+			{
+				sk->indoor_fog = sc->indoor_fog;
 			}
 			else if (!s_env.sky_override && s_cap.prev_indoor_override && s_cap.orig_fog_valid)
 			{
@@ -1308,6 +1532,12 @@ void openforge_env_apply_live(void)
 						sl->direction.yaw = s_env.sun_azimuth_deg * EV_DEG_TO_RAD;
 						sl->direction.pitch = s_env.sun_elevation_deg * EV_DEG_TO_RAD;
 					}
+					else if ((s_cap.prev_sun_override || sky_changed) && sc && sc->has_light0)
+					{
+						memcpy(sl->marker_name, sc->marker, 32);
+						sl->direction.yaw = sc->yaw;
+						sl->direction.pitch = sc->pitch;
+					}
 					else if (s_cap.has_sky_light0 && !s_env.sky_override)
 					{
 						memcpy(sl->marker_name, s_cap.orig_sky_marker, 32);
@@ -1317,6 +1547,7 @@ void openforge_env_apply_live(void)
 				}
 			}
 		}
+		s_cap.last_applied_sky_idx = cur_sky0;
 	}
 
 	ev_apply_clouds_live(scnr);
@@ -1339,6 +1570,12 @@ void openforge_env_apply_live(void)
 	/* 2. BSP Lighting, Sun-Synced Dynamic Shadows, Planar Fog, Reverb, Weather/Wind, Materials, Lightmaps */
 	if (sbsp)
 	{
+		if ((s_cap.prev_sun_override && s_cap.prev_sun_sync_dynamic_shadows) &&
+			!(s_env.sun_override && s_env.sun_sync_dynamic_shadows))
+		{
+			openforge_lightmap_restore_dynamic_normals_live();
+		}
+
 		if (s_env.bsp_light_override)
 		{
 			sbsp->default_lighting.ambient_color.red = s_env.ambient_color[0];
@@ -1429,6 +1666,8 @@ void openforge_env_apply_live(void)
 	}
 
 	s_cap.prev_sky_override = s_env.sky_override;
+	s_cap.prev_sun_override = s_env.sun_override;
+	s_cap.prev_sun_sync_dynamic_shadows = s_env.sun_sync_dynamic_shadows;
 	s_cap.prev_outdoor_override = s_env.outdoor_override;
 	s_cap.prev_indoor_override = s_env.indoor_override;
 	s_cap.prev_planar_override = s_env.planar_override;
@@ -1617,10 +1856,10 @@ void openforge_env_render_3d(void)
 	}
 }
 
-/* ---------- Modal UI Input & Drawing (OF_PANEL_LEFT_INSPECTOR, 7 Tabs) */
+/* ---------- Modal UI Input & Drawing (OF_PANEL_LEFT_COMPACT, 7 Tabs) */
 
 static char const *const s_tab_names[OPENFORGE_ENV_TAB_COUNT] = {
-	"SKY", "FOG", "SUN", "LMAP", "SND", "WTHR", "MATS"
+	"SKY", "FOG", "SUN", "LIGHTMAPS", "SOUND", "WEATHER", "MATERIALS"
 };
 
 static int ev_tab_row_count(int tab)
@@ -1630,7 +1869,7 @@ static int ev_tab_row_count(int tab)
 	case OPENFORGE_ENV_TAB_SKY: return 10;
 	case OPENFORGE_ENV_TAB_FOG: return 11;
 	case OPENFORGE_ENV_TAB_SUN: return 13;
-	case OPENFORGE_ENV_TAB_LIGHTMAPS: return s_env_ui.lmap_submode ? 9 : 11;
+	case OPENFORGE_ENV_TAB_LIGHTMAPS: return s_env_ui.lmap_submode ? 9 : 13;
 	case OPENFORGE_ENV_TAB_SOUND: return 7;
 	case OPENFORGE_ENV_TAB_WEATHER: return 10;
 	case OPENFORGE_ENV_TAB_MATERIALS:
@@ -1730,8 +1969,294 @@ void openforge_env_menu_open(void)
 	ev_ensure_init();
 	s_env_ui.picking_active = 0;
 	snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line),
-		"CE v609 Native Bake Ready | [F5] Save");
+		"%s Lightmap Ready | [Alt+L] Before/After | [F5] Save",
+		openforge_lightmap_gpu_is_ready() ? "GPU Compute" : "CPU");
 	g_forge.active_modal = _forge_modal_env_studio;
+}
+
+void openforge_env_menu_open_tab(int tab)
+{
+	openforge_env_menu_open();
+	if (tab >= 0 && tab < OPENFORGE_ENV_TAB_COUNT)
+	{
+		s_env_ui.tab = tab;
+		if (tab == OPENFORGE_ENV_TAB_LIGHTMAPS)
+			s_env_ui.lmap_submode = 0;
+	}
+}
+
+static int ev_rebake_from_active_sky_ex(int force_full_blend)
+{
+	struct scenario *scnr;
+	long sky_idx = NONE;
+	struct openforge_sky_radiosity sr;
+	struct openforge_lightmap_grade eff;
+	float sun_col[3], amb_col[3], sh_col[3];
+	extern short global_structure_bsp_index;
+
+	ev_ensure_init();
+	scnr = global_scenario_try_and_get();
+	if (scnr)
+	{
+		long wanted = forge_map_settings_tag(_forge_map_kind_sky, 0);
+		if (wanted != NONE)
+			sky_idx = wanted;
+		else if (scnr->sky_references.count > 0)
+		{
+			struct tag_reference *sref = TAG_BLOCK_GET_ELEMENT(&scnr->sky_references, 0, struct tag_reference);
+			if (sref) sky_idx = sref->index;
+		}
+	}
+	if (sky_idx == NONE || !openforge_lightmap_extract_sky_radiosity_live(sky_idx, &sr))
+		return 0;
+
+	s_last_relight_sky_tag = sky_idx;
+	s_last_relight_bsp = (long)global_structure_bsp_index;
+
+	openforge_lightmap_apply_sky_radiosity_to_opts(&sr, &s_env.rebake);
+	s_env.rebake.active = 1;
+	if (force_full_blend || s_env.rebake.blend <= 0.01f)
+		s_env.rebake.blend = 1.0f;
+
+	if (!s_env.sun_override)
+	{
+		s_env.sun_azimuth_deg = sr.primary_azimuth_deg;
+		s_env.sun_elevation_deg = sr.primary_elevation_deg;
+		s_env.sun_intensity = (sr.primary_power > 0.05f) ? sr.primary_power : 0.80f;
+	}
+	else
+	{
+		ev_sun_dir_from_angles(s_env.sun_azimuth_deg, s_env.sun_elevation_deg, s_env.rebake.sun_dir);
+		if (s_env.rebake.sky_rad.valid && s_env.rebake.sky_rad.light_count > 0)
+		{
+			s_env.rebake.sky_rad.lights[0].dir[0] = s_env.rebake.sun_dir[0];
+			s_env.rebake.sky_rad.lights[0].dir[1] = s_env.rebake.sun_dir[1];
+			s_env.rebake.sky_rad.lights[0].dir[2] = s_env.rebake.sun_dir[2];
+			s_env.rebake.sky_rad.lights[0].power = s_env.sun_intensity;
+		}
+		else
+		{
+			s_env.rebake.sky_rad.valid = 1;
+			s_env.rebake.sky_rad.light_count = 1;
+			s_env.rebake.sky_rad.lights[0].active = 1;
+			s_env.rebake.sky_rad.lights[0].radiosity_flags = 3u;
+			s_env.rebake.sky_rad.lights[0].dir[0] = s_env.rebake.sun_dir[0];
+			s_env.rebake.sky_rad.lights[0].dir[1] = s_env.rebake.sun_dir[1];
+			s_env.rebake.sky_rad.lights[0].dir[2] = s_env.rebake.sun_dir[2];
+			s_env.rebake.sky_rad.lights[0].color[0] = s_env.sun_tint[0];
+			s_env.rebake.sky_rad.lights[0].color[1] = s_env.sun_tint[1];
+			s_env.rebake.sky_rad.lights[0].color[2] = s_env.sun_tint[2];
+			s_env.rebake.sky_rad.lights[0].power = s_env.sun_intensity;
+			s_env.rebake.sky_rad.lights[0].test_distance = 400.0f;
+			s_env.rebake.sky_rad.lights[0].angular_radius = 0.035f;
+		}
+	}
+
+	sun_col[0] = sr.primary_color[0] * (sr.primary_power > 0.01f ? sr.primary_power : 0.5f);
+	sun_col[1] = sr.primary_color[1] * (sr.primary_power > 0.01f ? sr.primary_power : 0.5f);
+	sun_col[2] = sr.primary_color[2] * (sr.primary_power > 0.01f ? sr.primary_power : 0.5f);
+	amb_col[0] = sr.outdoor_ambient_color[0] * sr.outdoor_ambient_power;
+	amb_col[1] = sr.outdoor_ambient_color[1] * sr.outdoor_ambient_power;
+	amb_col[2] = sr.outdoor_ambient_color[2] * sr.outdoor_ambient_power;
+	sh_col[0] = amb_col[0] * 0.35f;
+	sh_col[1] = amb_col[1] * 0.35f;
+	sh_col[2] = amb_col[2] * 0.35f;
+	openforge_lightmap_sync_dynamic_normals_live(
+		s_env.rebake.sun_dir, sun_col, amb_col, sh_col, s_env.sun_shadow_strength);
+
+	ev_build_effective_grade(&eff);
+	if (!openforge_lightmap_rebake_begin(&s_env.rebake, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff))
+		openforge_lightmap_rebake_live(&s_env.rebake, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff);
+
+	snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line),
+		"Matched sky radiosity -> %s rebaking BSP...",
+		(!s_env.rebake.force_cpu && openforge_lightmap_gpu_is_ready()) ? "GPU" : "CPU");
+	forge_set_status("Relightmapping BSP from sky radiosity (%s)...",
+		(!s_env.rebake.force_cpu && openforge_lightmap_gpu_is_ready()) ? "GPU" : "CPU");
+	return 1;
+}
+
+int openforge_env_rebake_from_active_sky(void)
+{
+	return ev_rebake_from_active_sky_ex(0);
+}
+
+void openforge_env_on_sky_switched(long new_sky_tag, int is_map_default)
+{
+	extern short global_structure_bsp_index;
+	long cur_bsp = (long)global_structure_bsp_index;
+
+	ev_ensure_init();
+	if (new_sky_tag == s_last_relight_sky_tag && cur_bsp == s_last_relight_bsp)
+		return;
+	s_last_relight_sky_tag = new_sky_tag;
+	s_last_relight_bsp = cur_bsp;
+
+	if (!s_env.auto_relightmap_on_sky)
+		return;
+
+	if (is_map_default)
+	{
+		s_env.rebake.active = 0;
+		s_env.rebake.use_sky_radiosity = 0;
+		openforge_lightmap_reset_live();
+		snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line),
+			"Sky reset to Map Default -> Stock lightmaps restored");
+		forge_set_status("Sky reset to Map Default -> Stock lightmaps restored");
+		return;
+	}
+	if (new_sky_tag != NONE)
+		ev_rebake_from_active_sky_ex(1);
+}
+
+static int ev_feq(float a, float b, float eps)
+{
+	return fabsf(a - b) <= eps ? 1 : 0;
+}
+
+static int ev_ang_eq(float a, float b, float eps)
+{
+	float d = fmodf(fabsf(a - b), 360.0f);
+	if (d > 180.0f)
+		d = 360.0f - d;
+	return d <= eps ? 1 : 0;
+}
+
+static void ev_auto_clear_matching_overrides(void)
+{
+	struct openforge_env_state const *st = &s_cap.stock_seed;
+
+	if (s_env.cloud_override &&
+		ev_feq(s_env.cloud_density, st->cloud_density, 0.01f) &&
+		ev_feq(s_env.cloud_drift_speed, st->cloud_drift_speed, 0.01f) &&
+		ev_ang_eq(s_env.cloud_drift_angle_deg, st->cloud_drift_angle_deg, 1.0f))
+	{
+		s_env.cloud_override = 0;
+	}
+	if (s_env.outdoor_override &&
+		ev_feq(s_env.outdoor_color[0], st->outdoor_color[0], 0.005f) &&
+		ev_feq(s_env.outdoor_color[1], st->outdoor_color[1], 0.005f) &&
+		ev_feq(s_env.outdoor_color[2], st->outdoor_color[2], 0.005f) &&
+		ev_feq(s_env.outdoor_density, st->outdoor_density, 0.005f) &&
+		ev_feq(s_env.outdoor_start, st->outdoor_start, 0.5f) &&
+		ev_feq(s_env.outdoor_opaque, st->outdoor_opaque, 0.5f))
+	{
+		s_env.outdoor_override = 0;
+	}
+	if (s_env.indoor_override &&
+		ev_feq(s_env.indoor_color[0], st->indoor_color[0], 0.005f) &&
+		ev_feq(s_env.indoor_color[1], st->indoor_color[1], 0.005f) &&
+		ev_feq(s_env.indoor_color[2], st->indoor_color[2], 0.005f) &&
+		ev_feq(s_env.indoor_density, st->indoor_density, 0.005f))
+	{
+		s_env.indoor_override = 0;
+	}
+	if (s_env.planar_override && ev_feq(s_env.planar_height_delta, 0.0f, 0.05f))
+		s_env.planar_override = 0;
+	if (s_env.sun_override &&
+		ev_ang_eq(s_env.sun_azimuth_deg, st->sun_azimuth_deg, 1.0f) &&
+		ev_feq(s_env.sun_elevation_deg, st->sun_elevation_deg, 0.5f) &&
+		ev_feq(s_env.sun_intensity, st->sun_intensity, 0.01f) &&
+		ev_feq(s_env.sun_shadow_strength, st->sun_shadow_strength, 0.01f))
+	{
+		s_env.sun_override = 0;
+	}
+	if (s_env.bsp_light_override &&
+		ev_feq(s_env.ambient_color[0], st->ambient_color[0], 0.005f) &&
+		ev_feq(s_env.ambient_color[1], st->ambient_color[1], 0.005f) &&
+		ev_feq(s_env.ambient_color[2], st->ambient_color[2], 0.005f))
+	{
+		s_env.bsp_light_override = 0;
+	}
+	if (s_env.grade.enabled &&
+		ev_feq(s_env.grade.tint[0], 1.0f, 0.01f) &&
+		ev_feq(s_env.grade.tint[1], 1.0f, 0.01f) &&
+		ev_feq(s_env.grade.tint[2], 1.0f, 0.01f) &&
+		ev_feq(s_env.grade.exposure, 1.0f, 0.01f) &&
+		ev_feq(s_env.grade.gamma, 1.0f, 0.01f) &&
+		ev_feq(s_env.grade.contrast, 1.0f, 0.01f) &&
+		ev_feq(s_env.grade.shadow_lift, 0.0f, 0.005f))
+	{
+		s_env.grade.enabled = 0;
+	}
+	if (s_env.snde_override &&
+		(s_env.snde_preset == OPENFORGE_SNDE_CUSTOM || s_env.snde_preset == OPENFORGE_SNDE_MAP_DEFAULT) &&
+		ev_feq(s_env.snde_room_intensity, st->snde_room_intensity, 0.01f) &&
+		ev_feq(s_env.snde_decay_time, st->snde_decay_time, 0.05f) &&
+		ev_feq(s_env.snde_reverb, st->snde_reverb, 0.01f))
+	{
+		s_env.snde_override = 0;
+		s_env.snde_preset = OPENFORGE_SNDE_MAP_DEFAULT;
+	}
+	if (s_env.wind_override && !s_env.wind_tag_path[0] &&
+		ev_ang_eq(s_env.wind_azimuth_deg, st->wind_azimuth_deg, 1.0f) &&
+		ev_feq(s_env.wind_speed, st->wind_speed, 0.01f))
+	{
+		s_env.wind_override = 0;
+	}
+}
+
+static int ev_reset_current_slider_to_stock(int tab, int row)
+{
+	struct openforge_env_state const *st = &s_cap.stock_seed;
+	switch (tab)
+	{
+	case OPENFORGE_ENV_TAB_SKY:
+		if (row == 2) { s_env.cloud_density = st->cloud_density; return 1; }
+		if (row == 3) { s_env.cloud_drift_speed = st->cloud_drift_speed; return 1; }
+		if (row == 4) { s_env.cloud_drift_angle_deg = st->cloud_drift_angle_deg; return 1; }
+		if (row == 5) { s_env.sky_cluster_target = -1; return 1; }
+		break;
+	case OPENFORGE_ENV_TAB_FOG:
+		if (row >= 1 && row <= 3) { s_env.outdoor_color[row - 1] = st->outdoor_color[row - 1]; return 1; }
+		if (row == 4) { s_env.outdoor_density = st->outdoor_density; return 1; }
+		if (row == 5) { s_env.outdoor_start = st->outdoor_start; return 1; }
+		if (row == 6) { s_env.outdoor_opaque = st->outdoor_opaque; return 1; }
+		if (row == 8) { s_env.indoor_density = st->indoor_density; return 1; }
+		if (row == 10) { s_env.planar_height_delta = 0.0f; return 1; }
+		break;
+	case OPENFORGE_ENV_TAB_SUN:
+		if (row == 1) { s_env.sun_azimuth_deg = st->sun_azimuth_deg; return 1; }
+		if (row == 2) { s_env.sun_elevation_deg = st->sun_elevation_deg; return 1; }
+		if (row == 3) { s_env.sun_intensity = st->sun_intensity; return 1; }
+		if (row == 4) { s_env.sun_shadow_strength = st->sun_shadow_strength; return 1; }
+		if (row == 9) { s_env.ambient_color[2] = st->ambient_color[2]; return 1; }
+		break;
+	case OPENFORGE_ENV_TAB_LIGHTMAPS:
+		if (s_env_ui.lmap_submode == 1)
+		{
+			if (row >= 2 && row <= 4) { s_env.grade.tint[row - 2] = 1.0f; return 1; }
+			if (row == 5) { s_env.grade.exposure = 1.0f; return 1; }
+			if (row == 6) { s_env.grade.gamma = 1.0f; return 1; }
+			if (row == 7) { s_env.grade.contrast = 1.0f; return 1; }
+			if (row == 8) { s_env.grade.shadow_lift = 0.0f; return 1; }
+		}
+		else
+		{
+			if (row == 5) { s_env.rebake.sky_ao_strength = st->rebake.sky_ao_strength; return 1; }
+			if (row == 6) { s_env.rebake.keep_interior_lamps = st->rebake.keep_interior_lamps; return 1; }
+			if (row == 7) { s_env.rebake.uv_dilation_px = st->rebake.uv_dilation_px; return 1; }
+			if (row == 9) { s_env.rebake.blend = st->rebake.blend; return 1; }
+		}
+		break;
+	case OPENFORGE_ENV_TAB_SOUND:
+		if (row == 1) { s_env.snde_preset = OPENFORGE_SNDE_MAP_DEFAULT; s_env.snde_override = 0; s_env.snde_room_intensity = st->snde_room_intensity; s_env.snde_decay_time = st->snde_decay_time; s_env.snde_reflections = st->snde_reflections; s_env.snde_reverb = st->snde_reverb; return 1; }
+		if (row == 2) { s_env.snde_room_intensity = st->snde_room_intensity; return 1; }
+		if (row == 3) { s_env.snde_decay_time = st->snde_decay_time; return 1; }
+		if (row == 4) { s_env.snde_reverb = st->snde_reverb; return 1; }
+		break;
+	case OPENFORGE_ENV_TAB_WEATHER:
+		if (row == 2) { s_env.weather_density = 1.0f; return 1; }
+		if (row == 3) { s_env.weather_flake_scale = 1.0f; return 1; }
+		if (row == 6) { s_env.wind_azimuth_deg = st->wind_azimuth_deg; return 1; }
+		if (row == 7) { s_env.wind_speed = st->wind_speed; return 1; }
+		break;
+	case OPENFORGE_ENV_TAB_MATERIALS:
+		if (row == 2) { s_env.frost_strength = st->frost_strength; return 1; }
+		if (row == 3) { s_env.frost_upward_bias = st->frost_upward_bias; return 1; }
+		break;
+	}
+	return 0;
 }
 
 void openforge_env_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int back)
@@ -1758,6 +2283,8 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 			int is_def = (s_env_ui.pick_cursor == 0);
 			if (s_env_ui.pick_group == 'sky ')
 			{
+				if (!is_def && s_cap.orig_sky_idx != NONE && ch->loaded_tag_index == s_cap.orig_sky_idx)
+					is_def = 1;
 				s_env.sky_override = !is_def;
 				snprintf(s_env.sky_tag_path, sizeof(s_env.sky_tag_path), "%s", is_def ? "" : ch->tag_path);
 				snprintf(s_env.sky_source_map, sizeof(s_env.sky_source_map), "%s", is_def ? "" : ch->source_map);
@@ -1880,7 +2407,36 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 			ev_sun_dir_from_angles(s_env.sun_azimuth_deg, s_env.sun_elevation_deg, sd);
 			s_env.sun_override = 1;
 			s_env.rebake.sun_dir[0] = sd[0]; s_env.rebake.sun_dir[1] = sd[1]; s_env.rebake.sun_dir[2] = sd[2];
+			s_env.rebake.sun_color[0] = s_env.sun_tint[0];
+			s_env.rebake.sun_color[1] = s_env.sun_tint[1];
+			s_env.rebake.sun_color[2] = s_env.sun_tint[2];
 			s_env.rebake.sun_intensity = s_env.sun_intensity;
+			if (s_env.rebake.use_sky_radiosity && s_env.rebake.sky_rad.valid)
+			{
+				if (s_env.rebake.sky_rad.light_count <= 0)
+				{
+					s_env.rebake.sky_rad.light_count = 1;
+					s_env.rebake.sky_rad.lights[0].active = 1;
+					s_env.rebake.sky_rad.lights[0].radiosity_flags = 3u;
+					s_env.rebake.sky_rad.lights[0].test_distance = 400.0f;
+					s_env.rebake.sky_rad.lights[0].angular_radius = 0.035f;
+				}
+				s_env.rebake.sky_rad.lights[0].active = 1;
+				s_env.rebake.sky_rad.lights[0].dir[0] = sd[0];
+				s_env.rebake.sky_rad.lights[0].dir[1] = sd[1];
+				s_env.rebake.sky_rad.lights[0].dir[2] = sd[2];
+				s_env.rebake.sky_rad.lights[0].color[0] = s_env.sun_tint[0];
+				s_env.rebake.sky_rad.lights[0].color[1] = s_env.sun_tint[1];
+				s_env.rebake.sky_rad.lights[0].color[2] = s_env.sun_tint[2];
+				s_env.rebake.sky_rad.lights[0].power = s_env.sun_intensity;
+				s_env.rebake.sky_rad.primary_dir[0] = sd[0];
+				s_env.rebake.sky_rad.primary_dir[1] = sd[1];
+				s_env.rebake.sky_rad.primary_dir[2] = sd[2];
+				s_env.rebake.sky_rad.primary_color[0] = s_env.sun_tint[0];
+				s_env.rebake.sky_rad.primary_color[1] = s_env.sun_tint[1];
+				s_env.rebake.sky_rad.primary_color[2] = s_env.sun_tint[2];
+				s_env.rebake.sky_rad.primary_power = s_env.sun_intensity;
+			}
 			s_env.rebake.active = 1;
 			openforge_env_apply_live();
 			ev_build_effective_grade(&eff);
@@ -1916,33 +2472,47 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 			if (s_env_ui.sel_light < 0 || s_env_ui.sel_light >= OPENFORGE_MAX_BAKE_LIGHTS) s_env_ui.sel_light = 0;
 			if (*cur == 1 && (left || right || enter))
 			{
+				s_env.rebake.force_cpu = !s_env.rebake.force_cpu;
+			}
+			else if (*cur == 2 && (left || right || enter))
+			{
+				s_env.auto_relightmap_on_sky = !s_env.auto_relightmap_on_sky;
+			}
+			else if (*cur == 3 && enter)
+			{
+				if (!openforge_env_rebake_from_active_sky())
+					forge_set_status("No active sky tag to extract radiosity from");
+				return;
+			}
+			else if (*cur == 4 && (left || right || enter))
+			{
 				s_env.rebake.quality_preset = (s_env.rebake.quality_preset + (left ? 2 : 1)) % 3;
 			}
-			else if (*cur == 2 && (left || right))
+			else if (*cur == 5 && (left || right))
 			{
 				s_env.rebake.sky_ao_strength = ev_clampf(s_env.rebake.sky_ao_strength + dir * 0.05f, 0.0f, 1.0f);
 			}
-			else if (*cur == 3 && (left || right))
+			else if (*cur == 6 && (left || right))
 			{
 				s_env.rebake.keep_interior_lamps = ev_clampf(s_env.rebake.keep_interior_lamps + dir * 0.05f, 0.0f, 1.0f);
 			}
-			else if (*cur == 4 && (left || right))
+			else if (*cur == 7 && (left || right))
 			{
 				int dil = s_env.rebake.uv_dilation_px + (int)dir;
 				if (dil < 0) dil = 0;
 				if (dil > 12) dil = 12;
 				s_env.rebake.uv_dilation_px = dil;
 			}
-			else if (*cur == 5 && (left || right || enter))
+			else if (*cur == 8 && (left || right || enter))
 			{
 				int dn = (s_env.rebake.denoise_passes + (left ? 2 : 1)) % 3;
 				s_env.rebake.denoise_passes = dn;
 			}
-			else if (*cur == 6 && (left || right))
+			else if (*cur == 9 && (left || right))
 			{
 				s_env.rebake.blend = ev_clampf(s_env.rebake.blend + dir * 0.05f, 0.0f, 1.0f);
 			}
-			else if (*cur == 7)
+			else if (*cur == 10)
 			{
 				if (enter)
 				{
@@ -1959,7 +2529,7 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 					s_env_ui.sel_light = (s_env_ui.sel_light + (int)dir + OPENFORGE_MAX_BAKE_LIGHTS) % OPENFORGE_MAX_BAKE_LIGHTS;
 				}
 			}
-			else if (*cur == 8)
+			else if (*cur == 11)
 			{
 				struct openforge_bake_light *lt = &s_env.lights[s_env_ui.sel_light];
 				if (enter)
@@ -1973,25 +2543,10 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 					lt->intensity = ev_clampf(lt->intensity + dir * 0.08f, 0.1f, 5.0f);
 				}
 			}
-			else if (*cur == 9 && enter)
-			{
-				float sd[3];
-				struct openforge_lightmap_grade eff;
-				ev_sun_dir_from_angles(s_env.sun_azimuth_deg, s_env.sun_elevation_deg, sd);
-				s_env.rebake.sun_dir[0] = sd[0]; s_env.rebake.sun_dir[1] = sd[1]; s_env.rebake.sun_dir[2] = sd[2];
-				s_env.rebake.sun_intensity = s_env.sun_intensity;
-				s_env.rebake.active = 1;
-				ev_build_effective_grade(&eff);
-				if (!openforge_lightmap_rebake_begin(&s_env.rebake, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff))
-					openforge_lightmap_rebake_live(&s_env.rebake, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff);
-				snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line),
-					"Rebaking Lightmap (%d lights) - [Alt+L] Before/After", ev_count_lights());
-				forge_set_status("Starting Incremental Lightmap Re-Bake...");
-				return;
-			}
-			else if (*cur == 10 && enter)
+			else if (*cur == 12 && enter)
 			{
 				s_env.rebake.active = 0;
+				s_env.rebake.use_sky_radiosity = 0;
 				openforge_lightmap_grade_defaults(&s_env.grade);
 				openforge_lightmap_reset_live();
 				snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Reset Lightmaps to Original Map");
@@ -2139,7 +2694,33 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 		break;
 	}
 
+	if (enter && ev_reset_current_slider_to_stock(s_env_ui.tab, *cur))
+	{
+		snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Reverted setting to stock baseline");
+		forge_set_status("Reverted setting to stock baseline");
+	}
+	if (left || right || enter)
+		ev_auto_clear_matching_overrides();
+
 	openforge_env_apply_live();
+}
+
+static void ev_draw_subbar_pill(struct of_rect const *r, long font_index, char const *text)
+{
+	char trunc[180];
+	if (!r || r->x1 <= r->x0 || r->y1 <= r->y0)
+		return;
+	openforge_ui_draw_rect(r->x0, r->y0, r->x1, r->y1, 0x78061428u);
+	openforge_ui_draw_rect(r->x0, r->y0, r->x1, (short)(r->y0 + 1), 0x602896FFu);
+	openforge_ui_draw_rect(r->x0, (short)(r->y1 - 1), r->x1, r->y1, 0x602896FFu);
+	openforge_ui_draw_rect(r->x0, r->y0, (short)(r->x0 + 1), r->y1, 0x602896FFu);
+	openforge_ui_draw_rect((short)(r->x1 - 1), r->y0, r->x1, r->y1, 0x602896FFu);
+	if (text && text[0])
+	{
+		of_panel_fit_text(text, (int)(r->x1 - r->x0) - 16, 0, font_index, trunc, sizeof(trunc));
+		openforge_ui_draw_str_box_vcenter(0, font_index, (short)(r->x0 + 8), r->y0,
+			(short)(r->x1 - 8), r->y1, 2, trunc, 0xFFB8E2FFu);
+	}
 }
 
 static void ev_row_text(int tab, int row, char *lbl, size_t lsz, char *val, size_t vsz)
@@ -2149,108 +2730,121 @@ static void ev_row_text(int tab, int row, char *lbl, size_t lsz, char *val, size
 	{
 	case OPENFORGE_ENV_TAB_SKY:
 		if (row == 0) { snprintf(lbl, lsz, "SKYBOX TAG [ENTER]:"); snprintf(val, vsz, "%s", s_env.sky_override && s_env.sky_tag_path[0] ? ev_short_path(s_env.sky_tag_path) : "<MAP DEFAULT>"); }
-		else if (row == 1) { snprintf(lbl, lsz, "CLOUD MOTION/DENSITY:"); snprintf(val, vsz, "%s", s_env.cloud_override ? "ON" : "OFF"); }
+		else if (row == 1) { snprintf(lbl, lsz, "CLOUD MOTION & DENSITY:"); snprintf(val, vsz, "%s", s_env.cloud_override ? "ON" : "OFF"); }
 		else if (row == 2) { snprintf(lbl, lsz, "CLOUD DENSITY SCALE:"); snprintf(val, vsz, "%.2fx", s_env.cloud_density); }
 		else if (row == 3) { snprintf(lbl, lsz, "CLOUD DRIFT SPEED:"); snprintf(val, vsz, "%.2fx", s_env.cloud_drift_speed); }
-		else if (row == 4) { snprintf(lbl, lsz, "CLOUD DRIFT ANGLE:"); snprintf(val, vsz, "%.0f deg", s_env.cloud_drift_angle_deg); }
-		else if (row == 5) { snprintf(lbl, lsz, "TARGET CLUSTER:"); snprintf(val, vsz, s_env.sky_cluster_target < 0 ? "ALL" : "#%d", s_env.sky_cluster_target); }
-		else if (row == 6) { snprintf(lbl, lsz, "PRESET: WINTER BLIZZARD"); snprintf(val, vsz, "[ENTER]"); }
-		else if (row == 7) { snprintf(lbl, lsz, "PRESET: TWILIGHT STORM"); snprintf(val, vsz, "[ENTER]"); }
-		else if (row == 8) { snprintf(lbl, lsz, "PRESET: NIGHTFALL"); snprintf(val, vsz, "[ENTER]"); }
-		else { snprintf(lbl, lsz, "RESET ALL ENV EDITS"); snprintf(val, vsz, "[ENTER]"); }
+		else if (row == 4) { snprintf(lbl, lsz, "CLOUD DRIFT ANGLE:"); snprintf(val, vsz, "%.0f DEG", s_env.cloud_drift_angle_deg); }
+		else if (row == 5) { snprintf(lbl, lsz, "TARGET BSP CLUSTER:"); snprintf(val, vsz, s_env.sky_cluster_target < 0 ? "ALL CLUSTERS" : "CLUSTER #%d", s_env.sky_cluster_target); }
+		else if (row == 6) { snprintf(lbl, lsz, "PRESET: WINTER BLIZZARD"); snprintf(val, vsz, "[ENTER] APPLY"); }
+		else if (row == 7) { snprintf(lbl, lsz, "PRESET: TWILIGHT STORM"); snprintf(val, vsz, "[ENTER] APPLY"); }
+		else if (row == 8) { snprintf(lbl, lsz, "PRESET: NIGHTFALL"); snprintf(val, vsz, "[ENTER] APPLY"); }
+		else { snprintf(lbl, lsz, "RESET ALL ENVIRONMENT EDITS"); snprintf(val, vsz, "[ENTER] RESET"); }
 		break;
 
 	case OPENFORGE_ENV_TAB_FOG:
 		if (row == 0) { snprintf(lbl, lsz, "OUTDOOR FOG OVERRIDE:"); snprintf(val, vsz, "%s", s_env.outdoor_override ? "ON" : "OFF"); }
-		else if (row == 1) { snprintf(lbl, lsz, "OUTDOOR RED:"); snprintf(val, vsz, "%d", (int)(s_env.outdoor_color[0] * 255.0f)); }
-		else if (row == 2) { snprintf(lbl, lsz, "OUTDOOR GREEN:"); snprintf(val, vsz, "%d", (int)(s_env.outdoor_color[1] * 255.0f)); }
-		else if (row == 3) { snprintf(lbl, lsz, "OUTDOOR BLUE:"); snprintf(val, vsz, "%d", (int)(s_env.outdoor_color[2] * 255.0f)); }
-		else if (row == 4) { snprintf(lbl, lsz, "OUTDOOR DENSITY:"); snprintf(val, vsz, "%d%%", (int)(s_env.outdoor_density * 100.0f)); }
-		else if (row == 5) { snprintf(lbl, lsz, "FOG START DIST:"); snprintf(val, vsz, "%.0f", s_env.outdoor_start); }
-		else if (row == 6) { snprintf(lbl, lsz, "FOG OPAQUE DIST:"); snprintf(val, vsz, "%.0f", s_env.outdoor_opaque); }
+		else if (row == 1) { snprintf(lbl, lsz, "OUTDOOR FOG RED:"); snprintf(val, vsz, "%d", (int)(s_env.outdoor_color[0] * 255.0f)); }
+		else if (row == 2) { snprintf(lbl, lsz, "OUTDOOR FOG GREEN:"); snprintf(val, vsz, "%d", (int)(s_env.outdoor_color[1] * 255.0f)); }
+		else if (row == 3) { snprintf(lbl, lsz, "OUTDOOR FOG BLUE:"); snprintf(val, vsz, "%d", (int)(s_env.outdoor_color[2] * 255.0f)); }
+		else if (row == 4) { snprintf(lbl, lsz, "OUTDOOR FOG DENSITY:"); snprintf(val, vsz, "%d%%", (int)(s_env.outdoor_density * 100.0f)); }
+		else if (row == 5) { snprintf(lbl, lsz, "FOG START DISTANCE:"); snprintf(val, vsz, "%.0f", s_env.outdoor_start); }
+		else if (row == 6) { snprintf(lbl, lsz, "FOG OPAQUE DISTANCE:"); snprintf(val, vsz, "%.0f", s_env.outdoor_opaque); }
 		else if (row == 7) { snprintf(lbl, lsz, "INDOOR FOG OVERRIDE:"); snprintf(val, vsz, "%s", s_env.indoor_override ? "ON" : "OFF"); }
-		else if (row == 8) { snprintf(lbl, lsz, "INDOOR DENSITY:"); snprintf(val, vsz, "%d%%", (int)(s_env.indoor_density * 100.0f)); }
+		else if (row == 8) { snprintf(lbl, lsz, "INDOOR FOG DENSITY:"); snprintf(val, vsz, "%d%%", (int)(s_env.indoor_density * 100.0f)); }
 		else if (row == 9) { snprintf(lbl, lsz, "PLANAR FOG OVERRIDE:"); snprintf(val, vsz, "%s", s_env.planar_override ? "ON" : "OFF"); }
-		else { snprintf(lbl, lsz, "PLANAR HEIGHT DELTA:"); snprintf(val, vsz, "%+.1f", s_env.planar_height_delta); }
+		else { snprintf(lbl, lsz, "PLANAR FOG HEIGHT DELTA:"); snprintf(val, vsz, "%+.1f", s_env.planar_height_delta); }
 		break;
 
 	case OPENFORGE_ENV_TAB_SUN:
 		if (row == 0) { snprintf(lbl, lsz, "SUN & SHADOW OVERRIDE:"); snprintf(val, vsz, "%s", s_env.sun_override ? "ON" : "OFF"); }
-		else if (row == 1) { snprintf(lbl, lsz, "SUN AZIMUTH:"); snprintf(val, vsz, "%.0f deg", s_env.sun_azimuth_deg); }
-		else if (row == 2) { snprintf(lbl, lsz, "SUN ELEVATION:"); snprintf(val, vsz, "%.0f deg", s_env.sun_elevation_deg); }
+		else if (row == 1) { snprintf(lbl, lsz, "SUN AZIMUTH ANGLE:"); snprintf(val, vsz, "%.0f DEG", s_env.sun_azimuth_deg); }
+		else if (row == 2) { snprintf(lbl, lsz, "SUN ELEVATION ANGLE:"); snprintf(val, vsz, "%.0f DEG", s_env.sun_elevation_deg); }
 		else if (row == 3) { snprintf(lbl, lsz, "SUN INTENSITY:"); snprintf(val, vsz, "%.2fx", s_env.sun_intensity); }
 		else if (row == 4) { snprintf(lbl, lsz, "SHADOW STRENGTH:"); snprintf(val, vsz, "%d%%", (int)(s_env.sun_shadow_strength * 100.0f)); }
 		else if (row == 5) { snprintf(lbl, lsz, "SYNC OBJECT SHADOWS:"); snprintf(val, vsz, "%s", s_env.sun_sync_dynamic_shadows ? "ON" : "OFF"); }
 		else if (row == 6) { snprintf(lbl, lsz, "3D SUN AIM GIZMO:"); snprintf(val, vsz, "%s", s_env.sun_show_gizmo ? "ON" : "OFF"); }
-		else if (row == 7) { snprintf(lbl, lsz, "REBAKE TERRAIN+SHADOWS:"); snprintf(val, vsz, "[ENTER]"); }
+		else if (row == 7) { snprintf(lbl, lsz, "REBAKE TERRAIN & SHADOWS:"); snprintf(val, vsz, "[ENTER] REBAKE"); }
 		else if (row == 8) { snprintf(lbl, lsz, "BSP DEFAULT LIGHTING:"); snprintf(val, vsz, "%s", s_env.bsp_light_override ? "ON" : "OFF"); }
-		else if (row == 9) { snprintf(lbl, lsz, "AMBIENT BLUE:"); snprintf(val, vsz, "%d%%", (int)(s_env.ambient_color[2] * 100.0f)); }
+		else if (row == 9) { snprintf(lbl, lsz, "AMBIENT BLUE TINT:"); snprintf(val, vsz, "%d%%", (int)(s_env.ambient_color[2] * 100.0f)); }
 		else if (row == 10) { snprintf(lbl, lsz, "+ PLACE POINT LIGHT"); snprintf(val, vsz, "%d ACTIVE", ev_count_lights()); }
-		else if (row == 11) { snprintf(lbl, lsz, "+ PLACE SPOTLIGHT"); snprintf(val, vsz, "[ENTER]"); }
-		else { snprintf(lbl, lsz, "DELETE LAST BAKE LIGHT"); snprintf(val, vsz, "[ENTER]"); }
+		else if (row == 11) { snprintf(lbl, lsz, "+ PLACE SPOTLIGHT"); snprintf(val, vsz, "[ENTER] PLACE"); }
+		else { snprintf(lbl, lsz, "DELETE LAST BAKE LIGHT"); snprintf(val, vsz, "[ENTER] DELETE"); }
 		break;
 
 	case OPENFORGE_ENV_TAB_LIGHTMAPS:
 		if (row == 0)
 		{
-			snprintf(lbl, lsz, "LMAP SUB-PANEL [LT/RT]:");
-			snprintf(val, vsz, "%s", s_env_ui.lmap_submode ? "COLOR GRADE" : "BAKE + LIGHTS");
+			snprintf(lbl, lsz, "LIGHTMAP MODE [LEFT/RIGHT]:");
+			snprintf(val, vsz, "%s", s_env_ui.lmap_submode ? "COLOR GRADING" : "REBAKE & LIGHTS");
 		}
 		else if (s_env_ui.lmap_submode == 0)
 		{
-			static char const *const s_qnames[3] = { "FAST (1-RAY)", "BALANCED (3-RAY)", "ULTRA (5-RAY)" };
+			static char const *const s_qnames[3] = { "FAST", "BALANCED", "ULTRA" };
 			int q = (s_env.rebake.quality_preset < 0 || s_env.rebake.quality_preset > 2) ? 1 : s_env.rebake.quality_preset;
 			struct openforge_bake_light const *lt = &s_env.lights[(s_env_ui.sel_light >= 0 && s_env_ui.sel_light < OPENFORGE_MAX_BAKE_LIGHTS) ? s_env_ui.sel_light : 0];
-			if (row == 1) { snprintf(lbl, lsz, "REBAKE QUALITY:"); snprintf(val, vsz, "%s", s_qnames[q]); }
-			else if (row == 2) { snprintf(lbl, lsz, "SKY-VISIBILITY AO:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.sky_ao_strength * 100.0f)); }
-			else if (row == 3) { snprintf(lbl, lsz, "KEEP INDOOR LAMPS:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.keep_interior_lamps * 100.0f)); }
-			else if (row == 4) { snprintf(lbl, lsz, "UV GUTTER DILATION:"); snprintf(val, vsz, "%d PX", s_env.rebake.uv_dilation_px); }
-			else if (row == 5) { snprintf(lbl, lsz, "BILATERAL DENOISE:"); snprintf(val, vsz, "%d PASS%s", s_env.rebake.denoise_passes, s_env.rebake.denoise_passes == 1 ? "" : "ES"); }
-			else if (row == 6) { snprintf(lbl, lsz, "REBAKE BLEND:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.blend * 100.0f)); }
-			else if (row == 7)
+			if (row == 1)
 			{
-				snprintf(lbl, lsz, "BAKE LIGHT #%d (%d ACT):", s_env_ui.sel_light + 1, ev_count_lights());
-				snprintf(val, vsz, lt->active ? (lt->type == OPENFORGE_LIGHT_SPOT ? "SPOT [ENT=TYPE]" : "POINT [ENT=TYPE]") : "EMPTY [ENT=+PT]");
+				snprintf(lbl, lsz, "BAKE ENGINE [LEFT/RIGHT]:");
+				if (s_env.rebake.force_cpu)
+					snprintf(val, vsz, "CPU FORCED");
+				else if (openforge_lightmap_gpu_is_ready())
+				{
+					double ms = openforge_lightmap_last_bake_ms();
+					if (ms > 0.1 && openforge_lightmap_last_used_gpu())
+						snprintf(val, vsz, "GPU COMPUTE (%.0f MS)", ms);
+					else
+						snprintf(val, vsz, "GPU COMPUTE READY");
+				}
+				else
+					snprintf(val, vsz, "CPU FALLBACK");
 			}
-			else if (row == 8)
+			else if (row == 2) { snprintf(lbl, lsz, "AUTO-RELIGHT ON SKY CHANGE:"); snprintf(val, vsz, "%s", s_env.auto_relightmap_on_sky ? "ON" : "OFF"); }
+			else if (row == 3) { snprintf(lbl, lsz, "REBAKE LIGHTMAP FROM SKY:"); snprintf(val, vsz, openforge_lightmap_is_showing_before() ? "[BEFORE VIEW] [Alt+L]" : "[ENTER] (%d PAGES) [Alt+L]", openforge_lightmap_baked_page_count()); }
+			else if (row == 4) { snprintf(lbl, lsz, "REBAKE QUALITY PRESET:"); snprintf(val, vsz, "%s", s_qnames[q]); }
+			else if (row == 5) { snprintf(lbl, lsz, "SKY-VISIBILITY AMBIENT OCCLUSION:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.sky_ao_strength * 100.0f)); }
+			else if (row == 6) { snprintf(lbl, lsz, "PRESERVE INDOOR LAMPS:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.keep_interior_lamps * 100.0f)); }
+			else if (row == 7) { snprintf(lbl, lsz, "UV GUTTER DILATION:"); snprintf(val, vsz, "%d PX", s_env.rebake.uv_dilation_px); }
+			else if (row == 8) { snprintf(lbl, lsz, "BILATERAL DENOISE PASSES:"); snprintf(val, vsz, "%d PASS%s", s_env.rebake.denoise_passes, s_env.rebake.denoise_passes == 1 ? "" : "ES"); }
+			else if (row == 9) { snprintf(lbl, lsz, "REBAKE BLEND STRENGTH:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.blend * 100.0f)); }
+			else if (row == 10)
+			{
+				snprintf(lbl, lsz, "BAKE LIGHT #%d (%d ACTIVE):", s_env_ui.sel_light + 1, ev_count_lights());
+				snprintf(val, vsz, lt->active ? (lt->type == OPENFORGE_LIGHT_SPOT ? "SPOTLIGHT [ENTER=TYPE]" : "POINT LIGHT [ENTER=TYPE]") : "EMPTY [ENTER=+POINT]");
+			}
+			else if (row == 11)
 			{
 				if (lt->active)
 				{
-					snprintf(lbl, lsz, "LIGHT RAD/INT [ENT=DEL]:");
+					snprintf(lbl, lsz, "LIGHT RADIUS / INTENSITY [ENT=DEL]:");
 					snprintf(val, vsz, "%.0fM / %.2fx", lt->radius, lt->intensity);
 				}
 				else
 				{
-					snprintf(lbl, lsz, "+ ADD SPOTLIGHT HERE:");
-					snprintf(val, vsz, "[ENTER]");
+					snprintf(lbl, lsz, "+ ADD SPOTLIGHT AT CAMERA:");
+					snprintf(val, vsz, "[ENTER] ADD");
 				}
-			}
-			else if (row == 9)
-			{
-				snprintf(lbl, lsz, "REBAKE LIGHTMAP NOW");
-				snprintf(val, vsz, openforge_lightmap_is_showing_before() ? "[BEFORE] [Alt+L]" : "[ENT] (%dP) [Alt+L]", openforge_lightmap_baked_page_count());
 			}
 			else
 			{
-				snprintf(lbl, lsz, "RESET LIGHTMAP DEFAULT");
-				snprintf(val, vsz, "[ENTER]");
+				snprintf(lbl, lsz, "RESET LIGHTMAPS TO DEFAULT");
+				snprintf(val, vsz, "[ENTER] RESET");
 			}
 		}
 		else
 		{
-			if (row == 1) { snprintf(lbl, lsz, "LIGHTMAP COLOR GRADE:"); snprintf(val, vsz, "%s", s_env.grade.enabled ? "ON" : "OFF"); }
-			else if (row == 2) { snprintf(lbl, lsz, "TINT RED:"); snprintf(val, vsz, "%.2fx", s_env.grade.tint[0]); }
-			else if (row == 3) { snprintf(lbl, lsz, "TINT GREEN:"); snprintf(val, vsz, "%.2fx", s_env.grade.tint[1]); }
-			else if (row == 4) { snprintf(lbl, lsz, "TINT BLUE:"); snprintf(val, vsz, "%.2fx", s_env.grade.tint[2]); }
-			else if (row == 5) { snprintf(lbl, lsz, "EXPOSURE:"); snprintf(val, vsz, "%.2fx", s_env.grade.exposure); }
-			else if (row == 6) { snprintf(lbl, lsz, "GAMMA:"); snprintf(val, vsz, "%.2f", s_env.grade.gamma); }
-			else if (row == 7) { snprintf(lbl, lsz, "CONTRAST:"); snprintf(val, vsz, "%.2f", s_env.grade.contrast); }
+			if (row == 1) { snprintf(lbl, lsz, "LIGHTMAP COLOR GRADING:"); snprintf(val, vsz, "%s", s_env.grade.enabled ? "ON" : "OFF"); }
+			else if (row == 2) { snprintf(lbl, lsz, "COLOR TINT RED:"); snprintf(val, vsz, "%.2fx", s_env.grade.tint[0]); }
+			else if (row == 3) { snprintf(lbl, lsz, "COLOR TINT GREEN:"); snprintf(val, vsz, "%.2fx", s_env.grade.tint[1]); }
+			else if (row == 4) { snprintf(lbl, lsz, "COLOR TINT BLUE:"); snprintf(val, vsz, "%.2fx", s_env.grade.tint[2]); }
+			else if (row == 5) { snprintf(lbl, lsz, "LIGHTMAP EXPOSURE:"); snprintf(val, vsz, "%.2fx", s_env.grade.exposure); }
+			else if (row == 6) { snprintf(lbl, lsz, "LIGHTMAP GAMMA:"); snprintf(val, vsz, "%.2f", s_env.grade.gamma); }
+			else if (row == 7) { snprintf(lbl, lsz, "LIGHTMAP CONTRAST:"); snprintf(val, vsz, "%.2f", s_env.grade.contrast); }
 			else { snprintf(lbl, lsz, "SHADOW FLOOR LIFT:"); snprintf(val, vsz, "%.2f", s_env.grade.shadow_lift); }
 		}
 		break;
 
 	case OPENFORGE_ENV_TAB_SOUND:
-		if (row == 0) { snprintf(lbl, lsz, "AMBIENT LOOP (LSND):"); snprintf(val, vsz, "%s", s_env.bg_sound_override && s_env.bg_sound_path[0] ? ev_short_path(s_env.bg_sound_path) : "<MAP DEFAULT>"); }
+		if (row == 0) { snprintf(lbl, lsz, "AMBIENT SOUND LOOP (LSND):"); snprintf(val, vsz, "%s", s_env.bg_sound_override && s_env.bg_sound_path[0] ? ev_short_path(s_env.bg_sound_path) : "<MAP DEFAULT>"); }
 		else if (row == 1)
 		{
 			int sp = s_env.snde_preset;
@@ -2259,38 +2853,38 @@ static void ev_row_text(int tab, int row, char *lbl, size_t lsz, char *val, size
 			snprintf(val, vsz, "%s", s_snde_presets[sp].name);
 		}
 		else if (row == 2) { snprintf(lbl, lsz, "ROOM INTENSITY:"); snprintf(val, vsz, "%.2f", s_env.snde_room_intensity); }
-		else if (row == 3) { snprintf(lbl, lsz, "DECAY TIME (S):"); snprintf(val, vsz, "%.2fs", s_env.snde_decay_time); }
+		else if (row == 3) { snprintf(lbl, lsz, "REVERB DECAY TIME:"); snprintf(val, vsz, "%.2f SEC", s_env.snde_decay_time); }
 		else if (row == 4) { snprintf(lbl, lsz, "REVERB GAIN:"); snprintf(val, vsz, "%.2f", s_env.snde_reverb); }
 		else if (row == 5) { snprintf(lbl, lsz, "+ PLACE SOUND SCENERY"); snprintf(val, vsz, "%d PLACED", ev_count_ssce()); }
-		else { snprintf(lbl, lsz, "DELETE LAST SSCE"); snprintf(val, vsz, "[ENTER]"); }
+		else { snprintf(lbl, lsz, "DELETE LAST SOUND SCENERY"); snprintf(val, vsz, "[ENTER] DELETE"); }
 		break;
 
 	case OPENFORGE_ENV_TAB_WEATHER:
 		if (row == 0) { snprintf(lbl, lsz, "WEATHER OVERRIDE:"); snprintf(val, vsz, "%s", s_env.weather_override ? "ON" : "OFF"); }
-		else if (row == 1) { snprintf(lbl, lsz, "WEATHER TAG (RAIN):"); snprintf(val, vsz, "%s", s_env.weather_override && s_env.weather_tag_path[0] ? ev_short_path(s_env.weather_tag_path) : "<MAP DEFAULT>"); }
-		else if (row == 2) { snprintf(lbl, lsz, "WEATHER DENSITY:"); snprintf(val, vsz, "%.2fx", s_env.weather_density); }
+		else if (row == 1) { snprintf(lbl, lsz, "WEATHER PARTICLE TAG (RAIN):"); snprintf(val, vsz, "%s", s_env.weather_override && s_env.weather_tag_path[0] ? ev_short_path(s_env.weather_tag_path) : "<MAP DEFAULT>"); }
+		else if (row == 2) { snprintf(lbl, lsz, "WEATHER DENSITY SCALE:"); snprintf(val, vsz, "%.2fx", s_env.weather_density); }
 		else if (row == 3) { snprintf(lbl, lsz, "FLAKE / DROP SCALE:"); snprintf(val, vsz, "%.2fx", s_env.weather_flake_scale); }
 		else if (row == 4) { snprintf(lbl, lsz, "WIND OVERRIDE:"); snprintf(val, vsz, "%s", s_env.wind_override ? "ON" : "OFF"); }
 		else if (row == 5) { snprintf(lbl, lsz, "WIND TAG:"); snprintf(val, vsz, "%s", s_env.wind_override && s_env.wind_tag_path[0] ? ev_short_path(s_env.wind_tag_path) : "<MAP DEFAULT>"); }
-		else if (row == 6) { snprintf(lbl, lsz, "WIND AZIMUTH:"); snprintf(val, vsz, "%.0f deg", s_env.wind_azimuth_deg); }
+		else if (row == 6) { snprintf(lbl, lsz, "WIND AZIMUTH ANGLE:"); snprintf(val, vsz, "%.0f DEG", s_env.wind_azimuth_deg); }
 		else if (row == 7) { snprintf(lbl, lsz, "WIND SPEED SCALE:"); snprintf(val, vsz, "%.2fx", s_env.wind_speed); }
-		else if (row == 8) { snprintf(lbl, lsz, "QUICK LOAD: B40 SNOW"); snprintf(val, vsz, "[ENTER]"); }
-		else { snprintf(lbl, lsz, "QUICK LOAD: C10 RAIN"); snprintf(val, vsz, "[ENTER]"); }
+		else if (row == 8) { snprintf(lbl, lsz, "QUICK LOAD: B40 FALLING SNOW"); snprintf(val, vsz, "[ENTER] LOAD"); }
+		else { snprintf(lbl, lsz, "QUICK LOAD: C10 SWAMP RAIN"); snprintf(val, vsz, "[ENTER] LOAD"); }
 		break;
 
 	case OPENFORGE_ENV_TAB_MATERIALS:
-		if (row == 0) { snprintf(lbl, lsz, "BSP MATERIAL SWAPS:"); snprintf(val, vsz, "%s (%d)", s_env.mat_swaps_enabled ? "ON" : "OFF", ev_count_mat_swaps()); }
+		if (row == 0) { snprintf(lbl, lsz, "BSP MATERIAL SWAPS:"); snprintf(val, vsz, "%s (%d ACTIVE)", s_env.mat_swaps_enabled ? "ON" : "OFF", ev_count_mat_swaps()); }
 		else if (row == 1) { snprintf(lbl, lsz, "SNOW FROST OVERLAY:"); snprintf(val, vsz, "%s", s_env.frost_override ? "ON" : "OFF"); }
 		else if (row == 2) { snprintf(lbl, lsz, "FROST INTENSITY:"); snprintf(val, vsz, "%d%%", (int)(s_env.frost_strength * 100.0f)); }
 		else if (row == 3) { snprintf(lbl, lsz, "FROST UPWARD BIAS:"); snprintf(val, vsz, "%d%%", (int)(s_env.frost_upward_bias * 100.0f)); }
-		else if (row == 4) { snprintf(lbl, lsz, "BULK: GROUND -> SNOW"); snprintf(val, vsz, "[ENTER]"); }
-		else if (row == 5) { snprintf(lbl, lsz, "BULK: CLIFFS -> SNOW ROCK"); snprintf(val, vsz, "[ENTER]"); }
-		else if (row == 6) { snprintf(lbl, lsz, "CLEAR MATERIAL SWAPS"); snprintf(val, vsz, "[ENTER]"); }
+		else if (row == 4) { snprintf(lbl, lsz, "BULK SWAP: GROUND -> SNOW"); snprintf(val, vsz, "[ENTER] APPLY"); }
+		else if (row == 5) { snprintf(lbl, lsz, "BULK SWAP: CLIFFS -> SNOW ROCK"); snprintf(val, vsz, "[ENTER] APPLY"); }
+		else if (row == 6) { snprintf(lbl, lsz, "CLEAR ALL MATERIAL SWAPS"); snprintf(val, vsz, "[ENTER] CLEAR"); }
 		else
 		{
 			char const *op = ev_mat_slot_orig_path(row - 7);
 			char const *np = ev_mat_slot_new_path(op);
-			snprintf(lbl, lsz, "MAT: %s", ev_short_path(op));
+			snprintf(lbl, lsz, "MATERIAL: %s", ev_short_path(op));
 			snprintf(val, vsz, "%s", np && np[0] ? ev_short_path(np) : "<ORIGINAL>");
 		}
 		break;
@@ -2314,7 +2908,7 @@ int openforge_env_toggle_lightmap_before_after(void)
 void openforge_env_draw_panel(short win_x0, short win_y0, short win_x1, short win_y1, long font_index)
 {
 	struct of_panel_layout lay;
-	char subbar_txt[160], trunc[160], hdr_right[48];
+	char subbar_txt[180], hdr_right[48];
 	int i;
 
 	ev_ensure_init();
@@ -2323,23 +2917,21 @@ void openforge_env_draw_panel(short win_x0, short win_y0, short win_x1, short wi
 	{
 		int vis, start = 0;
 		of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1,
-			OF_PANEL_LEFT_INSPECTOR, 1, 0, 1, &lay);
+			OF_PANEL_LEFT_COMPACT, 1, 0, 1, &lay);
 		{
 			static char const *const s_pick_tab[1] = { "PICKER" };
-			snprintf(hdr_right, sizeof(hdr_right), "%d choices", s_env_ui.pick_count);
+			snprintf(hdr_right, sizeof(hdr_right), "%d CHOICES", s_env_ui.pick_count);
 			of_panel_draw_frame(&lay, font_index,
 				"SELECT CROSS-MAP DONOR TAG", hdr_right,
 				s_pick_tab, 0, s_env_ui.status_line,
-				"[UP/DN] Select  [ENTER] Apply Donor Tag  [ESC] Back");
+				"[UP/DOWN] SELECT   [ENTER] APPLY DONOR TAG   [ESC] BACK");
 		}
-		snprintf(subbar_txt, sizeof(subbar_txt), "Filter group: '%c%c%c%c' (maps/, custom_maps/, mcc_maps/)",
+		snprintf(subbar_txt, sizeof(subbar_txt), "FILTER GROUP: '%c%c%c%c'   (MAPS / CUSTOM MAPS / MCC MAPS)",
 			(char)((s_env_ui.pick_group >> 24) & 0xFFu),
 			(char)((s_env_ui.pick_group >> 16) & 0xFFu),
 			(char)((s_env_ui.pick_group >> 8) & 0xFFu),
 			(char)(s_env_ui.pick_group & 0xFFu));
-		of_panel_truncate_text(subbar_txt, (int)(lay.subbar_rect.x1 - lay.subbar_rect.x0), 0, trunc, sizeof(trunc));
-		openforge_ui_draw_str_box(0, font_index, lay.subbar_rect.x0, lay.subbar_rect.y0,
-			lay.subbar_rect.x1, lay.subbar_rect.y1, 0, trunc, 0xFFB8E2FFu);
+		ev_draw_subbar_pill(&lay.subbar_rect, font_index, subbar_txt);
 
 		if (s_env_ui.pick_scroll > s_env_ui.pick_cursor) s_env_ui.pick_scroll = s_env_ui.pick_cursor;
 		if (s_env_ui.pick_cursor >= s_env_ui.pick_scroll + lay.max_visible_rows)
@@ -2360,25 +2952,23 @@ void openforge_env_draw_panel(short win_x0, short win_y0, short win_x1, short wi
 	}
 
 	of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1,
-		OF_PANEL_LEFT_INSPECTOR, OPENFORGE_ENV_TAB_COUNT, 0, 1, &lay);
+		OF_PANEL_LEFT_COMPACT, OPENFORGE_ENV_TAB_COUNT, 0, 1, &lay);
 
-	snprintf(hdr_right, sizeof(hdr_right), "Tab %d/%d", s_env_ui.tab + 1, OPENFORGE_ENV_TAB_COUNT);
+	snprintf(hdr_right, sizeof(hdr_right), "TAB %d / %d", s_env_ui.tab + 1, OPENFORGE_ENV_TAB_COUNT);
 	of_panel_draw_frame(&lay, font_index,
 		"ENVIRONMENT STUDIO", hdr_right,
 		s_tab_names, s_env_ui.tab, s_env_ui.status_line,
-		"[Q/E] Tab  [UP/DN] Row  [LT/RT] Adj  [ENT] Set");
+		"[Q/E] SWITCH TAB   [UP/DOWN] SELECT ROW   [LEFT/RIGHT] ADJUST   [ENTER] SET / RESET   [ESC] CLOSE");
 
 	snprintf(subbar_txt, sizeof(subbar_txt),
-		"Sky:%s Sun:%s Cld:%s Snw:%s M:%d F:%s",
-		s_env.sky_override ? "ON" : "MAP",
-		s_env.sun_override ? "ON" : "MAP",
-		s_env.cloud_override ? "ON" : "MAP",
-		s_env.weather_override ? "ON" : "MAP",
+		"SKY: %s   SUN: %s   CLOUDS: %s   WEATHER: %s   MATERIALS: %d   FROST: %s",
+		s_env.sky_override ? "CUSTOM" : "MAP",
+		s_env.sun_override ? "CUSTOM" : "MAP",
+		s_env.cloud_override ? "CUSTOM" : "MAP",
+		s_env.weather_override ? "CUSTOM" : "MAP",
 		ev_count_mat_swaps(),
 		s_env.frost_override ? "ON" : "OFF");
-	of_panel_truncate_text(subbar_txt, (int)(lay.subbar_rect.x1 - lay.subbar_rect.x0), 0, trunc, sizeof(trunc));
-	openforge_ui_draw_str_box(0, font_index, lay.subbar_rect.x0, lay.subbar_rect.y0,
-		lay.subbar_rect.x1, lay.subbar_rect.y1, 0, trunc, 0xFFB8E2FFu);
+	ev_draw_subbar_pill(&lay.subbar_rect, font_index, subbar_txt);
 
 	{
 		int rows = ev_tab_row_count(s_env_ui.tab);
@@ -2394,7 +2984,7 @@ void openforge_env_draw_panel(short win_x0, short win_y0, short win_x1, short wi
 		for (i = 0; i < lay.max_visible_rows && (*scr + i) < rows; i++)
 		{
 			int r = *scr + i;
-			char lbl[64], val[64];
+			char lbl[96], val[96];
 			int sel = (r == cur);
 			ev_row_text(s_env_ui.tab, r, lbl, sizeof(lbl), val, sizeof(val));
 			of_panel_draw_row(&lay, font_index, i, sel, lbl, val, sel ? 0xFFFFFFFFu : 0xFF9AC8FFu);
@@ -2474,6 +3064,8 @@ void openforge_env_write_ofproj(FILE *f)
 		s_env.distant0_dir[0], s_env.distant0_dir[1], s_env.distant0_dir[2],
 		s_env.rebake.sun_color[0], s_env.rebake.sun_color[1], s_env.rebake.sun_color[2],
 		s_env.rebake.sun_intensity);
+	fprintf(f, "ENV_SKYRAD|%d|%d|%d\n",
+		s_env.auto_relightmap_on_sky, s_env.rebake.use_sky_radiosity, s_env.rebake.force_cpu);
 }
 
 int openforge_env_parse_ofproj_line(char const *line)
@@ -2695,6 +3287,17 @@ int openforge_env_parse_ofproj_line(char const *line)
 			s_env.distant0_dir[0] = dd0; s_env.distant0_dir[1] = dd1; s_env.distant0_dir[2] = dd2;
 			s_env.rebake.sun_color[0] = rc0; s_env.rebake.sun_color[1] = rc1; s_env.rebake.sun_color[2] = rc2;
 			s_env.rebake.sun_intensity = rint;
+		}
+		return 1;
+	}
+	if (strncmp(line, "ENV_SKYRAD|", 11) == 0)
+	{
+		int auto_r = 1, sky_r = 0, force_c = 0;
+		if (sscanf(line + 11, "%d|%d|%d", &auto_r, &sky_r, &force_c) >= 2)
+		{
+			s_env.auto_relightmap_on_sky = auto_r ? 1 : 0;
+			s_env.rebake.use_sky_radiosity = sky_r ? 1 : 0;
+			s_env.rebake.force_cpu = force_c ? 1 : 0;
 		}
 		return 1;
 	}
@@ -3324,15 +3927,41 @@ int openforge_env_bake_into_ce(
 	}
 
 	/* 4. Sync Dynamic Object Shadows & Radiosity Normals */
-	if (s_env.sun_override && s_env.sun_sync_dynamic_shadows)
+	if (s_env.sun_sync_dynamic_shadows &&
+		(s_env.sun_override || (s_env.rebake.use_sky_radiosity && s_env.rebake.sky_rad.valid)))
 	{
-		float scaled_sun[3];
-		scaled_sun[0] = s_env.distant0_color[0] * s_env.sun_intensity * s_env.sun_tint[0];
-		scaled_sun[1] = s_env.distant0_color[1] * s_env.sun_intensity * s_env.sun_tint[1];
-		scaled_sun[2] = s_env.distant0_color[2] * s_env.sun_intensity * s_env.sun_tint[2];
+		float scaled_sun[3], amb_col[3], sh_col[3], eff_dir[3];
+		if (s_env.sun_override)
+		{
+			eff_dir[0] = sun_dir[0]; eff_dir[1] = sun_dir[1]; eff_dir[2] = sun_dir[2];
+			scaled_sun[0] = s_env.distant0_color[0] * s_env.sun_intensity * s_env.sun_tint[0];
+			scaled_sun[1] = s_env.distant0_color[1] * s_env.sun_intensity * s_env.sun_tint[1];
+			scaled_sun[2] = s_env.distant0_color[2] * s_env.sun_intensity * s_env.sun_tint[2];
+			amb_col[0] = s_env.ambient_color[0];
+			amb_col[1] = s_env.ambient_color[1];
+			amb_col[2] = s_env.ambient_color[2];
+			sh_col[0] = s_env.shadow_color[0];
+			sh_col[1] = s_env.shadow_color[1];
+			sh_col[2] = s_env.shadow_color[2];
+		}
+		else
+		{
+			struct openforge_sky_radiosity const *sr = &s_env.rebake.sky_rad;
+			float spwr = (sr->primary_power > 0.01f) ? sr->primary_power : 0.5f;
+			eff_dir[0] = sr->primary_dir[0]; eff_dir[1] = sr->primary_dir[1]; eff_dir[2] = sr->primary_dir[2];
+			scaled_sun[0] = sr->primary_color[0] * spwr;
+			scaled_sun[1] = sr->primary_color[1] * spwr;
+			scaled_sun[2] = sr->primary_color[2] * spwr;
+			amb_col[0] = sr->outdoor_ambient_color[0] * sr->outdoor_ambient_power;
+			amb_col[1] = sr->outdoor_ambient_color[1] * sr->outdoor_ambient_power;
+			amb_col[2] = sr->outdoor_ambient_color[2] * sr->outdoor_ambient_power;
+			sh_col[0] = amb_col[0] * 0.35f;
+			sh_col[1] = amb_col[1] * 0.35f;
+			sh_col[2] = amb_col[2] * 0.35f;
+		}
 		openforge_lightmap_sync_dynamic_normals_ce(
 			out, tag_data_offset, scnr_foff,
-			sun_dir, scaled_sun, s_env.ambient_color, s_env.shadow_color, s_env.sun_shadow_strength);
+			eff_dir, scaled_sun, amb_col, sh_col, s_env.sun_shadow_strength);
 	}
 
 	/* 5. Lightmap color grading (+ Frost tint) & radiosity rebake */

@@ -179,7 +179,20 @@ enum
 	ids from _distributed_message_mcc_grenades up outside MCC games */
 	_distributed_message_vehicle_riding_map = 107,
 
+	/* Forge synchronization packets (client->host and host->client), reliably over the stream. */
+	_distributed_message_forge_up = 108,
+	_distributed_message_forge_down = 109,
+
 	NUMBER_OF_DISTRIBUTED_MESSAGES
+};
+
+enum { DISTRIBUTED_FORGE_PAYLOAD_SIZE = 64 };
+struct distributed_forge_message
+{
+	byte player_index;
+	byte flags;
+	byte pad[2];
+	char text[DISTRIBUTED_FORGE_PAYLOAD_SIZE];
 };
 
 /* a client's build, as text (every field printable ASCII and ended; mods a

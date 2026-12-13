@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.17.0"
+    return "1.21.3"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,39 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.21.3:\n"
+        "- Compact Environment Studio ([F7]): matched the Map Cache window's crisp small font scale, anchored the panel neatly on the left side with generous viewport clearance, expanded tab/label/subbar/footer text to full words, and optically centered text inside every button, header, subbar, row, status, and footer box\n\n"
+        "New in v1.21.2:\n"
+        "- Campaign Forge Crash Fix: resolved a NULL-pointer crash in campaign pause menu box resizing after OpenForge injects pause buttons\n"
+        "- External Vehicle Models, Effects & Driving: fixed donor budget saturation across multi-vehicle imports (deduplicating shared dependencies and raising budgets), converted scex->schi shaders, enabled multi-page (>8) particle sprite batches on Xbox base maps, eliminated empty model part / EOF bitmap asserts, fixed baker unit.seats offset (+0x2E4) across all baker paths, and enabled [F6] Test Mode driving/flight for baked Wraiths, Phantoms, Pelicans, and Dropships\n"
+        "- Environment Studio Reversible Baselines: seeded sliders from captured stock map baselines, isolated per-sky fog/sun baselines, restored dynamic shadows & weather/wind/rain rates when overrides turn off, added auto-clear when sliders return to stock, and added [Enter] per-slider revert to stock\n"
+        "- FaberOnline Nameplate Rendering: fixed vertical aspect squish by preserving 4:1 proportions cleanly above the scoreboard with graduated readability scrim, properly scaled text, and fixed COUNTRY:0 suffix parsing\n\n"
+        "New in v1.21.1:\n"
+        "- Real Mesh-Triangle Structure Shadows (GPU BVH): upgrades the GPU compute lightmapper BVH to trace exact solid world-space mesh triangles from placed Forge scenery, machines, and controls instead of coarse bounding boxes (filtering stripped/transparent glass & decal shaders, with safe per-object caps and proxy fallback)\n"
+        "- Goal 1-5 Lightmapper & UI Polish Fixes: [F7 -> SUN] rebakes now update active sky-radiosity suns, [F7 -> LMAP] preserves manual blend strength, CE .map saves sync sky-switched dynamic normals, multi-entry lightmap pages merge cleanly, GLSL safe_norm avoids NaN normals, Nudge rotations wrap cleanly, and the Escape Pause Menu LIGHTMAP button no longer double-shifts\n\n"
+        "New in v1.21.0:\n"
+        "- OpenGL 4.5 Compute Lightmapper: replaces slow CPU raycasting with a GPU compute pipeline, cached flat BVH2, persistent per-page UV G-buffers, normal-aware bilateral denoising, and UV gutter dilation (with automatic CPU fallback when compute is unavailable)\n"
+        "- Sky-Radiosity Auto-Relightmapping: switching sky tags automatically extracts indoor/outdoor ambient radiosity, directional sky lights, spread angles, and dynamic object radiosity normals so the BSP matches the new sky\n"
+        "- Forge Menu Lightmap Buttons: added dedicated LIGHTMAP / REBAKE entries directly inside [MAP SETTINGS], the Escape Pause Menu, and the [F11] Command Wheel\n\n"
+        "New in v1.20.0:\n"
+        "- Dedicated Forge Network Channel (108/109): moves Co-Op Forge synchronization off text chat onto dedicated reliable stream messages so normal multiplayer chat stays clean and completely decoupled\n"
+        "- Live Physics, Weld Group & Respawn Sync (!FXP): broadcasts and restores Phased/Fixed physics, Weld Groups (1..16), gametype filters, and respawn timers across host and peers in real time\n"
+        "- Co-Op Rate Limits & Respawned Biped Guard: adds per-peer token-bucket limits on transforms/mutations and prevents reused object datums from overwriting respawned player biped definitions\n"
+        "- Asset-Free C Test Harnesses: added `forge_editor`, `forge_network`, and `forge_sidecar` pytest suites with mutation controls covering editor math, 108/109 wire contracts, rate limiting, CRC32 rollback, and `.txt` sidecar playback\n\n"
+        "New in v1.19.0:\n"
+        "- Atomic Saves & Corruption Recovery: writes `.ofproj`, baked `.map`, and `.txt` sidecar saves safely via `.tmp` + `.prev` backups with `FormatVersion=2` CRC32 verification and automatic rollback to `.prev` if a file is truncated\n"
+        "- Vanilla Sidecar Playback (`custom_maps/*.txt`): plays standalone `.txt` sidecars directly from Multiplayer & Forge map lists on Xbox, Custom Edition, and MCC base maps using active map tags\n"
+        "- Export Vanilla Sidecar (`.txt`): added `[TAB] EXPORT VANILLA SIDECAR (.TXT)` in the Save modal and `[F3]` Map Options to export lightweight `custom_maps/<name>.txt` sidecars cleanly\n\n"
+        "New in v1.18.0:\n"
+        "- Phased & Fixed Physics Modes: Phased objects pass cleanly through walls, floors, and players while staying grabbable by the Monitor; Fixed objects stay suspended in place\n"
+        "- Precision Nudge Mode ([N]): fine micro-positioning from 0.01u to 0.25u ([TAB/H]), switch World/Camera axes ([V]), toggle 1 deg / 5 deg rotation ([B]), and step with Arrow keys or [Q]/[E] (hold Shift to rotate)\n"
+        "- In-Hand Stamp-Place & Held Facing: press [C] while holding an object or weld group to stamp a copy in place while keeping the original in hand; held objects now stay World Locked by default\n"
+        "- Weld Groups (1..16): group pieces via Object Properties or [Ctrl+G] / [Ctrl+Shift+G] to move, rotate, copy, and delete welded structures together\n"
+        "- Canvas Mode & Map Options ([F3]): configure Hold-to-Delete (0.5s with reticle progress bar), Held Facing, Min/Max Grab Range, Item Unbury for weapons/equipment, and two-step Clear All Stock Objects\n\n"
+        "New in v1.17.1:\n"
+        "- Editor Input Isolation: suppresses Forge flight, hotkeys, mouse look, and held timers whenever the Pause Menu, In-Game Chat, or Dev Console is active, preventing click-through on close\n"
+        "- Engine Cleanup & Cross-Map Fallbacks: cleans up attached lights and effects immediately on object deletion, preserves dropped item ownership, and adds cross-map grip, first-person animation, and melee fallbacks\n"
+        "- Donor Tag-Table & Memory Hardening: unifies runtime tag table registration, caches resolved definition indices per live instance, enforces 96 MiB physical / 64 MiB heap donor budgets, frees all donor GPU/audio resources on map unload, and adds safe donor-only flyable Pelican/Spirit/Wraith tuning\n\n"
         "New in v1.17.0:\n"
         "- FaberOnline v4.4.0 & Season 3 (The Silent Foundry) Sync: bundled updated FaberOnlineLite.dll v4.4.0 (ABI v1 unchanged) with WSKIN_ID, ASKIN_ID, WSKIN_ENABLED, and ASKIN_ENABLED support across both Hub-managed and standalone Lite modes\n"
         "- Client-Side Weapon & Armor Skin Shader Pass: applies the 16 canonical Season 3 weapon skins and 16 armor coatings purely visually to local player 0's first-person weapon, first-person hands, third-person Spartan model, and held third-person weapon with zero .map or retail netcode changes\n"

@@ -17,12 +17,14 @@ extern "C" {
 
 #define OF_PANEL_MAX_TABS 12
 #define OF_PANEL_MAX_VISIBLE_ROWS 10
+#define OF_PANEL_COMPACT_MAX_VISIBLE_ROWS 13
 
 enum of_panel_style
 {
 	OF_PANEL_LEFT_INSPECTOR = 0,
 	OF_PANEL_CENTER_BROWSER = 1,
-	OF_PANEL_BOTTOM_TIMELINE = 2
+	OF_PANEL_BOTTOM_TIMELINE = 2,
+	OF_PANEL_LEFT_COMPACT = 3
 };
 
 struct of_rect
@@ -70,6 +72,14 @@ void of_panel_truncate_text(
 	char const *src,
 	int max_px,
 	int large_font,
+	char *dst,
+	size_t dst_cap);
+
+void of_panel_fit_text(
+	char const *src,
+	int max_px,
+	int large_font,
+	long font_index,
 	char *dst,
 	size_t dst_cap);
 

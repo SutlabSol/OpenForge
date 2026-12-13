@@ -309,28 +309,206 @@ static int of_atomic_write_with_backups(char const *dst_path, uint8_t const *dat
 	return 1;
 }
 
+static int of_atomic_write_with_prev(
+	char const *dst_path,
+	char const *hdr,
+	size_t hdr_len,
+	char const *body,
+	size_t body_len)
+{
+	char tmp_path[560];
+	char prev_path[560];
+	FILE *f;
+	int write_ok;
+	int has_existing = 0;
+
+	if (!dst_path || !dst_path[0] || !hdr || !body)
+		return 0;
+
+	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
+	snprintf(prev_path, sizeof(prev_path), "%s.prev", dst_path);
+	f = fopen(tmp_path, "wb");
+	if (!f)
+		return 0;
+	write_ok = (fwrite(hdr, 1, hdr_len, f) == hdr_len) && (fwrite(body, 1, body_len, f) == body_len);
+	if (fflush(f) != 0)
+		write_ok = 0;
+	if (fclose(f) != 0)
+		write_ok = 0;
+	if (!write_ok)
+	{
+		remove(tmp_path);
+		return 0;
+	}
+
+	f = fopen(dst_path, "rb");
+	if (f)
+	{
+		has_existing = 1;
+		fclose(f);
+	}
+	if (has_existing)
+	{
+		if (!of_move_replace_atomic(dst_path, prev_path, 0))
+		{
+			remove(tmp_path);
+			return 0;
+		}
+	}
+	if (!of_move_replace_atomic(tmp_path, dst_path, 1))
+	{
+		if (has_existing)
+			(void)of_move_replace_atomic(prev_path, dst_path, 0);
+		remove(tmp_path);
+		return 0;
+	}
+	return 1;
+}
+
+static uint32_t of_crc32_skip_cr(void const *data, size_t len)
+{
+	unsigned char const *bytes = (unsigned char const *)data;
+	uint32_t crc = 0xFFFFFFFFu;
+	size_t i;
+
+	if (!bytes || len == 0)
+		return 0u;
+	for (i = 0; i < len; i++)
+	{
+		unsigned char ch = bytes[i];
+		int bit;
+		if (ch == '\r')
+			continue;
+		crc ^= (uint32_t)ch;
+		for (bit = 0; bit < 8; bit++)
+		{
+			if (crc & 1u)
+				crc = (crc >> 1) ^ 0xEDB88320u;
+			else
+				crc >>= 1;
+		}
+	}
+	return crc ^ 0xFFFFFFFFu;
+}
+
+static int of_parse_hex_u32_exact8(char const *str, uint32_t *out_val)
+{
+	uint32_t v = 0;
+	int i;
+
+	if (!str || !out_val)
+		return 0;
+	while (*str == ' ' || *str == '\t')
+		str++;
+	for (i = 0; i < 8; i++)
+	{
+		unsigned char c = (unsigned char)str[i];
+		uint32_t nib;
+		if (c >= '0' && c <= '9')
+			nib = (uint32_t)(c - '0');
+		else if (c >= 'a' && c <= 'f')
+			nib = (uint32_t)(10 + (c - 'a'));
+		else if (c >= 'A' && c <= 'F')
+			nib = (uint32_t)(10 + (c - 'A'));
+		else
+			return 0;
+		v = (v << 4) | nib;
+	}
+	if (str[8] != '\0' && str[8] != ' ' && str[8] != '\t')
+		return 0;
+	*out_val = v;
+	return 1;
+}
+
+static int of_ofproj_verify_checksum(char const *text, size_t len)
+{
+	char const *cur = text;
+	char const *end = text + len;
+	char const *state_start = NULL;
+	int has_checksum = 0;
+	uint32_t expected_crc = 0;
+
+	if (!text || len == 0)
+		return 0;
+	while (cur < end)
+	{
+		char const *line_start = cur;
+		size_t llen = 0;
+		char line[256];
+
+		while (cur + llen < end && cur[llen] != '\r' && cur[llen] != '\n')
+			llen++;
+		cur += llen;
+		while (cur < end && (*cur == '\r' || *cur == '\n'))
+			cur++;
+
+		if (llen >= sizeof(line))
+			llen = sizeof(line) - 1u;
+		memcpy(line, line_start, llen);
+		line[llen] = '\0';
+
+		if (strcmp(line, "[ProjectState]") == 0)
+		{
+			state_start = line_start;
+			break;
+		}
+		if (strncmp(line, "Checksum=", 9) == 0)
+		{
+			if (!of_parse_hex_u32_exact8(line + 9, &expected_crc))
+				return 0;
+			has_checksum = 1;
+		}
+	}
+	if (!has_checksum)
+		return 1;
+	if (!state_start)
+		return 0;
+	return of_crc32_skip_cr(state_start, (size_t)(end - state_start)) == expected_crc;
+}
+
 int openforge_baker_write_ofproj_path(
 	char const *proj_path,
 	char const *src_map_path,
 	char const *output_map_name,
 	struct forge_scenario_edit_state const *edits)
 {
+	char body_tmp[560];
+	char header_buf[1024];
 	FILE *f;
+	long body_sz = 0;
+	char *body_mem = NULL;
+	uint32_t body_crc;
+	int hlen;
+	int ok = 0;
 	int32_t i;
 
 	if (!proj_path || !proj_path[0])
 		return 0;
-	f = fopen(proj_path, "wb");
+	snprintf(body_tmp, sizeof(body_tmp), "%s.body.tmp", proj_path);
+	f = fopen(body_tmp, "wb");
 	if (!f)
 		return 0;
-	fprintf(f, "[OpenForge Project]\r\nversion=%s\r\nmap=%s\r\nbase=%s\r\nplaced=%d\r\nvariants=%d\r\n",
-		OPENFORGE_VERSION_STRING,
-		output_map_name ? output_map_name : "",
-		src_map_path ? src_map_path : "",
-		edits ? (int)edits->placed_object_count : 0,
-		openforge_variants_count());
+	fprintf(f, "[ProjectState]\r\n");
 	if (edits)
 	{
+		if (edits->clear_stock_objects)
+			fprintf(f, "ClearStockObjects=1\r\n");
+		for (i = 0; i < edits->default_edit_count; i++)
+		{
+			struct forge_default_object_edit const *de = &edits->default_edits[i];
+			if (!de->active)
+				continue;
+			fprintf(f, "DEFAULT_EDIT|%u|%d|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%s\r\n",
+				(unsigned)de->group_tag, (int)de->deleted,
+				de->orig_x, de->orig_y, de->orig_z,
+				de->new_x, de->new_y, de->new_z,
+				de->new_yaw, de->new_pitch, de->new_roll,
+				de->tag_path);
+			if (de->scenario_category >= 0 && de->scenario_block_index >= 0)
+				fprintf(f, "DEFAULT_INDEX|%d|%d|%d\r\n", (int)i, (int)de->scenario_category, (int)de->scenario_block_index);
+			if (!de->deleted && (de->physics_mode != 0 || de->respawn_timer_sec > 0 || de->group_id != 0))
+				fprintf(f, "DEFAULT_PROPS|%d|%u|%d|%u\r\n", (int)i, (unsigned)de->physics_mode, (int)de->respawn_timer_sec, (unsigned)de->group_id);
+		}
 		for (i = 0; i < edits->placed_object_count; i++)
 		{
 			struct forge_placed_object_entry const *po = &edits->placed_objects[i];
@@ -339,6 +517,8 @@ int openforge_baker_write_ofproj_path(
 			fprintf(f, "OBJECT|0x%08lX|%s|%.4f|%.4f|%.4f|%.4f|%.4f|%.4f|%d\r\n",
 				(unsigned long)po->group_tag, po->tag_path,
 				po->x, po->y, po->z, po->yaw, po->pitch, po->roll, (int)po->team_index);
+			if (po->physics_mode != 0 || po->respawn_timer_sec > 0 || po->group_id != 0)
+				fprintf(f, "OBJECT_PROPS|%u|%d|%u\r\n", (unsigned)po->physics_mode, (int)po->respawn_timer_sec, (unsigned)po->group_id);
 		}
 		for (i = 0; i < edits->ai_actor_count; i++)
 		{
@@ -434,8 +614,57 @@ int openforge_baker_write_ofproj_path(
 	openforge_mission_write_ofproj(f);
 	openforge_3d_bookmarks_write_ofproj(f);
 	openforge_3d_locked_write_ofproj(f);
+	if (fflush(f) != 0 || ferror(f))
+	{
+		fclose(f);
+		remove(body_tmp);
+		return 0;
+	}
 	fclose(f);
-	return 1;
+
+	f = fopen(body_tmp, "rb");
+	if (!f)
+	{
+		remove(body_tmp);
+		return 0;
+	}
+	if (fseek(f, 0, SEEK_END) != 0 || (body_sz = ftell(f)) <= 0 || body_sz >= 8L * 1024L * 1024L || fseek(f, 0, SEEK_SET) != 0)
+	{
+		fclose(f);
+		remove(body_tmp);
+		return 0;
+	}
+	body_mem = (char *)malloc((size_t)body_sz + 1u);
+	if (!body_mem || fread(body_mem, 1, (size_t)body_sz, f) != (size_t)body_sz)
+	{
+		free(body_mem);
+		fclose(f);
+		remove(body_tmp);
+		return 0;
+	}
+	fclose(f);
+	remove(body_tmp);
+
+	body_crc = of_crc32_skip_cr(body_mem, (size_t)body_sz);
+	hlen = snprintf(header_buf, sizeof(header_buf),
+		"[OpenForge Project]\r\n"
+		"FormatVersion=2\r\n"
+		"Checksum=%08x\r\n"
+		"version=%s\r\n"
+		"map=%s\r\n"
+		"base=%s\r\n"
+		"placed=%d\r\n"
+		"variants=%d\r\n",
+		(unsigned)body_crc,
+		OPENFORGE_VERSION_STRING,
+		output_map_name ? output_map_name : "",
+		src_map_path ? src_map_path : "",
+		edits ? (int)edits->placed_object_count : 0,
+		openforge_variants_count());
+	if (hlen > 0 && (size_t)hlen < sizeof(header_buf))
+		ok = of_atomic_write_with_prev(proj_path, header_buf, (size_t)hlen, body_mem, (size_t)body_sz);
+	free(body_mem);
+	return ok;
 }
 
 static void of_write_ofproj(
@@ -459,35 +688,54 @@ static void of_write_ofproj(
 
 int openforge_baker_load_ofproj_studio_state(char const *proj_path)
 {
-	FILE *f;
-	long sz;
-	char *txt;
+	char prev_path[560];
+	FILE *f = NULL;
+	long sz = 0;
+	char *txt = NULL;
 	char *cur;
+	int attempt;
 
 	if (!proj_path || !proj_path[0])
 		return 0;
-	f = fopen(proj_path, "rb");
-	if (!f)
-		return 0;
-	if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || sz >= 4L * 1024L * 1024L || fseek(f, 0, SEEK_SET) != 0)
+	snprintf(prev_path, sizeof(prev_path), "%s.prev", proj_path);
+	for (attempt = 0; attempt < 2; attempt++)
 	{
+		char const *cand = (attempt == 0) ? proj_path : prev_path;
+		f = fopen(cand, "rb");
+		if (!f)
+			continue;
+		if (fseek(f, 0, SEEK_END) != 0 || (sz = ftell(f)) <= 0 || sz >= 8L * 1024L * 1024L || fseek(f, 0, SEEK_SET) != 0)
+		{
+			fclose(f);
+			continue;
+		}
+		txt = (char *)malloc((size_t)sz + 1u);
+		if (!txt)
+		{
+			fclose(f);
+			return 0;
+		}
+		if (fread(txt, 1, (size_t)sz, f) != (size_t)sz)
+		{
+			free(txt);
+			txt = NULL;
+			fclose(f);
+			continue;
+		}
+		txt[sz] = '\0';
 		fclose(f);
-		return 0;
-	}
-	txt = (char *)malloc((size_t)sz + 1u);
-	if (!txt)
-	{
-		fclose(f);
-		return 0;
-	}
-	if (fread(txt, 1, (size_t)sz, f) != (size_t)sz)
-	{
+		if (of_ofproj_verify_checksum(txt, (size_t)sz))
+		{
+			if (attempt == 1)
+				platform_log("Forge: '%s' failed checksum/read; recovered '%s'", proj_path, prev_path);
+			break;
+		}
+		platform_log("Forge: '%s' failed FormatVersion=2 CRC32 check", cand);
 		free(txt);
-		fclose(f);
-		return 0;
+		txt = NULL;
 	}
-	txt[sz] = '\0';
-	fclose(f);
+	if (!txt)
+		return 0;
 
 	forge_map_settings_level_loading(txt);
 	openforge_variants_clear();

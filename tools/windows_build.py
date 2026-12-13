@@ -472,7 +472,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             f"-I{quote_path(sdl_include)}",
         ])
         for source in openforge_sources():
-            if source.name == "openforge_host_sdl.c":
+            if source.name in ("openforge_host_sdl.c", "openforge_lightmap_gpu.c"):
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
             elif source.name in ("openforge_profiles_io.c", "openforge_cosmetics_io.c"):
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")

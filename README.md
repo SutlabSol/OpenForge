@@ -34,8 +34,8 @@ Get the latest release from the [Releases page](https://github.com/SutlabSol/Ope
 
 | Archive | Use When | Contents |
 | --- | --- | --- |
-| `OpenForge-v1.17.0-windows-x86.zip` | **Side-by-Side OpenCE Add-On** — you already have an OpenCE folder (`halo.exe`, `SDL3.dll`, `maps/`) | `OpenForge.exe` and `OpenForge/` (UI, markers, profiles, Asset Pack tools, `credits.md`). Overwrites zero existing OpenCE files. |
-| `OpenForge-v1.17.0-windows-x86-standalone.zip` (`OpenForge-windows-standalone.zip`) | **Standalone Package** — fresh install in its own folder & `FaberOnline` Downloads alias | `OpenForge.exe`, `SDL3.dll`, `FaberOnlineLite.dll`, `brokers.txt`, `masters.txt`, `talking-timer.bin`, documentation (`CREDITS.md`), and `OpenForge/`. |
+| `OpenForge-v1.21.3-windows-x86.zip` | **Side-by-Side OpenCE Add-On** — you already have an OpenCE folder (`halo.exe`, `SDL3.dll`, `maps/`) | `OpenForge.exe` and `OpenForge/` (UI, markers, profiles, Asset Pack tools, `credits.md`). Overwrites zero existing OpenCE files. |
+| `OpenForge-v1.21.3-windows-x86-standalone.zip` (`OpenForge-windows-standalone.zip`) | **Standalone Package** — fresh install in its own folder & `FaberOnline` Downloads alias | `OpenForge.exe`, `SDL3.dll`, `FaberOnlineLite.dll`, `brokers.txt`, `masters.txt`, `talking-timer.bin`, documentation (`CREDITS.md`), and `OpenForge/`. |
 
 All OpenForge settings (`OpenForge/openforge.toml`), asset packs (`OpenForge/packs/`), cached tags, backups, projects, and logs stay isolated inside `OpenForge/`. On first launch in a shared OpenCE folder, OpenForge seeds `OpenForge/openforge.toml` from `config.toml` if present without modifying OpenCE's settings.
 
@@ -45,7 +45,7 @@ Each release includes `SHA256SUMS`:
 
 ```powershell
 # PowerShell
-Get-FileHash OpenForge-v1.17.0-windows-x86*.zip,OpenForge-windows-standalone.zip -Algorithm SHA256
+Get-FileHash OpenForge-v1.21.3-windows-x86*.zip,OpenForge-windows-standalone.zip -Algorithm SHA256
 Get-Content SHA256SUMS
 ```
 
@@ -83,7 +83,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 ### World, Environment & Lightmap Studio (`[F7]`)
 - 7-tab inspector (`SKY | FOG | SUN | LMAP | SND | WTHR | MATS`).
 - Adjust sky, fog, sun azimuth/elevation with a live 3D sun gizmo, cloud drift/density, live rain and wind, BSP `senv` material swaps, and frost presets.
-- Rebake terrain lightmaps with soft multi-ray sun PCF shadows, hemisphere sky-visibility AO, interior lamp preservation, bilateral denoise, UV dilation, and `[Alt+L]` Before/After preview toggling.
+- Rebake terrain lightmaps with the OpenGL 4.5 GPU compute lightmapper (with CPU fallback), persistent BVH2 visibility, sky-tag indoor/outdoor radiosity matching on sky switches, soft multi-ray sun PCF shadows, hemisphere sky-visibility AO, interior lamp preservation, bilateral denoise, UV dilation, and `[Alt+L]` Before/After preview toggling, accessible directly from `[MAP SETTINGS]`, Escape Pause (`LIGHTMAP..`), Command Wheel, or `[F7]`.
 
 ### Cross-Map Tag Browser, Loose Tag Importers & Safe Tag GC (`[F9]`)
 - Browse and import tags across `maps/`, `custom_maps/`, `mcc_maps/`, and loose `.ocetags` / HEK `tags/` folders (`OpenForge/tags/`, View 4) with full-tree media baking, stock deduplication, and automatic companion tag discovery for multi-part vehicles, weapons, and characters.

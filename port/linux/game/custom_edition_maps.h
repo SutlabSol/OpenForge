@@ -89,6 +89,10 @@ Fields, Death Island and so on), which are listed as VANILLA */
 boolean custom_edition_maps_stock(
 	short display_index);
 
+/* whether the display index is a sidecar-only Forge .txt variant without its own .map */
+boolean custom_edition_maps_sidecar_only(
+	short display_index);
+
 /* name and description for a display index, or NULL (text_group.c) */
 wchar_t *custom_edition_maps_name(
 	short display_index);

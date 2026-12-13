@@ -54,18 +54,10 @@ struct forge_net_tag_instance
 	unsigned long unused[2];
 };
 
-struct forge_chat_line_payload
-{
-	uint8_t player_index;
-	uint8_t flags;
-	uint8_t pad[2];
-	char text[64];
-};
-
-struct forge_chat_packet
+struct forge_packet
 {
 	struct distributed_message_header header;
-	struct forge_chat_line_payload line;
+	struct distributed_forge_message msg;
 };
 
 struct forge_distributed_object_change
@@ -137,6 +129,175 @@ static unsigned long s_host_last_nack_ms[FORGE_MAX_CLIENT_MACHINES];
 static unsigned long s_host_last_lease_sweep_ms = 0;
 static unsigned long s_client_last_grab_heartbeat_ms = 0;
 static int32_t s_client_last_grab_live_idx = -1;
+
+enum forge_net_rate_kind
+{
+	FORGE_RATE_TRANSFORM = 0,
+	FORGE_RATE_MUTATION  = 1,
+	FORGE_RATE_SYNC_REQ  = 2
+};
+
+struct forge_machine_rate_bucket
+{
+	uint32_t transform_last_ms;
+	float transform_tokens;
+	uint32_t mutation_last_ms;
+	float mutation_tokens;
+	uint32_t last_sync_req_ms;
+	uint8_t initialized;
+	uint8_t has_sync_req;
+	uint8_t pad_rb[2];
+};
+
+static struct forge_machine_rate_bucket g_host_machine_rates[FORGE_MAX_CLIENT_MACHINES];
+
+static int forge_net_coords_valid(float x, float y, float z, int yaw_cr, int pitch_cr, int roll_cr)
+{
+	if (!(x == x && y == y && z == z))
+		return 0;
+	if (x < -50000.0f || x > 50000.0f ||
+		y < -50000.0f || y > 50000.0f ||
+		z < -50000.0f || z > 50000.0f)
+		return 0;
+	if (yaw_cr < -100000 || yaw_cr > 100000 ||
+		pitch_cr < -100000 || pitch_cr > 100000 ||
+		roll_cr < -100000 || roll_cr > 100000)
+		return 0;
+	return 1;
+}
+
+static void forge_format_props_packet(
+	char *out_buf,
+	size_t out_sz,
+	int32_t live_idx,
+	struct forge_live_instance const *inst)
+{
+	snprintf(
+		out_buf,
+		out_sz,
+		"!FXP:%X:%d:%X:%u:%d:%u",
+		(unsigned int)live_idx,
+		(int)inst->team_designator,
+		(unsigned int)inst->gametype_flags,
+		(unsigned int)inst->physics_mode,
+		(int)inst->respawn_timer_sec,
+		(unsigned int)inst->group_id);
+}
+
+static void forge_net_apply_linked_physics_flags(
+	unsigned long *io_flags,
+	uint8_t physics_mode,
+	int is_held,
+	int no_collision)
+{
+	int is_phased;
+
+	if (!io_flags)
+		return;
+	is_phased = (physics_mode == _forge_physics_phased) ? 1 : 0;
+	SET_FLAG(*io_flags, _object_no_collisions_bit, (is_held || is_phased || no_collision) ? TRUE : FALSE);
+	SET_FLAG(*io_flags, _object_forge_phased_bit, is_phased ? TRUE : FALSE);
+}
+
+static int forge_net_client_edit_allowed(int machine_perm, int host_only_delete_bake, char const *text)
+{
+	if (!text || text[0] != '!' || text[1] != 'F')
+		return 0;
+	if (strncmp(text, "!FT:", 4) == 0 || strcmp(text, "!FQ") == 0 || strncmp(text, "!FP:", 4) == 0)
+		return 1;
+	if (machine_perm == OF_PERM_VIEW_ONLY)
+		return 0;
+	if (strncmp(text, "!FD:", 4) == 0 || strncmp(text, "!FL:", 4) == 0)
+	{
+		if (host_only_delete_bake || machine_perm != OF_PERM_FULL)
+			return 0;
+	}
+	return 1;
+}
+
+static int forge_net_packet_rate_kind(char const *text)
+{
+	if (!text || text[0] != '!' || text[1] != 'F')
+		return -1;
+	if (strncmp(text, "!FT:", 4) == 0 || strncmp(text, "!FP:", 4) == 0)
+		return -1;
+	if (strncmp(text, "!FM:", 4) == 0)
+		return FORGE_RATE_TRANSFORM;
+	if (strncmp(text, "!FQ", 3) == 0)
+		return FORGE_RATE_SYNC_REQ;
+	if (strncmp(text, "!FS:", 4) == 0 ||
+		strncmp(text, "!FD:", 4) == 0 ||
+		strncmp(text, "!FXP:", 5) == 0 ||
+		strncmp(text, "!FL:", 4) == 0 ||
+		strncmp(text, "!FG:", 4) == 0 ||
+		strncmp(text, "!FZ:", 4) == 0 ||
+		strncmp(text, "!FU:", 4) == 0 ||
+		strncmp(text, "!FV:", 4) == 0 ||
+		strncmp(text, "!FN:", 4) == 0 ||
+		strncmp(text, "!FK:", 4) == 0 ||
+		strncmp(text, "!FC:", 4) == 0 ||
+		strncmp(text, "!FW:", 4) == 0 ||
+		strncmp(text, "!FA:", 4) == 0 ||
+		strncmp(text, "!FJ:", 4) == 0)
+		return FORGE_RATE_MUTATION;
+	return -1;
+}
+
+static int forge_net_rate_limit_allow(
+	struct forge_machine_rate_bucket *b,
+	uint32_t now_ms,
+	int kind)
+{
+	float dt_ms;
+
+	if (!b || kind < 0)
+		return 1;
+
+	if (!b->initialized)
+	{
+		b->initialized = 1;
+		b->transform_last_ms = now_ms;
+		b->transform_tokens = 45.0f;
+		b->mutation_last_ms = now_ms;
+		b->mutation_tokens = 20.0f;
+		b->has_sync_req = 0;
+	}
+
+	switch (kind)
+	{
+		case FORGE_RATE_TRANSFORM:
+			dt_ms = (float)(uint32_t)(now_ms - b->transform_last_ms);
+			b->transform_last_ms = now_ms;
+			b->transform_tokens += dt_ms * 0.035f;
+			if (b->transform_tokens > 45.0f)
+				b->transform_tokens = 45.0f;
+			if (b->transform_tokens < 1.0f)
+				return 0;
+			b->transform_tokens -= 1.0f;
+			return 1;
+
+		case FORGE_RATE_MUTATION:
+			dt_ms = (float)(uint32_t)(now_ms - b->mutation_last_ms);
+			b->mutation_last_ms = now_ms;
+			b->mutation_tokens += dt_ms * 0.012f;
+			if (b->mutation_tokens > 20.0f)
+				b->mutation_tokens = 20.0f;
+			if (b->mutation_tokens < 1.0f)
+				return 0;
+			b->mutation_tokens -= 1.0f;
+			return 1;
+
+		case FORGE_RATE_SYNC_REQ:
+			if (b->has_sync_req && (uint32_t)(now_ms - b->last_sync_req_ms) < 2000u)
+				return 0;
+			b->has_sync_req = 1;
+			b->last_sync_req_ms = now_ms;
+			return 1;
+
+		default:
+			return 1;
+	}
+}
 
 int openforge_net_get_machine_perm(int machine_index)
 {
@@ -455,26 +616,26 @@ struct forge_catalog_entry const *forge_find_catalog_entry_by_hash(uint32_t hash
 
 static void forge_send_packet_to_host(char const *text)
 {
-	struct forge_chat_packet pkt;
+	struct forge_packet pkt;
 	if (!text || !text[0])
 		return;
 	memset(&pkt, 0, sizeof(pkt));
-	pkt.line.player_index = 0;
-	pkt.line.flags = 0;
-	snprintf(pkt.line.text, sizeof(pkt.line.text), "%s", text);
-	distributed_send(&pkt, _distributed_message_chat_up, 1, sizeof(pkt), _distributed_to_host_reliably);
+	pkt.msg.player_index = 0;
+	pkt.msg.flags = 0;
+	snprintf(pkt.msg.text, sizeof(pkt.msg.text), "%s", text);
+	distributed_send(&pkt, _distributed_message_forge_up, 1, sizeof(pkt), _distributed_to_host_reliably);
 }
 
 static void forge_send_packet_to_machine(long machine_index, char const *text)
 {
-	struct forge_chat_packet pkt;
+	struct forge_packet pkt;
 	if (!text || !text[0] || machine_index < 0)
 		return;
 	memset(&pkt, 0, sizeof(pkt));
-	pkt.line.player_index = 0;
-	pkt.line.flags = 0;
-	snprintf(pkt.line.text, sizeof(pkt.line.text), "%s", text);
-	distributed_send_to_machine_reliably(machine_index, &pkt, _distributed_message_chat_down, 1, sizeof(pkt));
+	pkt.msg.player_index = 0;
+	pkt.msg.flags = 0;
+	snprintf(pkt.msg.text, sizeof(pkt.msg.text), "%s", text);
+	distributed_send_to_machine_reliably(machine_index, &pkt, _distributed_message_forge_down, 1, sizeof(pkt));
 }
 
 static void forge_broadcast_packet_to_clients(char const *text, long exclude_machine_index)
@@ -550,6 +711,7 @@ void forge_network_reset_session(void)
 		s_machine_perm[i] = OF_PERM_FULL;
 		s_host_last_nack_ms[i] = 0;
 	}
+	memset(g_host_machine_rates, 0, sizeof(g_host_machine_rates));
 	s_host_only_delete_bake = 0;
 	s_host_last_lease_sweep_ms = 0;
 }
@@ -769,6 +931,7 @@ void forge_network_sync_tick(void)
 				g_host_machine_fs_count[m] = 0;
 				s_machine_perm[m] = OF_PERM_FULL;
 				s_host_last_nack_ms[m] = 0;
+				memset(&g_host_machine_rates[m], 0, sizeof(g_host_machine_rates[m]));
 				continue;
 			}
 
@@ -939,6 +1102,14 @@ void forge_network_sync_tick(void)
 				if (inst->active && inst->net_grab_owner != OF_GRAB_OWNER_NONE)
 				{
 					snprintf(msg, sizeof(msg), "!FG:%d:%d", (int)idx, (int)inst->net_grab_owner);
+					forge_send_packet_to_machine(m, msg);
+					packets_sent++;
+				}
+				if (inst->active &&
+					(inst->physics_mode != 0 || inst->group_id != 0 || inst->respawn_timer_sec > 0 ||
+					 (inst->gametype_flags != 0 && inst->gametype_flags != 0x0FFFu)))
+				{
+					forge_format_props_packet(msg, sizeof(msg), idx, inst);
 					forge_send_packet_to_machine(m, msg);
 					packets_sent++;
 				}
@@ -1252,6 +1423,20 @@ void forge_network_send_lock(int32_t live_idx, int locked)
 	forge_network_send_text_both_ways(msg);
 }
 
+void forge_network_send_extended_props(int32_t live_idx)
+{
+	char msg[64];
+	struct forge_live_instance const *inst;
+
+	if (!forge_is_multiplayer_session() || live_idx < 0 || live_idx >= g_forge.live_instance_count)
+		return;
+	inst = &g_forge.live_instances[live_idx];
+	if (!inst->active)
+		return;
+	forge_format_props_packet(msg, sizeof(msg), live_idx, inst);
+	forge_network_send_text_both_ways(msg);
+}
+
 void forge_network_send_env_sync(void)
 {
 	struct openforge_env_state const *ev = openforge_env_get();
@@ -1490,9 +1675,13 @@ static int forge_spawn_usage_matches(struct forge_live_instance const *cand, int
 static void forge_client_configure_linked_object(int32_t live_idx, long obj_idx, int is_held)
 {
 	struct object_datum *obj;
+	struct forge_live_instance const *inst = NULL;
 
 	if (obj_idx == NONE)
 		return;
+
+	if (live_idx >= 0 && live_idx < g_forge.live_instance_count && g_forge.live_instances[live_idx].active)
+		inst = &g_forge.live_instances[live_idx];
 
 	object_set_automatic_deactivation(obj_idx, FALSE);
 	object_activate(obj_idx);
@@ -1500,19 +1689,29 @@ static void forge_client_configure_linked_object(int32_t live_idx, long obj_idx,
 	obj = object_get(obj_idx);
 	if (obj)
 	{
-		SET_FLAG(obj->object.flags, _object_no_collisions_bit, is_held ? TRUE : FALSE);
+		int is_phased = (inst && inst->physics_mode == _forge_physics_phased) ? 1 : 0;
+		int is_fixed = (inst && inst->physics_mode == _forge_physics_fixed) ? 1 : 0;
+		forge_net_apply_linked_physics_flags(
+			&obj->object.flags,
+			inst ? inst->physics_mode : 0,
+			is_held,
+			(inst && inst->no_collision) ? 1 : 0);
 		if (TEST_FLAG(_object_mask_unit, obj->object.type))
 		{
-			if (is_held)
+			if (is_held || is_phased || is_fixed)
 				SET_FLAG(obj->object.flags, _object_at_rest_bit, TRUE);
 			else
 				SET_FLAG(obj->object.flags, _object_at_rest_bit, FALSE);
 			unit_set_enterable_by_player(obj_idx, TRUE);
 			unit_set_controllable(obj_idx, TRUE);
 		}
-		else if (!is_held)
+		else if (!is_held && !is_phased && !is_fixed)
 		{
 			SET_FLAG(obj->object.flags, _object_at_rest_bit, FALSE);
+		}
+		else
+		{
+			SET_FLAG(obj->object.flags, _object_at_rest_bit, TRUE);
 		}
 	}
 
@@ -1864,6 +2063,16 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		forge_runtime_init();
 	}
 
+	if (is_from_client_to_host &&
+		game_connection() == _game_connection_network_server &&
+		machine_index >= 0 &&
+		machine_index < FORGE_MAX_CLIENT_MACHINES)
+	{
+		int rkind = forge_net_packet_rate_kind(text);
+		if (!forge_net_rate_limit_allow(&g_host_machine_rates[machine_index], (uint32_t)system_milliseconds(), rkind))
+			return 1;
+	}
+
 	/* 1. Per-Player Monitor Mode & 3D Flight State (!FT:) */
 	if (strncmp(text, "!FP:", 4) == 0)
 	{
@@ -1990,12 +2199,15 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 		return 1;
 	}
 
-	/* 3. Client -> Host Packets (!FS:, !FM:, !FD:, !FU:, !FL:, !FG:) */
+	/* 3. Client -> Host Packets (!FS:, !FM:, !FD:, !FXP:, !FU:, !FL:, !FG:) */
 	if (is_from_client_to_host && game_connection() == _game_connection_network_server)
 	{
-		if (!fn_machine_can_build(machine_index))
+		if (!forge_net_client_edit_allowed(openforge_net_get_machine_perm((int)machine_index), s_host_only_delete_bake, text))
 		{
-			fn_send_nack(machine_index, -1, 1);
+			if (!fn_machine_can_build(machine_index))
+				fn_send_nack(machine_index, -1, 1);
+			else
+				fn_send_nack(machine_index, -1, s_host_only_delete_bake ? 4 : 1);
 			return 1;
 		}
 		if (strncmp(text, "!FG:", 4) == 0)
@@ -2206,6 +2418,48 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			}
 			return 1;
 		}
+		else if (strncmp(text, "!FXP:", 5) == 0)
+		{
+			unsigned int live_idx_u = 0, gflags = 0x0FFFu, pmode = 0, gid = 0;
+			int team = -1, rsec = 0;
+			if (sscanf(text + 5, "%X:%d:%X:%u:%d:%u", &live_idx_u, &team, &gflags, &pmode, &rsec, &gid) == 6)
+			{
+				int32_t target_idx = forge_resolve_target_live_idx((int)live_idx_u, -1);
+				if (target_idx >= 0 && fn_host_check_edit_auth(machine_index, target_idx))
+				{
+					struct forge_live_instance *inst = &g_forge.live_instances[target_idx];
+					char relay[64];
+					if (team < -1) team = -1;
+					if (team > 15) team = 15;
+					if (pmode >= NUMBER_OF_FORGE_PHYSICS_MODES) pmode = _forge_physics_normal;
+					if (rsec < 0) rsec = 0;
+					if (rsec > 600) rsec = 600;
+					if (gid > FORGE_MAX_WELD_GROUPS) gid = 0;
+					inst->team_designator = (int16_t)team;
+					inst->gametype_flags = (uint16_t)gflags;
+					inst->respawn_timer_sec = (int16_t)rsec;
+					if (!inst->is_ai_unit && !inst->is_default_scenario_object &&
+						inst->edit_entry_index >= 0 &&
+						inst->edit_entry_index < g_forge.edit_state.placed_object_count)
+					{
+						g_forge.edit_state.placed_objects[inst->edit_entry_index].gametype_flags = (uint16_t)gflags;
+						g_forge.edit_state.placed_objects[inst->edit_entry_index].respawn_timer_sec = (int16_t)rsec;
+					}
+					else if (inst->is_default_scenario_object &&
+						inst->edit_entry_index >= 0 &&
+						inst->edit_entry_index < g_forge.edit_state.default_edit_count)
+					{
+						g_forge.edit_state.default_edits[inst->edit_entry_index].gametype_flags = (uint16_t)gflags;
+						g_forge.edit_state.default_edits[inst->edit_entry_index].respawn_timer_sec = (int16_t)rsec;
+					}
+					forge_3d_physics_mode_apply(target_idx, (uint8_t)pmode);
+					forge_3d_weld_group_apply(target_idx, (uint8_t)gid);
+					forge_format_props_packet(relay, sizeof(relay), target_idx, inst);
+					forge_broadcast_packet_to_clients(relay, machine_index);
+				}
+			}
+			return 1;
+		}
 		else if (strncmp(text, "!FL:", 4) == 0)
 		{
 			int live_idx = -1, on = 0;
@@ -2259,7 +2513,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 					return 1;
 			}
 			if (sscanf(text + 4, "%X:%f:%f:%f:%d:%d:%d:%d", &hash, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &team) == 8 &&
-				fn_finite_coord(x) && fn_finite_coord(y) && fn_finite_coord(z))
+				forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, roll_cr))
 			{
 				struct forge_catalog_entry const *ce = forge_find_catalog_entry_by_hash(hash);
 				if (ce)
@@ -2284,7 +2538,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			int live_idx = -1, obj_abs = -1, yaw_cr = 0, pitch_cr = 0, roll_cr = 0, is_held = 0;
 			float x = 0.0f, y = 0.0f, z = 0.0f;
 			int n = sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d:%d:%d", &live_idx, &obj_abs, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &is_held);
-			if (n >= 8 && fn_finite_coord(x) && fn_finite_coord(y) && fn_finite_coord(z))
+			if (n >= 8 && forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, roll_cr))
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, obj_abs);
 				if (target_idx >= 0)
@@ -2508,7 +2762,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 					&x, &y, &z,
 					&yaw_cr, &pitch_cr, &roll_cr,
 					&team) == 10 &&
-				fn_finite_coord(x) && fn_finite_coord(y) && fn_finite_coord(z))
+				forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, roll_cr))
 			{
 				unsigned int base_enc = obj_enc & 0x3FFFu;
 				unsigned int weap0_enc = (obj_enc >> 14) & 0x3FFFu;
@@ -2534,7 +2788,7 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 			int live_idx = -1, obj_abs = -1, yaw_cr = 0, pitch_cr = 0, roll_cr = 0, is_held = 0;
 			float x = 0.0f, y = 0.0f, z = 0.0f;
 			int n = sscanf(text + 4, "%d:%d:%f:%f:%f:%d:%d:%d:%d", &live_idx, &obj_abs, &x, &y, &z, &yaw_cr, &pitch_cr, &roll_cr, &is_held);
-			if (n >= 8 && fn_finite_coord(x) && fn_finite_coord(y) && fn_finite_coord(z))
+			if (n >= 8 && forge_net_coords_valid(x, y, z, yaw_cr, pitch_cr, roll_cr))
 			{
 				int32_t target_idx = forge_resolve_target_live_idx(live_idx, obj_abs);
 				if (obj_abs >= 0 && obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
@@ -2590,6 +2844,36 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 				}
 				forge_set_status("Co-Op Edit Rejected: %s",
 					(reason >= 0 && reason <= 4) ? s_reasons[reason] : "Conflict");
+			}
+			return 1;
+		}
+		else if (strncmp(text, "!FXP:", 5) == 0)
+		{
+			unsigned int live_idx_u = 0, gflags = 0x0FFFu, pmode = 0, gid = 0;
+			int team = -1, rsec = 0;
+			if (sscanf(text + 5, "%X:%d:%X:%u:%d:%u", &live_idx_u, &team, &gflags, &pmode, &rsec, &gid) == 6)
+			{
+				int32_t target_idx = forge_resolve_target_live_idx((int)live_idx_u, -1);
+				if (target_idx >= 0)
+				{
+					struct forge_live_instance *inst = &g_forge.live_instances[target_idx];
+					if (team < -1) team = -1;
+					if (team > 15) team = 15;
+					if (pmode >= NUMBER_OF_FORGE_PHYSICS_MODES) pmode = _forge_physics_normal;
+					if (rsec < 0) rsec = 0;
+					if (rsec > 600) rsec = 600;
+					if (gid > FORGE_MAX_WELD_GROUPS) gid = 0;
+					inst->team_designator = (int16_t)team;
+					inst->gametype_flags = (uint16_t)gflags;
+					inst->respawn_timer_sec = (int16_t)rsec;
+					forge_3d_physics_mode_apply(target_idx, (uint8_t)pmode);
+					forge_3d_weld_group_apply(target_idx, (uint8_t)gid);
+					if (inst->object_index != NONE)
+					{
+						int held = (g_forge.grabbed_live_index == target_idx || inst->net_grab_owner != OF_GRAB_OWNER_NONE) ? 1 : 0;
+						forge_client_configure_linked_object(target_idx, inst->object_index, held);
+					}
+				}
 			}
 			return 1;
 		}
@@ -2676,6 +2960,28 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 	return 1;
 }
 
+void forge_network_handle_up(long machine_index, void const *entries)
+{
+	struct distributed_forge_message msg;
+
+	if (!entries)
+		return;
+	memcpy(&msg, entries, sizeof(msg));
+	msg.text[sizeof(msg.text) - 1] = '\0';
+	forge_network_intercept_chat_packet(machine_index, msg.text, 1);
+}
+
+void forge_network_handle_down(void const *entries)
+{
+	struct distributed_forge_message msg;
+
+	if (!entries)
+		return;
+	memcpy(&msg, entries, sizeof(msg));
+	msg.text[sizeof(msg.text) - 1] = '\0';
+	forge_network_intercept_chat_packet(NONE, msg.text, 0);
+}
+
 void forge_network_pre_handle_object_changes(void const *entries, short count)
 {
 	struct forge_distributed_object_change *changes = (struct forge_distributed_object_change *)entries;
@@ -2693,6 +2999,17 @@ void forge_network_pre_handle_object_changes(void const *entries, short count)
 			int obj_abs = (int)DATUM_INDEX_TO_ABSOLUTE_INDEX(changes[i].object_index);
 			if (obj_abs >= 0 && obj_abs < FORGE_MAX_TRACKED_NET_OBJECTS)
 			{
+				if (changes[i].owner_player_index != (byte)NONE)
+				{
+					/* A player-owned unit/biped is never a Forge-spawned prop/weapon:
+					   clear any stale tracking on this reused datum slot so we never
+					   overwrite the respawned player's biped definition_index. */
+					g_net_obj_has_deferred_create[obj_abs] = 0;
+					g_net_obj_def_index[obj_abs] = NONE;
+					g_net_obj_live_index[obj_abs] = -1;
+					g_net_obj_is_held[obj_abs] = 0;
+					continue;
+				}
 				g_net_obj_deferred_create[obj_abs] = changes[i];
 				g_net_obj_has_deferred_create[obj_abs] = 1;
 				if (g_net_obj_def_index[obj_abs] != NONE)

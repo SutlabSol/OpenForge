@@ -14,6 +14,8 @@
 extern void openforge_ui_draw_panel_box(short x0, short y0, short w, short h);
 extern void openforge_ui_draw_str(int large, long font, short x, short y, char const *ascii, uint32_t argb);
 extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
+extern void openforge_ui_draw_str_box_vcenter(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
+extern short openforge_ui_measure_str_px(int large, long font, char const *ascii);
 extern void openforge_ui_draw_line(short x0, short y0, short x1, short y1, short thickness);
 extern void openforge_ui_draw_row_bar(int sel, short x0, short y0, short x1, short y1);
 extern void openforge_ui_draw_button(long font, short x, short y, short w, short h, int sel, char const *label);
@@ -48,6 +50,9 @@ void of_panel_compute_layout(
 	int subbar_h = has_subbar ? 22 : 0;
 	int status_h = 18;
 	int footer_h = 20;
+	int header_y0;
+	int tab_gap = 4;
+	int row_cap = (style == OF_PANEL_LEFT_COMPACT) ? OF_PANEL_COMPACT_MAX_VISIBLE_ROWS : OF_PANEL_MAX_VISIBLE_ROWS;
 	int y_cur;
 	int i;
 
@@ -68,7 +73,42 @@ void of_panel_compute_layout(
 	out->banner_rect.x1 = (short)(win_x0 + p_clamp(win_w - 24, 240, 440));
 	out->banner_rect.y1 = (short)(top_banner_y0 + banner_h);
 
-	if (style == OF_PANEL_LEFT_INSPECTOR)
+	if (style == OF_PANEL_LEFT_COMPACT)
+	{
+		if (win_w >= 1200 && win_h >= 800)
+		{
+			pad_x = 16;
+			header_h = 27;
+			tab_h = (tab_count > 1) ? 28 : 0;
+			subbar_h = has_subbar ? 26 : 0;
+			status_h = 24;
+			footer_h = 26;
+			tab_gap = 4;
+			px0 = (int)win_x0 + 32;
+			pw = p_clamp((win_w * 37) / 100, 760, 860);
+			py0 = (int)win_y0 + 120;
+			ph = 582;
+			py1 = py0 + ph;
+			if (py1 > (int)win_y1 - 36)
+			{
+				py1 = (int)win_y1 - 36;
+				ph = py1 - py0;
+			}
+			px1 = px0 + pw;
+		}
+		else
+		{
+			px0 = (int)win_x0 + 10;
+			pw = (win_w <= 720) ? (win_w - 20) : p_clamp((win_w * 42) / 100, 520, 760);
+			px1 = px0 + pw;
+			py0 = (int)win_y0 + 40;
+			py1 = (int)win_y1 - 14;
+			if (py1 - py0 > 582)
+				py1 = py0 + 582;
+			ph = py1 - py0;
+		}
+	}
+	else if (style == OF_PANEL_LEFT_INSPECTOR)
 	{
 		if (win_w <= 720)
 		{
@@ -127,17 +167,18 @@ void of_panel_compute_layout(
 	out->panel_rect.x1 = (short)px1;
 	out->panel_rect.y1 = (short)py1;
 
-	y_cur = py0 + 6;
+	header_y0 = (style == OF_PANEL_LEFT_COMPACT && win_w >= 1200 && win_h >= 800) ? (py0 + 2) : (py0 + 6);
+	y_cur = header_y0;
 	out->header_rect.x0 = (short)(px0 + pad_x);
 	out->header_rect.y0 = (short)y_cur;
 	out->header_rect.x1 = (short)(px1 - pad_x);
 	out->header_rect.y1 = (short)(y_cur + header_h);
-	y_cur += header_h + 4;
+	y_cur += header_h + ((style == OF_PANEL_LEFT_COMPACT && win_w >= 1200 && win_h >= 800) ? 8 : 4);
 
 	if (out->tab_count > 1)
 	{
 		int avail_w = pw - pad_x * 2;
-		int gap = 4;
+		int gap = tab_gap;
 		int tab_w = (avail_w - gap * (out->tab_count - 1)) / out->tab_count;
 		if (tab_w < 36)
 		{
@@ -153,7 +194,7 @@ void of_panel_compute_layout(
 			out->tab_rects[i].x1 = (short)tx1;
 			out->tab_rects[i].y1 = (short)(y_cur + tab_h);
 		}
-		y_cur += tab_h + 4;
+		y_cur += tab_h + ((style == OF_PANEL_LEFT_COMPACT && win_w >= 1200 && win_h >= 800) ? 7 : 4);
 	}
 
 	if (out->has_subbar)
@@ -162,15 +203,15 @@ void of_panel_compute_layout(
 		out->subbar_rect.y0 = (short)y_cur;
 		out->subbar_rect.x1 = (short)(px1 - pad_x);
 		out->subbar_rect.y1 = (short)(y_cur + subbar_h);
-		y_cur += subbar_h + 4;
+		y_cur += subbar_h + ((style == OF_PANEL_LEFT_COMPACT && win_w >= 1200 && win_h >= 800) ? 6 : 4);
 	}
 
 	out->divider_y = (short)y_cur;
-	y_cur += 6;
+	y_cur += (style == OF_PANEL_LEFT_COMPACT && win_w >= 1200 && win_h >= 800) ? 8 : 6;
 
 	/* Reserve footer & status cleanly inside bottom slice border */
 	out->footer_rect.x0 = (short)(px0 + pad_x);
-	out->footer_rect.y1 = (short)(py1 - 16);
+	out->footer_rect.y1 = (short)(py1 - ((style == OF_PANEL_LEFT_COMPACT && win_w >= 1200 && win_h >= 800) ? 18 : 16));
 	out->footer_rect.y0 = (short)(out->footer_rect.y1 - footer_h);
 	out->footer_rect.x1 = (short)(px1 - pad_x);
 
@@ -182,7 +223,7 @@ void of_panel_compute_layout(
 	out->body_rect.x0 = (short)(px0 + pad_x);
 	out->body_rect.y0 = (short)y_cur;
 	out->body_rect.x1 = (short)(px1 - pad_x);
-	out->body_rect.y1 = (short)(out->status_rect.y0 - 4);
+	out->body_rect.y1 = (short)(out->status_rect.y0 - ((style == OF_PANEL_LEFT_COMPACT && win_w >= 1200 && win_h >= 800) ? 8 : 4));
 	if (out->body_rect.y1 < out->body_rect.y0 + 32)
 		out->body_rect.y1 = (short)(out->body_rect.y0 + 32);
 
@@ -222,21 +263,25 @@ void of_panel_compute_layout(
 	out->scrollbar_rect.y1 = out->list_rect.y1;
 
 	{
-		int list_inner_x0 = (int)out->list_rect.x0 + 8;
-		int list_inner_x1 = (int)out->scrollbar_rect.x0 - 6;
+		int is_compact_hi = (style == OF_PANEL_LEFT_COMPACT && win_w >= 1200 && win_h >= 800);
+		int list_inner_x0 = (int)out->list_rect.x0 + (is_compact_hi ? 14 : 8);
+		int list_inner_x1 = (int)out->scrollbar_rect.x0 - (is_compact_hi ? 14 : 6);
 		int list_inner_w = list_inner_x1 - list_inner_x0;
-		int lbl_w = (list_inner_w * 56) / 100;
+		int lbl_w = (list_inner_w * (is_compact_hi ? 54 : 56)) / 100;
 		if (lbl_w < 80) lbl_w = 80;
 		out->label_x0 = (short)list_inner_x0;
 		out->label_x1 = (short)(list_inner_x0 + lbl_w);
-		out->value_x0 = (short)(out->label_x1 + 10);
+		out->value_x0 = (short)(out->label_x1 + (is_compact_hi ? 12 : 10));
 		out->value_x1 = (short)list_inner_x1;
 	}
 
-	out->row_height = (win_h <= 500) ? 22 : 24;
+	if (style == OF_PANEL_LEFT_COMPACT && win_w >= 1200 && win_h >= 800)
+		out->row_height = 30;
+	else
+		out->row_height = (win_h <= 520) ? 22 : 24;
 	{
 		int body_h = (int)out->list_rect.y1 - (int)out->list_rect.y0;
-		out->max_visible_rows = p_clamp(body_h / (int)out->row_height, 3, OF_PANEL_MAX_VISIBLE_ROWS);
+		out->max_visible_rows = p_clamp(body_h / (int)out->row_height, 3, row_cap);
 	}
 }
 
@@ -284,6 +329,50 @@ void of_panel_truncate_text(
 		memcpy(dst, src, keep);
 		memcpy(dst + keep, "...", 4);
 	}
+}
+
+void of_panel_fit_text(
+	char const *src,
+	int max_px,
+	int large_font,
+	long font_index,
+	char *dst,
+	size_t dst_cap)
+{
+	size_t len;
+
+	if (!dst || dst_cap == 0)
+		return;
+	dst[0] = '\0';
+	if (!src || max_px <= 0)
+		return;
+
+	snprintf(dst, dst_cap, "%s", src);
+	if ((int)openforge_ui_measure_str_px(large_font, font_index, dst) <= max_px)
+		return;
+
+	len = strlen(dst);
+	if (len <= 3 || dst_cap <= 4)
+	{
+		of_panel_truncate_text(src, max_px, large_font, dst, dst_cap);
+		return;
+	}
+
+	while (len > 1)
+	{
+		len--;
+		while (len > 1 && dst[len - 1] == ' ')
+			len--;
+		if (len + 4 > dst_cap)
+			continue;
+		dst[len] = '.';
+		dst[len + 1] = '.';
+		dst[len + 2] = '.';
+		dst[len + 3] = '\0';
+		if ((int)openforge_ui_measure_str_px(large_font, font_index, dst) <= max_px)
+			return;
+	}
+	dst[0] = '\0';
 }
 
 static int rect_valid(struct of_rect const *r, short wx0, short wy0, short wx1, short wy1)
@@ -392,12 +481,16 @@ int of_panel_verify_layout(
 			lay->label_x0, lay->label_x1, lay->value_x0, lay->value_x1, lay->scrollbar_rect.x0);
 		return 0;
 	}
-	if (lay->max_visible_rows < 3 || lay->max_visible_rows > OF_PANEL_MAX_VISIBLE_ROWS)
 	{
-		OF_PANEL_ERR("max_visible_rows %d outside [3..%d]", lay->max_visible_rows, OF_PANEL_MAX_VISIBLE_ROWS);
-		return 0;
+		int max_cap = (lay->style == OF_PANEL_LEFT_COMPACT) ? OF_PANEL_COMPACT_MAX_VISIBLE_ROWS : OF_PANEL_MAX_VISIBLE_ROWS;
+		if (lay->max_visible_rows < 3 || lay->max_visible_rows > max_cap)
+		{
+			OF_PANEL_ERR("max_visible_rows %d outside [3..%d]", lay->max_visible_rows, max_cap);
+			return 0;
+		}
 	}
-	if (lay->style == OF_PANEL_LEFT_INSPECTOR && lay->panel_rect.y0 < lay->banner_rect.y1 + 6)
+	if ((lay->style == OF_PANEL_LEFT_INSPECTOR || lay->style == OF_PANEL_LEFT_COMPACT) &&
+		lay->panel_rect.y0 < lay->banner_rect.y1 + 6)
 	{
 		OF_PANEL_ERR("left inspector y0 (%d) overlaps top-left banner y1 (%d)",
 			lay->panel_rect.y0, lay->banner_rect.y1);
@@ -430,15 +523,24 @@ void of_panel_draw_frame(
 
 	if (title && title[0])
 	{
-		int hdr_w = (int)lay->header_rect.x1 - (int)lay->header_rect.x0 - (header_right && header_right[0] ? 110 : 8);
-		of_panel_truncate_text(title, hdr_w, 1, tbuf, sizeof(tbuf));
-		openforge_ui_draw_str_box(1, font_index, lay->header_rect.x0, lay->header_rect.y0,
+		int right_reserve = 8;
+		int hdr_w;
+		if (header_right && header_right[0])
+		{
+			int measured_rw = (int)openforge_ui_measure_str_px(0, font_index, header_right) + 20;
+			right_reserve = p_clamp(measured_rw, 96, 180);
+		}
+		hdr_w = (int)lay->header_rect.x1 - (int)lay->header_rect.x0 - right_reserve;
+		if (hdr_w < 80) hdr_w = 80;
+		of_panel_fit_text(title, hdr_w, 1, font_index, tbuf, sizeof(tbuf));
+		openforge_ui_draw_str_box_vcenter(1, font_index, lay->header_rect.x0, lay->header_rect.y0,
 			(short)(lay->header_rect.x0 + hdr_w), lay->header_rect.y1, 0, tbuf, 0xFFFFFFFFu);
 	}
 	if (header_right && header_right[0])
 	{
-		of_panel_truncate_text(header_right, 108, 0, tbuf, sizeof(tbuf));
-		openforge_ui_draw_str_box(0, font_index, (short)(lay->header_rect.x1 - 110), lay->header_rect.y0,
+		int right_reserve = p_clamp((int)openforge_ui_measure_str_px(0, font_index, header_right) + 20, 96, 180);
+		of_panel_fit_text(header_right, right_reserve - 6, 0, font_index, tbuf, sizeof(tbuf));
+		openforge_ui_draw_str_box_vcenter(0, font_index, (short)(lay->header_rect.x1 - right_reserve), lay->header_rect.y0,
 			lay->header_rect.x1, lay->header_rect.y1, 1, tbuf, 0xFF6EC6FFu);
 	}
 
@@ -447,24 +549,24 @@ void of_panel_draw_frame(
 		for (i = 0; i < lay->tab_count; i++)
 		{
 			struct of_rect const *tr = &lay->tab_rects[i];
-			of_panel_truncate_text(tab_names[i] ? tab_names[i] : "", (int)(tr->x1 - tr->x0) - 6, 0, tbuf, sizeof(tbuf));
+			of_panel_fit_text(tab_names[i] ? tab_names[i] : "", (int)(tr->x1 - tr->x0) - 8, 0, font_index, tbuf, sizeof(tbuf));
 			openforge_ui_draw_button(font_index, tr->x0, tr->y0,
 				(short)(tr->x1 - tr->x0), (short)(tr->y1 - tr->y0), i == active_tab, tbuf);
 		}
 	}
 
-	openforge_ui_draw_line(lay->panel_rect.x0 + 12, lay->divider_y, lay->panel_rect.x1 - 12, lay->divider_y, 2);
+	openforge_ui_draw_line(lay->header_rect.x0, lay->divider_y, lay->header_rect.x1, lay->divider_y, 2);
 
 	if (status_line && status_line[0])
 	{
-		of_panel_truncate_text(status_line, (int)(lay->status_rect.x1 - lay->status_rect.x0), 0, tbuf, sizeof(tbuf));
-		openforge_ui_draw_str_box(0, font_index, lay->status_rect.x0, lay->status_rect.y0,
+		of_panel_fit_text(status_line, (int)(lay->status_rect.x1 - lay->status_rect.x0), 0, font_index, tbuf, sizeof(tbuf));
+		openforge_ui_draw_str_box_vcenter(0, font_index, lay->status_rect.x0, lay->status_rect.y0,
 			lay->status_rect.x1, lay->status_rect.y1, 0, tbuf, 0xFFFFD060u);
 	}
 	if (footer_hint && footer_hint[0])
 	{
-		of_panel_truncate_text(footer_hint, (int)(lay->footer_rect.x1 - lay->footer_rect.x0), 0, tbuf, sizeof(tbuf));
-		openforge_ui_draw_str_box(0, font_index, lay->footer_rect.x0, lay->footer_rect.y0,
+		of_panel_fit_text(footer_hint, (int)(lay->footer_rect.x1 - lay->footer_rect.x0), 0, font_index, tbuf, sizeof(tbuf));
+		openforge_ui_draw_str_box_vcenter(0, font_index, lay->footer_rect.x0, lay->footer_rect.y0,
 			lay->footer_rect.x1, lay->footer_rect.y1, 2, tbuf, 0xFFFFFFFFu);
 	}
 }
@@ -480,11 +582,13 @@ void of_panel_draw_row(
 {
 	short ry0, ry1;
 	char lbuf[96], vbuf[96];
+	short row_gap;
 
 	if (!lay || vis_index < 0 || vis_index >= lay->max_visible_rows)
 		return;
+	row_gap = (lay->style == OF_PANEL_LEFT_COMPACT) ? 3 : 2;
 	ry0 = (short)(lay->list_rect.y0 + vis_index * lay->row_height);
-	ry1 = (short)(ry0 + lay->row_height - 2);
+	ry1 = (short)(ry0 + lay->row_height - row_gap);
 	if (ry1 > lay->list_rect.y1)
 		return;
 
@@ -492,14 +596,14 @@ void of_panel_draw_row(
 	if (label && label[0])
 	{
 		short l_x1 = (value && value[0]) ? lay->label_x1 : lay->value_x1;
-		of_panel_truncate_text(label, (int)(l_x1 - lay->label_x0), 0, lbuf, sizeof(lbuf));
-		openforge_ui_draw_str_box(0, font_index, lay->label_x0, (short)(ry0 + 2),
+		of_panel_fit_text(label, (int)(l_x1 - lay->label_x0), 0, font_index, lbuf, sizeof(lbuf));
+		openforge_ui_draw_str_box_vcenter(0, font_index, lay->label_x0, ry0,
 			l_x1, ry1, 0, lbuf, color);
 	}
 	if (value && value[0])
 	{
-		of_panel_truncate_text(value, (int)(lay->value_x1 - lay->value_x0), 0, vbuf, sizeof(vbuf));
-		openforge_ui_draw_str_box(0, font_index, lay->value_x0, (short)(ry0 + 2),
+		of_panel_fit_text(value, (int)(lay->value_x1 - lay->value_x0), 0, font_index, vbuf, sizeof(vbuf));
+		openforge_ui_draw_str_box_vcenter(0, font_index, lay->value_x0, ry0,
 			lay->value_x1, ry1, 1, vbuf, color);
 	}
 }
@@ -541,7 +645,10 @@ int openforge_ui_clearance_run_self_test(void)
 		{ 1280, 720 },
 		{ 1920, 1080 },
 		{ 2560, 1080 },
-		{ 3840, 2160 }
+		{ 3840, 2160 },
+		{ 1706, 1280 },
+		{ 2277, 1280 },
+		{ 3034, 1280 }
 	};
 	struct
 	{
@@ -560,6 +667,8 @@ int openforge_ui_clearance_run_self_test(void)
 		{ "Center Studio (8-tab Mission + Subbar)", OF_PANEL_CENTER_BROWSER, 8, 0, 1 },
 		{ "Center Tag Browser (9-tab Map Tags + Orph + Preview)", OF_PANEL_CENTER_BROWSER, 9, 1, 1 },
 		{ "Left Inspector (7-tab Env Studio + Subbar)", OF_PANEL_LEFT_INSPECTOR, 7, 0, 1 },
+		{ "Left Compact (7-tab Env Studio + Subbar)", OF_PANEL_LEFT_COMPACT, 7, 0, 1 },
+		{ "Left Compact (1-tab Env Picker + Subbar)", OF_PANEL_LEFT_COMPACT, 1, 0, 1 },
 		{ "Left Inspector (Transform & Group + Subbar)", OF_PANEL_LEFT_INSPECTOR, 1, 0, 1 },
 		{ "Center Scene Outliner (5-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 5, 0, 1 },
 		{ "Center Autosave Recovery (1-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 1, 0, 1 },

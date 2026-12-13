@@ -2843,6 +2843,8 @@ void unit_died(
 		object_set_garbage(unit_index, TRUE);
 		if (unit->unit.player_index != NONE)
 		{
+			/* port: preserve owner_player_index on dead player corpses so Forge Monitor mode never grabs them */
+			unit->object.owner_player_index = unit->unit.player_index;
 			player_died(unit->unit.player_index);
 			unit->unit.player_index = NONE;
 		}
@@ -8289,6 +8291,19 @@ static boolean unit_set_or_test_seat_and_weapon_label(
 	struct unit_definition *unit_definition = unit_definition_get(unit->definition_index);
 	struct animation_graph *animation_graph = animation_graph_definition_get(unit_definition->object.animation_graph.index);
 	boolean result = FALSE;
+	short attempt;
+
+	/* port: if a dynamically imported custom weapon has a custom weapon_label not present in the unit's
+	   stock animation graph, fall back to "ar" on the second pass so players can pick up and use it */
+	for (attempt = 0; attempt < 2 && !result; ++attempt)
+	{
+		char const *effective_weapon_label = (attempt == 0) ? weapon_label : "ar";
+		if (attempt == 1 &&
+			(!weapon_label || weapon_label[0] == '\0' ||
+			 !strcmp(weapon_label, "unarmed") || !_stricmp(weapon_label, "ar")))
+		{
+			break;
+		}
 
 	for (seat_index = 0; seat_index<animation_graph->unit_seats.count; ++seat_index)
 	{
@@ -8308,10 +8323,10 @@ static boolean unit_set_or_test_seat_and_weapon_label(
 				{
 					struct animation_graph_weapon_type *weapon_type = TAG_BLOCK_GET_ELEMENT(&weapon_class->weapon_types, weapon_type_index, struct animation_graph_weapon_type);
 					
-					if (!weapon_label ||
-						!strcmp(weapon_label, "unarmed") &&
+					if (!effective_weapon_label ||
+						!strcmp(effective_weapon_label, "unarmed") &&
 						weapon_type->label[0]=='\0'||
-						!_stricmp(weapon_label, weapon_type->label))
+						!_stricmp(effective_weapon_label, weapon_type->label))
 					{
 						if (change_flag)
 						{
@@ -8364,6 +8379,7 @@ static boolean unit_set_or_test_seat_and_weapon_label(
 				}
 			}
 		}
+	}
 	}
 
 	return result;
@@ -12234,6 +12250,13 @@ static void unit_drop_item(
 		}
 
 		item->item.ignore_object_index = unit_index;
+		/* port: mark items (weapons/grenades/equipment) dropped by a unit so Forge Monitor mode cannot grab them,
+		   while Spartan players can still pick them up or switch to them normally */
+		SET_FLAG(item->item.flags, _item_belongs_to_player_bit, TRUE);
+		if (unit->unit.player_index != NONE)
+			item->object.owner_player_index = unit->unit.player_index;
+		else if (unit->object.owner_player_index != NONE)
+			item->object.owner_player_index = unit->object.owner_player_index;
 		item_accelerate(item_index, &item_velocity, FALSE);
 	}
 

@@ -113,6 +113,7 @@ struct openforge_env_state
 	/* Lightmaps */
 	struct openforge_lightmap_grade grade;
 	struct openforge_lightmap_rebake_opts rebake;
+	int auto_relightmap_on_sky;
 
 	/* Sound (Ambient Looping, EAX Reverb, Sound Scenery) */
 	int bg_sound_override;
@@ -166,6 +167,9 @@ void openforge_env_apply_winter_blizzard_preset(void);
 void openforge_env_apply_live(void);
 
 void openforge_env_menu_open(void);
+void openforge_env_menu_open_tab(int tab);
+void openforge_env_on_sky_switched(long new_sky_tag, int is_map_default);
+int openforge_env_rebake_from_active_sky(void);
 void openforge_env_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int back);
 int openforge_env_toggle_lightmap_before_after(void);
 void openforge_env_draw_panel(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);

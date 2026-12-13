@@ -48,6 +48,7 @@ extern char const *port_tag_profiles_tag_name(long profile, long tag);
 #include "physics/collision_bsp_definitions.h"
 #include "sound/sound_definitions.h"
 #include "items/item_definitions.h"
+#include "units/unit_definitions.h"
 /* openforge: external pack profiles disabled until Phase 6 */
 #include "openforge_tag_bundle.h"
 #include "zlib_prefixed.h"
@@ -2333,6 +2334,219 @@ static void cb_ocetags_rebase_and_link_schema(
 	}
 }
 
+static void cb_patch_baked_vehicle_for_driving(
+	struct forge_byte_buf *out,
+	uint32_t tag_data_offset,
+	uint32_t def_foff,
+	uint32_t raw_len,
+	char const *tag_path)
+{
+	typedef char cb_verify_unit_seat_sz[sizeof(struct unit_seat) == 0x11Cu ? 1 : -1];
+	uint32_t seats_off = (uint32_t)offsetof(struct unit_definition, unit.seats);
+	uint32_t unit_flags_off = (uint32_t)offsetof(struct unit_definition, unit.flags);
+	uint32_t unit_cam_min_off = (uint32_t)offsetof(struct unit_definition, unit.camera.pitch_minimum);
+	uint32_t unit_cam_max_off = (uint32_t)offsetof(struct unit_definition, unit.camera.pitch_maximum);
+	uint32_t coll_ref_idx_off = (uint32_t)offsetof(struct unit_definition, object.collision_model) + 12u;
+	uint32_t actor_ref_idx_off = (uint32_t)offsetof(struct unit_seat, built_in_actor_reference) + 12u;
+	uint32_t seat_yaw_rate_off = (uint32_t)offsetof(struct unit_seat, yaw_rate);
+	uint32_t seat_pitch_rate_off = (uint32_t)offsetof(struct unit_seat, pitch_rate);
+	uint32_t seat_cam_min_off = (uint32_t)offsetof(struct unit_seat, camera.pitch_minimum);
+	uint32_t seat_cam_max_off = (uint32_t)offsetof(struct unit_seat, camera.pitch_maximum);
+	int32_t seat_cnt;
+	uint32_t seat_addr;
+	int is_pelican = 0;
+	int is_dropship = 0;
+	int is_phantom = 0;
+	int is_wraith = 0;
+	int pilot_idx = 0;
+	int32_t si, sc;
+	uint32_t tag_base;
+	uint32_t s_base = 0;
+	(void)sizeof(cb_verify_unit_seat_sz);
+
+	if (!out || !out->data || raw_len < 0x3F0u || def_foff + 0x3F0u > out->size)
+		return;
+
+	tag_base = CE_TAG_BASE_ADDR;
+	write_u32(out->data + def_foff + unit_flags_off,
+		read_u32(out->data + def_foff + unit_flags_off) | (1u << 29) | (1u << 4));
+
+	if (tag_path && (strstr(tag_path, "phantom") || strstr(tag_path, "Phantom")))
+		is_phantom = 1;
+	if (tag_path && (strstr(tag_path, "wraith") || strstr(tag_path, "Wraith")))
+		is_wraith = 1;
+
+	seat_cnt = read_s32(out->data + def_foff + seats_off + 0u);
+	seat_addr = read_u32(out->data + def_foff + seats_off + 4u);
+	if (seat_cnt > 0 && seat_addr >= tag_base)
+	{
+		s_base = tag_data_offset + (seat_addr - tag_base);
+		sc = (seat_cnt > 32) ? 32 : seat_cnt;
+		for (si = 0; si < sc; si++)
+		{
+			uint32_t s_foff = s_base + (uint32_t)si * 0x11Cu;
+			char const *slabel;
+			if (s_foff + 0x11Cu > out->size)
+				break;
+			write_u32(out->data + s_foff + actor_ref_idx_off, 0xFFFFFFFFu);
+			slabel = (char const *)(out->data + s_foff + 0x04u);
+			if (_stricmp(slabel, "P-driver") == 0)
+			{
+				is_pelican = 1;
+				pilot_idx = (int)si;
+			}
+			else if (_stricmp(slabel, "c_dropship driver") == 0)
+			{
+				is_dropship = 1;
+				pilot_idx = (int)si;
+			}
+			else if (strstr(slabel, "wraith") || strstr(slabel, "Wraith"))
+			{
+				is_wraith = 1;
+			}
+		}
+
+		if (is_pelican || is_dropship || is_phantom)
+		{
+			uint32_t p_foff = s_base + (uint32_t)pilot_idx * 0x11Cu;
+			write_u32(out->data + def_foff + unit_flags_off,
+				read_u32(out->data + def_foff + unit_flags_off) & ~(1u << _unit_has_no_aiming_bit));
+			for (si = 0; si < sc; si++)
+			{
+				uint32_t s_foff = s_base + (uint32_t)si * 0x11Cu;
+				uint32_t sf;
+				if (s_foff + 0x11Cu > out->size)
+					break;
+				sf = read_u32(out->data + s_foff + 0x00u);
+				sf &= ~(0x00000803u); /* clear invisible | locked | invalid_for_player */
+				write_u32(out->data + s_foff + 0x00u, sf);
+			}
+			if (p_foff + 0x11Cu <= out->size)
+			{
+				uint32_t pflags = read_u32(out->data + p_foff + 0x00u);
+				char const *pmarker = (char const *)(out->data + p_foff + 0x24u);
+				pflags &= ~(0x00000803u);
+				pflags |= (1u << _unit_seat_driver_bit) |
+					(1u << _unit_seat_third_person_camera_bit) |
+					(1u << _unit_seat_third_person_on_enter_bit);
+				write_u32(out->data + p_foff + 0x00u, pflags);
+				memset(out->data + p_foff + 0x04u, 0, 32u);
+				memcpy(out->data + p_foff + 0x04u, "W-driver", 8u);
+				if (is_dropship)
+				{
+					memset(out->data + p_foff + 0x24u, 0, 32u);
+					memcpy(out->data + p_foff + 0x24u, "cd-passengerl01", 15u);
+				}
+				else if (!pmarker[0])
+				{
+					memset(out->data + p_foff + 0x24u, 0, 32u);
+					memcpy(out->data + p_foff + 0x24u, is_pelican ? "driver enter" : "driver",
+						is_pelican ? 12u : 6u);
+				}
+				if (read_f32(out->data + p_foff + seat_yaw_rate_off) < 1.5f)
+					write_f32(out->data + p_foff + seat_yaw_rate_off, 1.5f);
+				if (read_f32(out->data + p_foff + seat_pitch_rate_off) < 1.5f)
+					write_f32(out->data + p_foff + seat_pitch_rate_off, 1.5f);
+				if (read_f32(out->data + p_foff + seat_cam_min_off) > -0.7854f)
+					write_f32(out->data + p_foff + seat_cam_min_off, -0.7854f);
+				if (read_f32(out->data + p_foff + seat_cam_max_off) < 0.7854f)
+					write_f32(out->data + p_foff + seat_cam_max_off, 0.7854f);
+				if (read_f32(out->data + def_foff + unit_cam_min_off) > -0.7854f)
+					write_f32(out->data + def_foff + unit_cam_min_off, -0.7854f);
+				if (read_f32(out->data + def_foff + unit_cam_max_off) < 0.7854f)
+					write_f32(out->data + def_foff + unit_cam_max_off, 0.7854f);
+			}
+			write_s16(out->data + def_foff + 0x2F4u, 3); /* _vehicle_type_human_plane */
+			write_f32(out->data + def_foff + 0x2F8u, is_pelican ? 0.55f : 0.45f);
+			write_f32(out->data + def_foff + 0x300u, is_pelican ? 0.03f : 0.025f);
+		}
+		else if (s_base + 0x11Cu <= out->size)
+		{
+			uint32_t sflags = read_u32(out->data + s_base + 0x00u);
+			char const *slabel = (char const *)(out->data + s_base + 0x04u);
+			sflags &= ~(0x00000803u); /* clear invisible | locked | invalid_for_player */
+			sflags |= (1u << _unit_seat_driver_bit) |
+				(1u << _unit_seat_third_person_camera_bit) |
+				(1u << _unit_seat_third_person_on_enter_bit);
+			if (is_wraith)
+				sflags |= (1u << _unit_seat_gunner_bit);
+			write_u32(out->data + s_base + 0x00u, sflags);
+			if (_stricmp(slabel, "W-driver") != 0 &&
+				_stricmp(slabel, "G-driver") != 0 &&
+				_stricmp(slabel, "B-driver") != 0 &&
+				_stricmp(slabel, "S-driver") != 0 &&
+				_stricmp(slabel, "R-driver") != 0 &&
+				_stricmp(slabel, "scorpion-driver") != 0 &&
+				_stricmp(slabel, "CT-driver") != 0)
+			{
+				memset(out->data + s_base + 0x04u, 0, 32u);
+				memcpy(out->data + s_base + 0x04u, "W-driver", 8u);
+			}
+		}
+	}
+
+	if (is_wraith)
+	{
+		uint32_t coll_hdl = read_u32(out->data + def_foff + coll_ref_idx_off);
+		uint32_t tag_cnt = read_u32(out->data + tag_data_offset + 0x0Cu);
+		uint32_t c_idx = coll_hdl & 0xFFFFu;
+		if (coll_hdl != 0xFFFFFFFFu && c_idx < tag_cnt)
+		{
+			uint32_t cio = tag_data_offset + 0x28u + c_idx * 32u;
+			if (cio + 32u <= out->size &&
+				read_u32(out->data + cio + 0x00u) == 'coll' &&
+				read_u32(out->data + cio + 0x0Cu) == coll_hdl)
+			{
+				uint32_t caddr = read_u32(out->data + cio + 0x14u);
+				if (caddr >= tag_base)
+				{
+					uint32_t cfoff = tag_data_offset + (caddr - tag_base);
+					if (cfoff + 0x234u <= out->size)
+					{
+						int32_t m_cnt = read_s32(out->data + cfoff + 0x220u);
+						uint32_t m_addr = read_u32(out->data + cfoff + 0x224u);
+						int32_t r_cnt = read_s32(out->data + cfoff + 0x22Cu);
+						uint32_t r_addr = read_u32(out->data + cfoff + 0x230u);
+						int32_t k;
+
+						write_f32(out->data + cfoff + 0x04u, 0.0f);
+						write_f32(out->data + cfoff + 0x08u, 0.0f);
+						write_f32(out->data + cfoff + 0x4Cu, 0.0f);
+						write_u32(out->data + cfoff + 0x60u, 0xFFFFFFFFu);
+						write_f32(out->data + cfoff + 0x64u, 0.0f);
+						write_u32(out->data + cfoff + 0x74u, 0xFFFFFFFFu);
+						write_f32(out->data + cfoff + 0x78u, 0.0f);
+
+						if (m_cnt > 0 && m_cnt <= 64 && m_addr >= tag_base)
+						{
+							uint32_t mbase = tag_data_offset + (m_addr - tag_base);
+							for (k = 0; k < m_cnt; k++)
+							{
+								uint32_t mp = mbase + (uint32_t)k * 0x48u;
+								if (mp + 0x48u > out->size) break;
+								write_f32(out->data + mp + 0x2Cu, 0.0f);
+								write_f32(out->data + mp + 0x3Cu, 0.0f);
+							}
+						}
+						if (r_cnt > 0 && r_cnt <= 64 && r_addr >= tag_base)
+						{
+							uint32_t rbase = tag_data_offset + (r_addr - tag_base);
+							for (k = 0; k < r_cnt; k++)
+							{
+								uint32_t rp = rbase + (uint32_t)k * 0x54u;
+								if (rp + 0x54u > out->size) break;
+								write_f32(out->data + rp + 0x10u, 0.0f);
+								write_f32(out->data + rp + 0x18u, 0.0f);
+								write_f32(out->data + rp + 0x1Cu, 0.0f);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 static int32_t out_map_bake_ocetags_package(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,
@@ -2811,33 +3025,7 @@ static int32_t out_map_bake_ocetags_package(
 		}
 		else if (pt->fourcc == 'vehi' && pt->raw_len >= 0x3F0u)
 		{
-			int32_t seat_cnt = read_s32(out->data + pt->def_foff + 0x2DCu);
-			uint32_t seat_addr = read_u32(out->data + pt->def_foff + 0x2E0u);
-			write_u32(out->data + pt->def_foff + 0x17Cu,
-				read_u32(out->data + pt->def_foff + 0x17Cu) | (1u << 29) | (1u << 4));
-			if (seat_cnt > 0 && seat_addr >= CE_TAG_BASE_ADDR)
-			{
-				uint32_t s0_foff = tag_data_offset + (seat_addr - CE_TAG_BASE_ADDR);
-				if (s0_foff + 284u <= out->size)
-				{
-					uint32_t sflags = read_u32(out->data + s0_foff + 0x00u);
-					char const *slabel = (char const *)(out->data + s0_foff + 0x04u);
-					sflags &= ~0x01u; /* clear _unit_seat_invisible_bit */
-					sflags |= (1u << 2) | (1u << 4) | (1u << 5); /* driver | third_person_camera | third_person_on_enter */
-					write_u32(out->data + s0_foff + 0x00u, sflags);
-					if (_stricmp(slabel, "W-driver") != 0 &&
-						_stricmp(slabel, "G-driver") != 0 &&
-						_stricmp(slabel, "B-driver") != 0 &&
-						_stricmp(slabel, "S-driver") != 0 &&
-						_stricmp(slabel, "R-driver") != 0 &&
-						_stricmp(slabel, "scorpion-driver") != 0 &&
-						_stricmp(slabel, "CT-driver") != 0)
-					{
-						memset(out->data + s0_foff + 0x04u, 0, 32u);
-						memcpy(out->data + s0_foff + 0x04u, "W-driver", 8u);
-					}
-				}
-			}
+			cb_patch_baked_vehicle_for_driving(out, tag_data_offset, pt->def_foff, pt->raw_len, pt->path);
 		}
 	}
 
@@ -3573,33 +3761,7 @@ static int32_t out_map_bake_vault_bundle(
 		}
 		else if (ft->fourcc == 'vehi' && ft->root_sz >= 0x3F0u)
 		{
-			int32_t seat_cnt = read_s32(out->data + def_foff + 0x2DCu);
-			uint32_t seat_addr = read_u32(out->data + def_foff + 0x2E0u);
-			write_u32(out->data + def_foff + 0x17Cu,
-				read_u32(out->data + def_foff + 0x17Cu) | (1u << 29) | (1u << 4));
-			if (seat_cnt > 0 && seat_addr >= CE_TAG_BASE_ADDR)
-			{
-				uint32_t s0_foff = tag_data_offset + (seat_addr - CE_TAG_BASE_ADDR);
-				if (s0_foff + 284u <= out->size)
-				{
-					uint32_t sflags = read_u32(out->data + s0_foff + 0x00u);
-					char const *slabel = (char const *)(out->data + s0_foff + 0x04u);
-					sflags &= ~0x01u;
-					sflags |= (1u << 2) | (1u << 4) | (1u << 5);
-					write_u32(out->data + s0_foff + 0x00u, sflags);
-					if (_stricmp(slabel, "W-driver") != 0 &&
-						_stricmp(slabel, "G-driver") != 0 &&
-						_stricmp(slabel, "B-driver") != 0 &&
-						_stricmp(slabel, "S-driver") != 0 &&
-						_stricmp(slabel, "R-driver") != 0 &&
-						_stricmp(slabel, "scorpion-driver") != 0 &&
-						_stricmp(slabel, "CT-driver") != 0)
-					{
-						memset(out->data + s0_foff + 0x04u, 0, 32u);
-						memcpy(out->data + s0_foff + 0x04u, "W-driver", 8u);
-					}
-				}
-			}
+			cb_patch_baked_vehicle_for_driving(out, tag_data_offset, def_foff, ft->root_sz, ft->name);
 		}
 	}
 
@@ -5757,33 +5919,7 @@ static int32_t out_map_bake_xbox_tag_closure(
 		}
 		else if (xt->fourcc == 'vehi')
 		{
-			int32_t seat_cnt = read_s32(out->data + xt->def_foff + 0x2DCu);
-			uint32_t seat_addr = read_u32(out->data + xt->def_foff + 0x2E0u);
-			write_u32(out->data + xt->def_foff + 0x17Cu,
-				read_u32(out->data + xt->def_foff + 0x17Cu) | (1u << 29) | (1u << 4));
-			if (seat_cnt > 0 && seat_addr >= CE_TAG_BASE_ADDR)
-			{
-				uint32_t s0_foff = tag_data_offset + (seat_addr - CE_TAG_BASE_ADDR);
-				if (s0_foff + 284u <= out->size)
-				{
-					uint32_t sflags = read_u32(out->data + s0_foff + 0x00u);
-					char const *slabel = (char const *)(out->data + s0_foff + 0x04u);
-					sflags &= ~0x01u; /* clear _unit_seat_invisible_bit */
-					sflags |= (1u << 2) | (1u << 4) | (1u << 5); /* driver | third_person_camera | third_person_on_enter */
-					write_u32(out->data + s0_foff + 0x00u, sflags);
-					if (_stricmp(slabel, "W-driver") != 0 &&
-						_stricmp(slabel, "G-driver") != 0 &&
-						_stricmp(slabel, "B-driver") != 0 &&
-						_stricmp(slabel, "S-driver") != 0 &&
-						_stricmp(slabel, "R-driver") != 0 &&
-						_stricmp(slabel, "scorpion-driver") != 0 &&
-						_stricmp(slabel, "CT-driver") != 0)
-					{
-						memset(out->data + s0_foff + 0x04u, 0, 32u);
-						memcpy(out->data + s0_foff + 0x04u, "W-driver", 8u);
-					}
-				}
-			}
+			cb_patch_baked_vehicle_for_driving(out, tag_data_offset, xt->def_foff, 0x3F0u, xt->name);
 		}
 	}
 
@@ -6534,8 +6670,7 @@ static int32_t out_map_bake_ce_or_mcc_tag_closure(
 		}
 		else if (xt->fourcc == 'vehi')
 		{
-			write_u32(out->data + xt->def_foff + 0x17Cu,
-				read_u32(out->data + xt->def_foff + 0x17Cu) | (1u << 29) | (1u << 4));
+			cb_patch_baked_vehicle_for_driving(out, tag_data_offset, xt->def_foff, 0x3F0u, xt->name);
 		}
 	}
 
@@ -7877,6 +8012,32 @@ extern int forge_baked_archive_make(
 	uint32_t *size);
 extern int forge_baked_local_lines(struct forge_scenario_edit_state const *edits, char *text, unsigned long text_size);
 
+static uint32_t forge_crc32_skip_cr(void const *data, size_t len)
+{
+	unsigned char const *bytes = (unsigned char const *)data;
+	uint32_t crc = 0xFFFFFFFFu;
+	size_t i;
+
+	if (!bytes || len == 0)
+		return 0u;
+	for (i = 0; i < len; i++)
+	{
+		unsigned char ch = bytes[i];
+		int bit;
+		if (ch == '\r')
+			continue;
+		crc ^= (uint32_t)ch;
+		for (bit = 0; bit < 8; bit++)
+		{
+			if (crc & 1u)
+				crc = (crc >> 1) ^ 0xEDB88320u;
+			else
+				crc >>= 1;
+		}
+	}
+	return crc ^ 0xFFFFFFFFu;
+}
+
 static int append_forge_map_metadata_and_preview_trailer(
 	struct forge_byte_buf *out,
 	char const *output_map_name,
@@ -7903,6 +8064,8 @@ static int append_forge_map_metadata_and_preview_trailer(
 	char baked_id[40];
 	uint32_t baked_size = 0;
 	uint32_t baked_line = 0;
+	uint32_t checksum_hex_off = 0;
+	uint32_t state_start_off = 0;
 	int line_len, i, j;
 
 	buf_init(&state_buf, 16384u);
@@ -7914,19 +8077,43 @@ static int append_forge_map_metadata_and_preview_trailer(
 		"Author: OpenCE : Forge Creator\r\n"
 		"Objects Placed: %d\r\n"
 		"AI Squads: %d\r\n"
-		"[ForgeState]\r\n",
+		"FormatVersion=2\r\n"
+		"%s"
+		"Checksum=",
 		output_map_name,
 		base_map_label,
 		edits ? (int)edits->placed_object_count : 0,
-		edits ? (int)edits->ai_spawn_count : 0);
+		edits ? (int)edits->ai_spawn_count : 0,
+		(edits && edits->clear_stock_objects) ? "ClearStockObjects=1\r\n" : "");
 	if (line_len > 0 && !cb_buf_append_bytes(&state_buf, line, (uint32_t)line_len))
 	{
 		buf_free(&state_buf);
 		return 0;
 	}
+	checksum_hex_off = state_buf.size;
+	{
+		static char const crc_hdr_tail[] = "00000000\r\n[ForgeState]\r\n";
+		if (!cb_buf_append_bytes(&state_buf, crc_hdr_tail, (uint32_t)(sizeof(crc_hdr_tail) - 1u)))
+		{
+			buf_free(&state_buf);
+			return 0;
+		}
+		state_start_off = checksum_hex_off + 10u;
+	}
 
 	if (edits)
 	{
+		int emitted_de = 0;
+		int emitted_po = 0;
+		if (edits->clear_stock_objects)
+		{
+			static char const clear_line[] = "ClearStockObjects=1\r\n";
+			if (!cb_buf_append_bytes(&state_buf, clear_line, (uint32_t)(sizeof(clear_line) - 1u)))
+			{
+				buf_free(&state_buf);
+				return 0;
+			}
+		}
 		for (i = 0; i < edits->default_edit_count; i++)
 		{
 			struct forge_default_object_edit const *de = &edits->default_edits[i];
@@ -7944,6 +8131,29 @@ static int append_forge_map_metadata_and_preview_trailer(
 				buf_free(&state_buf);
 				return 0;
 			}
+			if (de->scenario_category >= 0 && de->scenario_block_index >= 0)
+			{
+				line_len = snprintf(line, sizeof(line),
+					"DEFAULT_INDEX|%d|%d|%d\r\n",
+					emitted_de, (int)de->scenario_category, (int)de->scenario_block_index);
+				if (line_len > 0 && !cb_buf_append_bytes(&state_buf, line, (uint32_t)line_len))
+				{
+					buf_free(&state_buf);
+					return 0;
+				}
+			}
+			if (!de->deleted && (de->physics_mode != 0 || de->group_id != 0))
+			{
+				line_len = snprintf(line, sizeof(line),
+					"DEFAULT_PROPS|%d|%u|0|%u\r\n",
+					emitted_de, (unsigned)de->physics_mode, (unsigned)de->group_id);
+				if (line_len > 0 && !cb_buf_append_bytes(&state_buf, line, (uint32_t)line_len))
+				{
+					buf_free(&state_buf);
+					return 0;
+				}
+			}
+			emitted_de++;
 		}
 		for (i = 0; i < edits->placed_object_count; i++)
 		{
@@ -8045,6 +8255,18 @@ static int append_forge_map_metadata_and_preview_trailer(
 				buf_free(&state_buf);
 				return 0;
 			}
+			if (po->physics_mode != 0 || po->group_id != 0)
+			{
+				line_len = snprintf(line, sizeof(line),
+					"OBJECT_PROPS|%d|%u|0|%u\r\n",
+					emitted_po, (unsigned)po->physics_mode, (unsigned)po->group_id);
+				if (line_len > 0 && !cb_buf_append_bytes(&state_buf, line, (uint32_t)line_len))
+				{
+					buf_free(&state_buf);
+					return 0;
+				}
+			}
+			emitted_po++;
 		}
 		/* the campaign's tags its spawns use, which the level copies in as it loads */
 		for (i = 0; i < edits->ai_actor_count; i++)
@@ -8324,6 +8546,15 @@ static int append_forge_map_metadata_and_preview_trailer(
 		if (baked_file)
 			fclose(baked_file);
 		remove(baked_path);
+	}
+	if (out->data && state_foff && state_size > state_start_off && checksum_hex_off > 0)
+	{
+		uint32_t body_crc = forge_crc32_skip_cr(
+			out->data + state_foff + state_start_off,
+			(size_t)(state_size - state_start_off));
+		char crc_hex[9];
+		snprintf(crc_hex, sizeof(crc_hex), "%08x", (unsigned)body_crc);
+		memcpy(out->data + state_foff + checksum_hex_off, crc_hex, 8);
 	}
 
 	if (!out->data)

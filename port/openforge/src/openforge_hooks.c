@@ -110,11 +110,14 @@ extern int p2p_join_progress(int *stage, char *reason, int size);
 extern int xnet_set_direct_join_target(const char *addr_text);
 extern unsigned long xnet_get_direct_join_ipv4(void);
 extern void xnet_clear_direct_join_target(void);
+extern void platform_translate_path(char const *xbox_path, char *out, unsigned long out_size);
+extern short ui_widget_port_multiplayer_maps(char const *const **names, short *last_used);
 
 static int s_is_forge_map_cache_valid = 0;
 /* whether each of custom_edition_maps_count(FALSE)'s maps is Forge's */
 static unsigned char s_ce_map_forge_made[CUSTOM_EDITION_MAPS_MAXIMUM];
 static long s_save_forge_btn_tag = NONE;
+static long s_lightmap_forge_btn_tag = NONE;
 
 /* Original engine symbols redefined via llvm-objcopy in FORGE CODE/build/wrapped_obj/ */
 extern void orig_network_chat_update(void);
@@ -282,7 +285,84 @@ static struct
 	char map_levels[FORGE_MAX_EDIT_MAPS][128];
 	char map_titles[FORGE_MAX_EDIT_MAPS][64];
 	char map_authors[FORGE_MAX_EDIT_MAPS][64];
+	uint8_t map_is_sidecar[FORGE_MAX_EDIT_MAPS];
+	char map_base_maps[FORGE_MAX_EDIT_MAPS][128];
 } s_forge_menu;
+
+static void normalize_sidecar_base_for_main_set_map(char const *sidecar_base, char *out_level_path, size_t out_sz)
+{
+	char const *const *names = NULL;
+	short last_used = 0;
+	short total, k;
+	char const *bm_leaf;
+	char check_ce[256];
+	FILE *f;
+
+	if (!out_level_path || out_sz == 0)
+		return;
+	if (!sidecar_base || !sidecar_base[0])
+	{
+		snprintf(out_level_path, out_sz, "levels\\test\\bloodgulch\\bloodgulch");
+		return;
+	}
+	if (_strnicmp(sidecar_base, "mcc_maps\\", 9) == 0 ||
+		_strnicmp(sidecar_base, "mcc_maps/", 9) == 0 ||
+		_strnicmp(sidecar_base, "custom_maps\\", 12) == 0 ||
+		_strnicmp(sidecar_base, "custom_maps/", 12) == 0 ||
+		_strnicmp(sidecar_base, "levels\\", 7) == 0 ||
+		_strnicmp(sidecar_base, "levels/", 7) == 0)
+	{
+		size_t i;
+		snprintf(out_level_path, out_sz, "%s", sidecar_base);
+		for (i = 0; out_level_path[i]; i++)
+		{
+			if (out_level_path[i] == '/')
+				out_level_path[i] = '\\';
+		}
+		return;
+	}
+
+	total = ui_widget_port_multiplayer_maps(&names, &last_used);
+	bm_leaf = sidecar_base;
+	{
+		char const *bs = strrchr(sidecar_base, '\\');
+		char const *fs = strrchr(sidecar_base, '/');
+		if (bs && (!fs || bs > fs))
+			bm_leaf = bs + 1;
+		else if (fs)
+			bm_leaf = fs + 1;
+	}
+	for (k = 0; k < total; k++)
+	{
+		char const *nl;
+		if (!names || !names[k])
+			continue;
+		if (_stricmp(names[k], sidecar_base) == 0)
+		{
+			snprintf(out_level_path, out_sz, "%s", names[k]);
+			return;
+		}
+		nl = strrchr(names[k], '\\');
+		if (!nl)
+			nl = strrchr(names[k], '/');
+		nl = nl ? (nl + 1) : names[k];
+		if (_stricmp(nl, bm_leaf) == 0)
+		{
+			snprintf(out_level_path, out_sz, "%s", names[k]);
+			return;
+		}
+	}
+
+	snprintf(check_ce, sizeof(check_ce), "custom_maps/%s.map", sidecar_base);
+	f = fopen(check_ce, "rb");
+	if (f)
+	{
+		fclose(f);
+		snprintf(out_level_path, out_sz, "custom_maps\\%s", sidecar_base);
+		return;
+	}
+	snprintf(out_level_path, out_sz, "levels\\test\\%s\\%s", sidecar_base, sidecar_base);
+}
 
 static int is_forge_created_map_file(char const *map_path, char const *leaf_no_ext, int *out_is_user_created, char *out_author, size_t author_sz)
 {
@@ -461,6 +541,22 @@ static int is_custom_map_leaf_forge_made(char const *leaf_no_ext)
 		}
 	}
 
+	/* Check PR #793 / Vanilla Forge .txt sidecars in custom_maps/<leaf>.txt */
+	snprintf(check_path, sizeof(check_path), "custom_maps/%s.txt", leaf_no_ext);
+	f = fopen(check_path, "rb");
+	if (f)
+	{
+		char hdr[1024];
+		size_t n = fread(hdr, 1, sizeof(hdr) - 1, f);
+		hdr[n] = '\0';
+		fclose(f);
+		if ((strstr(hdr, "[OpenCE Forge Map]") != NULL || strstr(hdr, "[OpenForge Map]") != NULL) &&
+			strstr(hdr, "Base Map:") != NULL)
+		{
+			return 1;
+		}
+	}
+
 	/* Also check if custom_maps/<name>.map has the 'FLG1' Forge header marker or levels\forge\ scenario
 	(the file the game finds for it: in a Map Manager folder too) */
 	{
@@ -616,6 +712,8 @@ static void scan_forge_edit_maps(int wanted_tab)
 							snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s", leaf);
 							snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
 								is_user ? "User Created Forge Map" : "Downloaded Forge Map");
+							s_forge_menu.map_is_sidecar[idx] = 0;
+							s_forge_menu.map_base_maps[idx][0] = '\0';
 						}
 					}
 				}
@@ -675,6 +773,8 @@ static void scan_forge_edit_maps(int wanted_tab)
 						snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s", leaf);
 						snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
 							is_user ? "User Created Forge Map" : "Downloaded Forge Map");
+						s_forge_menu.map_is_sidecar[idx] = 0;
+						s_forge_menu.map_base_maps[idx][0] = '\0';
 					}
 				}
 			}
@@ -731,10 +831,106 @@ static void scan_forge_edit_maps(int wanted_tab)
 					snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s [MCC]", leaf);
 					snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
 						is_user ? "User Created MCC Map" : "Downloaded MCC Map");
+					s_forge_menu.map_is_sidecar[idx] = 0;
+					s_forge_menu.map_base_maps[idx][0] = '\0';
 				}
 			}
 		} while (FindNextFileA(h, &fd));
 		CloseHandle(h);
+	}
+
+	/* Scan custom_maps\*.txt Vanilla / PR #793 Forge sidecar files */
+	{
+		char pat[512];
+		pat[0] = '\0';
+		platform_translate_path("d:\\custom_maps\\*.txt", pat, sizeof(pat));
+		h = pat[0] ? FindFirstFileA(pat, &fd) : INVALID_HANDLE_VALUE;
+		if (h == INVALID_HANDLE_VALUE)
+			h = FindFirstFileA("custom_maps\\*.txt", &fd);
+		if (h != INVALID_HANDLE_VALUE)
+		{
+			do
+			{
+				char const *ext;
+				char leaf[64];
+				char txt_path[512];
+				char base_map[128];
+				char *dot;
+				FILE *tf;
+				int is_user = 1;
+				int has_hdr = 0;
+				int k, already_listed = 0;
+
+				if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+					continue;
+				ext = strrchr(fd.cFileName, '.');
+				if (!ext || _stricmp(ext, ".txt") != 0)
+					continue;
+				snprintf(leaf, sizeof(leaf), "%s", fd.cFileName);
+				dot = strrchr(leaf, '.');
+				if (dot)
+					*dot = '\0';
+				if (!leaf[0])
+					continue;
+
+				for (k = 0; k < s_forge_menu.count; k++)
+				{
+					if (_stricmp(s_forge_menu.map_leaves[k], leaf) == 0)
+					{
+						already_listed = 1;
+						break;
+					}
+				}
+				if (already_listed)
+					continue;
+
+				base_map[0] = '\0';
+				snprintf(txt_path, sizeof(txt_path), "custom_maps/%s.txt", leaf);
+				tf = fopen(txt_path, "rb");
+				if (tf)
+				{
+					char buf[1024];
+					size_t n = fread(buf, 1, sizeof(buf) - 1, tf);
+					char const *bp;
+					buf[n] = '\0';
+					fclose(tf);
+					if (strstr(buf, "[OpenCE Forge Map]") != NULL || strstr(buf, "[OpenForge Map]") != NULL)
+						has_hdr = 1;
+					if (strstr(buf, "ForgeSource=Downloaded") != NULL)
+						is_user = 0;
+					bp = strstr(buf, "Base Map:");
+					if (bp)
+					{
+						size_t bi = 0;
+						bp += 9;
+						while (*bp == ' ' || *bp == '\t')
+							bp++;
+						while (*bp && *bp != '\r' && *bp != '\n' && bi + 1 < sizeof(base_map))
+							base_map[bi++] = *bp++;
+						base_map[bi] = '\0';
+					}
+				}
+				if (has_hdr && base_map[0] != '\0')
+				{
+					if ((wanted_tab == 0 && is_user) || (wanted_tab == 1 && !is_user))
+					{
+						if (s_forge_menu.count < FORGE_MAX_EDIT_MAPS)
+						{
+							int idx = s_forge_menu.count++;
+							snprintf(s_forge_menu.map_leaves[idx], sizeof(s_forge_menu.map_leaves[0]), "%s", leaf);
+							s_forge_menu.map_is_sidecar[idx] = 1;
+							snprintf(s_forge_menu.map_base_maps[idx], sizeof(s_forge_menu.map_base_maps[0]), "%s", base_map);
+							normalize_sidecar_base_for_main_set_map(base_map,
+								s_forge_menu.map_levels[idx], sizeof(s_forge_menu.map_levels[0]));
+							snprintf(s_forge_menu.map_titles[idx], sizeof(s_forge_menu.map_titles[0]), "%s [SIDECAR]", leaf);
+							snprintf(s_forge_menu.map_authors[idx], sizeof(s_forge_menu.map_authors[0]), "%s",
+								is_user ? "Vanilla Sidecar (.txt)" : "Downloaded Sidecar (.txt)");
+						}
+					}
+				}
+			} while (FindNextFileA(h, &fd));
+			CloseHandle(h);
+		}
 	}
 }
 
@@ -1836,6 +2032,10 @@ boolean pc_menu_event_function_invoke(
 				{
 					char level_path[128];
 					g_forge_session_enabled = 1;
+					if (s_forge_menu.map_is_sidecar[s_forge_menu.chosen])
+						forge_set_pending_sidecar_leaf(s_forge_menu.map_leaves[s_forge_menu.chosen]);
+					else
+						forge_set_pending_sidecar_leaf(NULL);
 					snprintf(level_path, sizeof(level_path), "%s", s_forge_menu.map_levels[s_forge_menu.chosen]);
 					return forge_start_ask(widget_ptr, widget_deleted, _forge_start_solo, level_path);
 				}
@@ -1953,6 +2153,24 @@ boolean pc_menu_event_function_invoke(
 			*widget_deleted = TRUE;
 		ui_play_audio_feedback_sound(2);
 		forge_trigger_save_map_action();
+		return TRUE;
+	}
+
+	/* In-Game Escape Pause Menu -> "LIGHTMAP.." button handler */
+	if (function_index == 0x7779 ||
+		function_index == (0x7779 - 256) ||
+		function_index == (0x7779 - 102) ||
+		(widget && widget->definition_tag_index == s_lightmap_forge_btn_tag && s_lightmap_forge_btn_tag != NONE) ||
+		(w_name && strcmp(w_name, "lightmap_forge_button") == 0))
+	{
+		extern void openforge_env_menu_open_tab(int tab);
+		ui_widgets_close_all();
+		if (widget_deleted)
+			*widget_deleted = TRUE;
+		ui_play_audio_feedback_sound(2);
+		if (g_forge.mode != _forge_mode_3d_monitor)
+			g_forge.mode = _forge_mode_3d_monitor;
+		openforge_env_menu_open_tab(3); /* OPENFORGE_ENV_TAB_LIGHTMAPS */
 		return TRUE;
 	}
 
@@ -3219,7 +3437,8 @@ void network_chat_update(void)
 					strcmp(vshot, "v140_trg") == 0 || strcmp(vshot, "v140_snd_dbg") == 0 ||
 					strcmp(vshot, "v150_lmap") == 0 || strcmp(vshot, "v150_mode") == 0 ||
 					strcmp(vshot, "v150_trg") == 0 || strcmp(vshot, "v150_snd") == 0 ||
-					strcmp(vshot, "v160_mod_profile") == 0) && s_menu_shot_frames == 8)
+					strcmp(vshot, "v160_mod_profile") == 0 ||
+					strcmp(vshot, "v1210_gpu_lmap") == 0) && s_menu_shot_frames == 8)
 				{
 					extern void ui_widgets_close_all(void);
 					extern void main_set_map_name(char const *map_name);
@@ -3228,7 +3447,8 @@ void network_chat_update(void)
 					extern void game_connection_set(short connection);
 					extern void main_menu_switch_to_single_player(void);
 					int is_bg = (strncmp(vshot, "v140_", 5) == 0 || strncmp(vshot, "v150_", 5) == 0 ||
-						strcmp(vshot, "v160_mod_profile") == 0);
+						strcmp(vshot, "v160_mod_profile") == 0 ||
+						strcmp(vshot, "v1210_gpu_lmap") == 0);
 					g_forge_session_enabled = 1;
 					ui_widgets_close_all();
 					forge_set_endless_slayer_variant();
@@ -3289,7 +3509,13 @@ void network_chat_update(void)
 	forge_3d_update(dt);
 	if (g_forge_session_enabled)
 		openforge_autosave_tick(dt);
-	openforge_lightmap_rebake_step();
+	if (openforge_lightmap_rebake_step() == 2)
+	{
+		platform_log("openforge-lightmap: rebake complete (gpu=%d pages=%d time_ms=%.1f)",
+			openforge_lightmap_last_used_gpu(),
+			openforge_lightmap_baked_page_count(),
+			openforge_lightmap_last_bake_ms());
+	}
 	openforge_rtv_tick_ingame();
 	{
 		char const *vshot = getenv("OPENFORGE_VISUAL_SHOT");
@@ -3333,7 +3559,7 @@ void network_chat_update(void)
 			}
 		}
 		else if (vshot && (strncmp(vshot, "v140_", 5) == 0 || strncmp(vshot, "v150_", 5) == 0 ||
-			strcmp(vshot, "v160_mod_profile") == 0) &&
+			strcmp(vshot, "v160_mod_profile") == 0 || strcmp(vshot, "v1210_gpu_lmap") == 0) &&
 			strcmp(vshot, "v140_menu") != 0 && strcmp(vshot, "v150_menu") != 0 &&
 			g_forge.initialized && cur_map && strstr(cur_map, "bloodgulch"))
 		{
@@ -3341,7 +3567,12 @@ void network_chat_update(void)
 			if (++s_v140_shot_done == 5)
 			{
 				g_forge.mode = _forge_mode_3d_monitor;
-				if (strcmp(vshot, "v160_mod_profile") == 0)
+				if (strcmp(vshot, "v1210_gpu_lmap") == 0)
+				{
+					openforge_env_menu_open_tab(OPENFORGE_ENV_TAB_LIGHTMAPS);
+					openforge_env_rebake_from_active_sky();
+				}
+				else if (strcmp(vshot, "v160_mod_profile") == 0)
 				{
 					openforge_profiles_select_for_map("gun_game_classic", 1);
 					openforge_mission_open_mode_tab();
@@ -3506,27 +3737,11 @@ boolean network_chat_typing(void)
 
 void network_chat_handle_up(long machine_index, void const *entries, boolean from_stream)
 {
-	if (entries && from_stream)
-	{
-		char packet[65];
-		memcpy(packet, (char const *)entries + 4, 64);
-		packet[64] = '\0';
-		if (forge_network_intercept_chat_packet(machine_index, packet, 1))
-			return;
-	}
 	orig_network_chat_handle_up(machine_index, entries, from_stream);
 }
 
 void network_chat_handle_down(void const *entries, boolean from_stream)
 {
-	if (entries && from_stream)
-	{
-		char packet[65];
-		memcpy(packet, (char const *)entries + 4, 64);
-		packet[64] = '\0';
-		if (forge_network_intercept_chat_packet(NONE, packet, 0))
-			return;
-	}
 	orig_network_chat_handle_down(entries, from_stream);
 }
 
@@ -3967,9 +4182,6 @@ struct forge_pause_tag_instance
 	unsigned long unused[2];
 };
 
-static void *s_pause_saved_instances = NULL;
-static long s_pause_saved_count = 0;
-static void *s_pause_alloc_instances = NULL;
 static void *s_pause_heap_ptrs[16];
 static int s_pause_heap_count = 0;
 
@@ -4005,6 +4217,7 @@ void menu_tags_unloaded(void)
 	forge_runtime_on_map_unload();
 	openforge_autosave_unlock_clean();
 	s_save_forge_btn_tag = NONE;
+	s_lightmap_forge_btn_tag = NONE;
 	g_last_forge_map_name[0] = 0;
 	g_forge.monitor_cam_initialized = 0;
 	g_forge.live_instance_count = 0;
@@ -4013,17 +4226,6 @@ void menu_tags_unloaded(void)
 	g_forge.grabbed_object_index = NONE;
 	g_forge.hovered_live_index = -1;
 	g_forge.hovered_object_index = NONE;
-	if (s_pause_saved_instances)
-	{
-		cache_files_set_tag_instances(s_pause_saved_instances, s_pause_saved_count);
-		s_pause_saved_instances = NULL;
-		s_pause_saved_count = 0;
-	}
-	if (s_pause_alloc_instances)
-	{
-		free(s_pause_alloc_instances);
-		s_pause_alloc_instances = NULL;
-	}
 	pause_free_tracked_heap();
 	orig_menu_tags_unloaded();
 }
@@ -4037,18 +4239,266 @@ int forge_level_is_session(void)
 	return g_forge_session_enabled || forge_variant_is_forge();
 }
 
+static void forge_pause_inject_button(
+	long settings_btn_tag,
+	char const *label,
+	short handler_fn,
+	char const *btn_name,
+	char const *tag_path,
+	char const *text_path,
+	int allow_parent_lift,
+	long *out_btn_tag)
+{
+	uint8_t const *settings_def;
+	uint8_t *btn_def;
+	struct tag_block *ustr_def;
+	struct tag_data *ustr_entry;
+	wchar_t *wtext;
+	long i, ustr_tag, btn_tag, existing_count = 0;
+	struct forge_pause_tag_instance *instances;
+	int32_t h_count;
+	uint8_t const *h_src;
+
+	if (settings_btn_tag == NONE || tag_loaded('DeLa', tag_path) != NONE)
+		return;
+	settings_def = (uint8_t const *)tag_get('DeLa', settings_btn_tag);
+	btn_def = (uint8_t *)malloc(0x3EC);
+	ustr_def = (struct tag_block *)calloc(1, sizeof(struct tag_block));
+	ustr_entry = (struct tag_data *)calloc(1, sizeof(struct tag_data));
+	wtext = (wchar_t *)calloc(32, sizeof(wchar_t));
+	if (!btn_def || !ustr_def || !ustr_entry || !wtext || !settings_def)
+	{
+		free(btn_def);
+		free(ustr_def);
+		free(ustr_entry);
+		free(wtext);
+		return;
+	}
+
+	pause_track_heap(btn_def);
+	pause_track_heap(ustr_def);
+	pause_track_heap(ustr_entry);
+	pause_track_heap(wtext);
+
+	for (i = 0; label[i] && i < 31; i++)
+		wtext[i] = (wchar_t)(unsigned char)label[i];
+	wtext[i] = 0;
+
+	ustr_entry->size = (long)((i + 1) * sizeof(wchar_t));
+	ustr_entry->address = wtext;
+	ustr_def->count = 1;
+	ustr_def->address = ustr_entry;
+
+	ustr_tag = forge_append_runtime_tag_instance('ustr', NONE, NONE, text_path, ustr_def);
+	if (ustr_tag == NONE)
+		return;
+
+	memcpy(btn_def, settings_def, 0x3EC);
+	snprintf((char *)(btn_def + 0x04), 32, "%s", btn_name);
+	*(int32_t *)(btn_def + 0xEC + 0x00) = 'ustr';
+	*(char const **)(btn_def + 0xEC + 0x04) = text_path;
+	*(int32_t *)(btn_def + 0xEC + 0x08) = 0;
+	*(int32_t *)(btn_def + 0xEC + 0x0C) = ustr_tag;
+
+	h_count = *(int32_t const *)(settings_def + 0x54);
+	h_src = *(uint8_t const *const *)(settings_def + 0x58);
+	if (h_count > 0 && h_count <= 16 && h_src)
+	{
+		uint8_t *h_dst = (uint8_t *)malloc((size_t)h_count * 0x48u);
+		if (h_dst)
+		{
+			int h;
+			pause_track_heap(h_dst);
+			memcpy(h_dst, h_src, (size_t)h_count * 0x48u);
+			for (h = 0; h < h_count; h++)
+			{
+				uint8_t *hp = h_dst + (size_t)h * 0x48u;
+				*(int32_t *)(hp + 0x00) = (1 << 7) | (1 << 2);
+				*(int16_t *)(hp + 0x06) = handler_fn;
+				*(int32_t *)(hp + 0x08) = 'DeLa';
+				*(void **)(hp + 0x0C) = NULL;
+				*(int32_t *)(hp + 0x10) = 0;
+				*(int32_t *)(hp + 0x14) = NONE;
+			}
+			*(uint8_t **)(btn_def + 0x58) = h_dst;
+		}
+	}
+
+	btn_tag = forge_append_runtime_tag_instance('DeLa', NONE, NONE, tag_path, btn_def);
+	if (btn_tag == NONE)
+		return;
+	if (out_btn_tag)
+		*out_btn_tag = btn_tag;
+
+	instances = (struct forge_pause_tag_instance *)cache_files_tag_instances(&existing_count);
+	for (i = 0; instances && i < existing_count; i++)
+	{
+		uint8_t *w_def;
+		int32_t c_count, c, found_at = -1;
+		uint8_t *c_arr;
+		if (instances[i].group_tag != 'DeLa' || !instances[i].base_address)
+			continue;
+		w_def = (uint8_t *)instances[i].base_address;
+		if (*(int16_t const *)(w_def + 0x00) != 3)
+			continue;
+		c_count = *(int32_t const *)(w_def + 0x3E0);
+		c_arr = *(uint8_t *const *)(w_def + 0x3E4);
+		if (c_count <= 0 || c_count > 16 || !c_arr)
+			continue;
+		for (c = 0; c < c_count; c++)
+		{
+			int32_t child_tag = *(int32_t const *)(c_arr + (size_t)c * 0x50u + 0x0C);
+			long abs_idx = child_tag & 0xFFFF;
+			if (child_tag == settings_btn_tag ||
+				(child_tag != NONE && abs_idx >= 0 && abs_idx < existing_count &&
+				 instances[abs_idx].name && strcmp(instances[abs_idx].name, "pc\\pause\\settings_button") == 0))
+			{
+				found_at = c;
+				break;
+			}
+		}
+		if (found_at >= 0)
+		{
+			extern boolean menu_tags_is_campaign_pause_list(long list_tag);
+			extern void menu_tags_campaign_pause_grow(short shift);
+			extern char *tag_get_name(long tag_index);
+			long list_tag_idx = instances[i].tag_index;
+			boolean is_campaign_list = menu_tags_is_campaign_pause_list(list_tag_idx);
+
+			if (is_campaign_list)
+			{
+				int32_t revert_at = -1;
+				int drop_revert = (g_forge_session_enabled && !openforge_test_mode_from_editor_active());
+				for (c = 0; c < c_count; c++)
+				{
+					int32_t ct = *(int32_t const *)(c_arr + (size_t)c * 0x50u + 0x0C);
+					char const *cname = (ct != NONE) ? tag_get_name(ct) : NULL;
+					size_t clen = cname ? strlen(cname) : 0;
+					const char *suf = "\\restart_at_save_point_button";
+					size_t slen = strlen(suf);
+					if (cname && clen >= slen && strcmp(cname + clen - slen, suf) == 0)
+					{
+						revert_at = c;
+						break;
+					}
+				}
+				{
+					int32_t new_count = (drop_revert && revert_at >= 0) ? c_count : (c_count + 1);
+					uint8_t *new_children = (uint8_t *)malloc((size_t)new_count * 0x50u);
+					if (new_children)
+					{
+						int16_t old_y0 = *(int16_t const *)(c_arr + 0 * 0x50u + 0x36);
+						int16_t pitch = (c_count >= 2)
+							? (int16_t)(*(int16_t const *)(c_arr + 1 * 0x50u + 0x36) - old_y0)
+							: 30;
+						int32_t w = 0;
+						pause_track_heap(new_children);
+						if (pitch <= 0) pitch = 30;
+						for (c = 0; c < c_count && w < new_count; c++)
+						{
+							if (c == found_at && w < new_count)
+							{
+								memcpy(new_children + (size_t)w * 0x50u, c_arr + (size_t)found_at * 0x50u, 0x50u);
+								*(int32_t *)(new_children + (size_t)w * 0x50u + 0x00) = 'DeLa';
+								*(char const **)(new_children + (size_t)w * 0x50u + 0x04) = tag_path;
+								*(int32_t *)(new_children + (size_t)w * 0x50u + 0x08) = 0;
+								*(int32_t *)(new_children + (size_t)w * 0x50u + 0x0C) = btn_tag;
+								w++;
+							}
+							if (drop_revert && c == revert_at)
+								continue;
+							if (w < new_count)
+							{
+								memcpy(new_children + (size_t)w * 0x50u, c_arr + (size_t)c * 0x50u, 0x50u);
+								w++;
+							}
+						}
+						for (c = 0; c < new_count; c++)
+							*(int16_t *)(new_children + (size_t)c * 0x50u + 0x36) = (int16_t)(old_y0 + c * pitch);
+						*(int32_t *)(w_def + 0x3E0) = new_count;
+						*(uint8_t **)(w_def + 0x3E4) = new_children;
+						if (new_count > c_count)
+						{
+							short grow_px = (short)((new_count - c_count) * pitch);
+							*(int16_t *)(w_def + 0x28) = (int16_t)(*(int16_t const *)(w_def + 0x28) + grow_px);
+							menu_tags_campaign_pause_grow(grow_px);
+						}
+					}
+				}
+			}
+			else
+			{
+				uint8_t *new_children = (uint8_t *)malloc((size_t)(c_count + 1) * 0x50u);
+				if (new_children)
+				{
+					int16_t old_y0 = *(int16_t const *)(c_arr + 0 * 0x50u + 0x36);
+					int16_t spacing = (c_count + 1 <= 4) ? 29 : 23;
+					int16_t base_y = allow_parent_lift
+						? ((old_y0 >= 60) ? (int16_t)(old_y0 - 20) : 0)
+						: old_y0;
+					long s_idx;
+					pause_track_heap(new_children);
+
+					if (found_at > 0)
+						memcpy(new_children, c_arr, (size_t)found_at * 0x50u);
+					memcpy(new_children + (size_t)found_at * 0x50u, c_arr + (size_t)found_at * 0x50u, 0x50u);
+					*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x00) = 'DeLa';
+					*(char const **)(new_children + (size_t)found_at * 0x50u + 0x04) = tag_path;
+					*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x08) = 0;
+					*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x0C) = btn_tag;
+
+					for (c = found_at; c < c_count; c++)
+						memcpy(new_children + (size_t)(c + 1) * 0x50u, c_arr + (size_t)c * 0x50u, 0x50u);
+					for (c = 0; c < c_count + 1; c++)
+						*(int16_t *)(new_children + (size_t)c * 0x50u + 0x36) = (int16_t)(base_y + c * spacing);
+					*(int32_t *)(w_def + 0x3E0) = c_count + 1;
+					*(uint8_t **)(w_def + 0x3E4) = new_children;
+					*(int16_t *)(w_def + 0x28) = (int16_t)(*(int16_t const *)(w_def + 0x28) + spacing);
+
+					if (allow_parent_lift && old_y0 < 60)
+					{
+						int16_t lift = (old_y0 > 10) ? 14 : 22;
+						for (s_idx = 0; s_idx < existing_count; s_idx++)
+						{
+							uint8_t *sw_def;
+							int32_t sc_count, sc;
+							uint8_t *sc_arr;
+							if (instances[s_idx].group_tag != 'DeLa' || !instances[s_idx].base_address)
+								continue;
+							sw_def = (uint8_t *)instances[s_idx].base_address;
+							sc_count = *(int32_t const *)(sw_def + 0x3E0);
+							sc_arr = *(uint8_t *const *)(sw_def + 0x3E4);
+							if (sc_count <= 0 || sc_count > 16 || !sc_arr)
+								continue;
+							for (sc = 0; sc < sc_count; sc++)
+							{
+								if (*(int32_t const *)(sc_arr + (size_t)sc * 0x50u + 0x0C) == list_tag_idx)
+								{
+									*(int16_t *)(sc_arr + (size_t)sc * 0x50u + 0x36) =
+										(int16_t)(*(int16_t const *)(sc_arr + (size_t)sc * 0x50u + 0x36) - lift);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 void menu_tags_loaded(char const *map_name)
 {
 	orig_menu_tags_loaded(map_name);
 
 	s_save_forge_btn_tag = NONE;
+	s_lightmap_forge_btn_tag = NONE;
 	g_last_forge_map_name[0] = 0;
 	g_forge.live_instance_count = 0;
 	forge_3d_history_clear();
 
 	if (map_name && (_stricmp(map_name, "ui") == 0 || _stricmp(map_name, "levels\\ui\\ui") == 0))
 	{
-		forge_reset_transient_session_state(0);
+		forge_reset_transient_session_state(1);
 		g_forge_session_enabled = 0;
 		/* (back at the menus from a Forge game: the gametype from before it,
 		else the next game started without one chosen through the menus that
@@ -4085,293 +4535,40 @@ void menu_tags_loaded(char const *map_name)
 		mcc_pause_forge(g_forge_session_enabled && map_name && strcmp(map_name, "ui") != 0);
 	}
 
-	/* Patch "SAVE MAP.." and "TEST MAP" (or "RETURN TO EDITOR") buttons into the in-game Escape Pause Menu */
+	/* Patch "SAVE MAP.." (or "RETURN TO EDITOR") and "LIGHTMAP.." buttons into the in-game Escape Pause Menu */
 	if ((g_forge_session_enabled || openforge_test_mode_from_editor_active()) && map_name && strcmp(map_name, "ui") != 0)
 	{
-		long settings_btn_tag = tag_loaded('DeLa', "pc\\pause\\save_forge_button") != NONE ? NONE :
-			tag_loaded('DeLa', "pc\\pause\\settings_button");
+		long settings_btn_tag = tag_loaded('DeLa', "pc\\pause\\settings_button");
+		long existing_count = 0;
+		struct forge_pause_tag_instance *instances = NULL;
 
 		if (g_forge_session_enabled)
 			forge_runtime_markers_preload();
-		long existing_count = 0;
-		struct forge_pause_tag_instance *instances =
-			(struct forge_pause_tag_instance *)cache_files_tag_instances(&existing_count);
+		instances = (struct forge_pause_tag_instance *)cache_files_tag_instances(&existing_count);
 
 		if (settings_btn_tag != NONE && instances && existing_count > 0 && existing_count < 65000)
 		{
-			uint8_t const *settings_def = (uint8_t const *)tag_get('DeLa', settings_btn_tag);
-			struct forge_pause_tag_instance *grown =
-				(struct forge_pause_tag_instance *)malloc((size_t)(existing_count + 2) * sizeof(*grown));
-			uint8_t *btn_def = (uint8_t *)malloc(0x3EC);
-			struct tag_block *ustr_def = (struct tag_block *)calloc(1, sizeof(struct tag_block));
-			struct tag_data *ustr_entry = (struct tag_data *)calloc(1, sizeof(struct tag_data));
-			wchar_t *wtext = (wchar_t *)calloc(32, sizeof(wchar_t));
-
-			if (grown && btn_def && ustr_def && ustr_entry && wtext && settings_def)
+			int in_test = openforge_test_mode_from_editor_active();
+			forge_pause_inject_button(
+				settings_btn_tag,
+				in_test ? "RETURN TO EDITOR" : "SAVE MAP..",
+				in_test ? 0x7778 : 0x7777,
+				in_test ? "test_forge_button" : "save_forge_button",
+				"pc\\pause\\save_forge_button",
+				"pc\\pause\\save_forge_button text",
+				1,
+				in_test ? NULL : &s_save_forge_btn_tag);
+			if (!in_test)
 			{
-				char const *label = openforge_test_mode_from_editor_active() ? "RETURN TO EDITOR" : "SAVE MAP..";
-				short handler_fn = openforge_test_mode_from_editor_active() ? 0x7778 : 0x7777;
-				char const *btn_name = openforge_test_mode_from_editor_active() ? "test_forge_button" : "save_forge_button";
-				long max_salt = 0xE174;
-				long i, ustr_tag, btn_tag;
-				int32_t h_count;
-				uint8_t const *h_src;
-
-				pause_track_heap(btn_def);
-				pause_track_heap(ustr_def);
-				pause_track_heap(ustr_entry);
-				pause_track_heap(wtext);
-
-				for (i = 0; label[i]; i++)
-					wtext[i] = (wchar_t)(unsigned char)label[i];
-				wtext[i] = 0;
-
-				ustr_entry->size = (long)((i + 1) * sizeof(wchar_t));
-				ustr_entry->address = wtext;
-				ustr_def->count = 1;
-				ustr_def->address = ustr_entry;
-
-				memcpy(grown, instances, (size_t)existing_count * sizeof(*grown));
-				for (i = 0; i < existing_count; i++)
-				{
-					if (instances[i].tag_index != NONE)
-					{
-						long s = (long)(((unsigned long)instances[i].tag_index >> 16) & 0x7FFFu);
-						if (s > max_salt)
-							max_salt = s;
-					}
-				}
-
-				ustr_tag = ((max_salt + 1) << 16) | (existing_count & 0xFFFF);
-				btn_tag = ((max_salt + 2) << 16) | ((existing_count + 1) & 0xFFFF);
-				if (!openforge_test_mode_from_editor_active())
-					s_save_forge_btn_tag = btn_tag;
-
-				memset(&grown[existing_count], 0, sizeof(grown[0]));
-				grown[existing_count].group_tag = 'ustr';
-				grown[existing_count].parent_group_tags[0] = NONE;
-				grown[existing_count].parent_group_tags[1] = NONE;
-				grown[existing_count].tag_index = ustr_tag;
-				grown[existing_count].name = "pc\\pause\\save_forge_button text";
-				grown[existing_count].base_address = ustr_def;
-
-				memcpy(btn_def, settings_def, 0x3EC);
-				snprintf((char *)(btn_def + 0x04), 32, "%s", btn_name);
-				/* Set text_label_string_list at offset 0xEC to our ustr_tag */
-				*(int32_t *)(btn_def + 0xEC + 0x00) = 'ustr';
-				*(char const **)(btn_def + 0xEC + 0x04) = "pc\\pause\\save_forge_button text";
-				*(int32_t *)(btn_def + 0xEC + 0x08) = 0;
-				*(int32_t *)(btn_def + 0xEC + 0x0C) = ustr_tag;
-
-				/* Clone event_handlers at offset 0x54 -> run function & close all pause widgets */
-				h_count = *(int32_t const *)(settings_def + 0x54);
-				h_src = *(uint8_t const *const *)(settings_def + 0x58);
-				if (h_count > 0 && h_count <= 16 && h_src)
-				{
-					uint8_t *h_dst = (uint8_t *)malloc((size_t)h_count * 0x48u);
-					if (h_dst)
-					{
-						int h;
-						pause_track_heap(h_dst);
-						memcpy(h_dst, h_src, (size_t)h_count * 0x48u);
-						for (h = 0; h < h_count; h++)
-						{
-							uint8_t *hp = h_dst + (size_t)h * 0x48u;
-							/* _event_handler_run_function_bit (bit 7) | _event_handler_close_all_widgets_bit (bit 2) */
-							*(int32_t *)(hp + 0x00) = (1 << 7) | (1 << 2);
-							*(int16_t *)(hp + 0x06) = handler_fn;
-							*(int32_t *)(hp + 0x08) = 'DeLa';
-							*(void **)(hp + 0x0C) = NULL;
-							*(int32_t *)(hp + 0x10) = 0;
-							*(int32_t *)(hp + 0x14) = NONE;
-						}
-						*(uint8_t **)(btn_def + 0x58) = h_dst;
-					}
-				}
-
-				memset(&grown[existing_count + 1], 0, sizeof(grown[0]));
-				grown[existing_count + 1].group_tag = 'DeLa';
-				grown[existing_count + 1].parent_group_tags[0] = NONE;
-				grown[existing_count + 1].parent_group_tags[1] = NONE;
-				grown[existing_count + 1].tag_index = btn_tag;
-				grown[existing_count + 1].name = "pc\\pause\\save_forge_button";
-				grown[existing_count + 1].base_address = btn_def;
-
-				s_pause_saved_instances = instances;
-				s_pause_saved_count = existing_count;
-				s_pause_alloc_instances = grown;
-				cache_files_set_tag_instances(grown, existing_count + 2);
-
-				/* Insert save_forge_button into the pause menu's column list right before settings_button */
-				for (i = 0; i < existing_count; i++)
-				{
-					uint8_t *w_def;
-					int32_t c_count, c, found_at = -1;
-					uint8_t *c_arr;
-
-					if (grown[i].group_tag != 'DeLa' || !grown[i].base_address)
-						continue;
-					w_def = (uint8_t *)grown[i].base_address;
-					if (*(int16_t const *)(w_def + 0x00) != 3) /* _widget_type_column_list */
-						continue;
-					c_count = *(int32_t const *)(w_def + 0x3E0);
-					c_arr = *(uint8_t *const *)(w_def + 0x3E4);
-					if (c_count <= 0 || c_count > 16 || !c_arr)
-						continue;
-					for (c = 0; c < c_count; c++)
-					{
-						int32_t child_tag = *(int32_t const *)(c_arr + (size_t)c * 0x50u + 0x0C);
-						long abs_idx = child_tag & 0xFFFF;
-						if (child_tag == settings_btn_tag ||
-							(child_tag != NONE && abs_idx >= 0 && abs_idx < existing_count &&
-							 grown[abs_idx].name && strcmp(grown[abs_idx].name, "pc\\pause\\settings_button") == 0))
-						{
-							found_at = c;
-							break;
-						}
-					}
-					if (found_at >= 0)
-					{
-						extern boolean menu_tags_is_campaign_pause_list(long list_tag);
-						extern void menu_tags_campaign_pause_grow(short shift);
-						extern char *tag_get_name(long tag_index);
-						long list_tag_idx = grown[i].tag_index;
-						boolean is_campaign_list = menu_tags_is_campaign_pause_list(list_tag_idx);
-
-						if (is_campaign_list)
-						{
-							int32_t revert_at = -1;
-							int drop_revert = (g_forge_session_enabled && !openforge_test_mode_from_editor_active());
-							for (c = 0; c < c_count; c++)
-							{
-								int32_t ct = *(int32_t const *)(c_arr + (size_t)c * 0x50u + 0x0C);
-								char const *cname = (ct != NONE) ? tag_get_name(ct) : NULL;
-								size_t clen = cname ? strlen(cname) : 0;
-								const char *suf = "\\restart_at_save_point_button";
-								size_t slen = strlen(suf);
-								if (cname && clen >= slen && strcmp(cname + clen - slen, suf) == 0)
-								{
-									revert_at = c;
-									break;
-								}
-							}
-							{
-								int32_t new_count = (drop_revert && revert_at >= 0) ? c_count : (c_count + 1);
-								uint8_t *new_children = (uint8_t *)malloc((size_t)new_count * 0x50u);
-								if (new_children)
-								{
-									int16_t old_y0 = *(int16_t const *)(c_arr + 0 * 0x50u + 0x36);
-									int16_t pitch = (c_count >= 2)
-										? (int16_t)(*(int16_t const *)(c_arr + 1 * 0x50u + 0x36) - old_y0)
-										: 30;
-									int32_t w = 0;
-									pause_track_heap(new_children);
-									if (pitch <= 0) pitch = 30;
-									for (c = 0; c < c_count && w < new_count; c++)
-									{
-										if (c == found_at && w < new_count)
-										{
-											memcpy(new_children + (size_t)w * 0x50u, c_arr + (size_t)found_at * 0x50u, 0x50u);
-											*(int32_t *)(new_children + (size_t)w * 0x50u + 0x00) = 'DeLa';
-											*(char const **)(new_children + (size_t)w * 0x50u + 0x04) = "pc\\pause\\save_forge_button";
-											*(int32_t *)(new_children + (size_t)w * 0x50u + 0x08) = 0;
-											*(int32_t *)(new_children + (size_t)w * 0x50u + 0x0C) = btn_tag;
-											w++;
-										}
-										if (drop_revert && c == revert_at)
-											continue;
-										if (w < new_count)
-										{
-											memcpy(new_children + (size_t)w * 0x50u, c_arr + (size_t)c * 0x50u, 0x50u);
-											w++;
-										}
-									}
-									for (c = 0; c < new_count; c++)
-									{
-										*(int16_t *)(new_children + (size_t)c * 0x50u + 0x36) = (int16_t)(old_y0 + c * pitch);
-									}
-									*(int32_t *)(w_def + 0x3E0) = new_count;
-									*(uint8_t **)(w_def + 0x3E4) = new_children;
-									if (new_count > c_count)
-									{
-										short grow_px = (short)((new_count - c_count) * pitch);
-										*(int16_t *)(w_def + 0x28) = (int16_t)(*(int16_t const *)(w_def + 0x28) + grow_px);
-										menu_tags_campaign_pause_grow(grow_px);
-									}
-								}
-							}
-						}
-						else
-						{
-							uint8_t *new_children = (uint8_t *)malloc((size_t)(c_count + 1) * 0x50u);
-							if (new_children)
-							{
-								int16_t old_y0 = *(int16_t const *)(c_arr + 0 * 0x50u + 0x36);
-								int16_t spacing = (c_count + 1 <= 4) ? 29 : 25;
-								int16_t base_y = (old_y0 >= 60) ? (int16_t)(old_y0 - 20) : 0;
-								long s_idx;
-								pause_track_heap(new_children);
-
-								if (found_at > 0)
-									memcpy(new_children, c_arr, (size_t)found_at * 0x50u);
-								memcpy(new_children + (size_t)found_at * 0x50u, c_arr + (size_t)found_at * 0x50u, 0x50u);
-								*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x00) = 'DeLa';
-								*(char const **)(new_children + (size_t)found_at * 0x50u + 0x04) = "pc\\pause\\save_forge_button";
-								*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x08) = 0;
-								*(int32_t *)(new_children + (size_t)found_at * 0x50u + 0x0C) = btn_tag;
-
-								for (c = found_at; c < c_count; c++)
-								{
-									uint8_t *dst_c = new_children + (size_t)(c + 1) * 0x50u;
-									memcpy(dst_c, c_arr + (size_t)c * 0x50u, 0x50u);
-								}
-								for (c = 0; c < c_count + 1; c++)
-								{
-									uint8_t *dst_c = new_children + (size_t)c * 0x50u;
-									*(int16_t *)(dst_c + 0x36) = (int16_t)(base_y + c * spacing);
-								}
-								*(int32_t *)(w_def + 0x3E0) = c_count + 1;
-								*(uint8_t **)(w_def + 0x3E4) = new_children;
-								*(int16_t *)(w_def + 0x28) = (int16_t)(*(int16_t const *)(w_def + 0x28) + spacing); /* bounds.y1 */
-
-								/* Shift the pause list widget itself upward inside its parent screen widget so all 4 options sit centered inside the box */
-								if (old_y0 < 60)
-								{
-									int16_t lift = (old_y0 > 10) ? 14 : 22;
-									for (s_idx = 0; s_idx < existing_count; s_idx++)
-									{
-										uint8_t *sw_def;
-										int32_t sc_count, sc;
-										uint8_t *sc_arr;
-										if (grown[s_idx].group_tag != 'DeLa' || !grown[s_idx].base_address)
-											continue;
-										sw_def = (uint8_t *)grown[s_idx].base_address;
-										sc_count = *(int32_t const *)(sw_def + 0x3E0);
-										sc_arr = *(uint8_t *const *)(sw_def + 0x3E4);
-										if (sc_count <= 0 || sc_count > 16 || !sc_arr)
-											continue;
-										for (sc = 0; sc < sc_count; sc++)
-										{
-											if (*(int32_t const *)(sc_arr + (size_t)sc * 0x50u + 0x0C) == list_tag_idx)
-											{
-												*(int16_t *)(sc_arr + (size_t)sc * 0x50u + 0x36) =
-													(int16_t)(*(int16_t const *)(sc_arr + (size_t)sc * 0x50u + 0x36) - lift);
-											}
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-			else
-			{
-				free(grown);
-				free(btn_def);
-				free(ustr_def);
-				free(ustr_entry);
-				free(wtext);
+				forge_pause_inject_button(
+					settings_btn_tag,
+					"LIGHTMAP..",
+					0x7779,
+					"lightmap_forge_button",
+					"pc\\pause\\lightmap_forge_button",
+					"pc\\pause\\lightmap_forge_button text",
+					0,
+					&s_lightmap_forge_btn_tag);
 			}
 		}
 	}

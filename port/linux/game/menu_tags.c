@@ -2428,26 +2428,46 @@ static void pause_campaign_grow_box(struct ui_widget_definition *widget, short s
 		}
 		piece_here = TRUE;
 		{
-			/* (bitmap_name is the lookup, not piece_bitmap: find calls it) */
-			long bitmap = find(piece_bitmap, build.menus->bitmap_count, bitmap_name);
+			long bitmap_tag = NONE;
 			short height = (short)(child_widget->bounds.y1 - child_widget->bounds.y0);
 			short frame = NONE, size;
+
+			if (build.menus && build.bitmap_tags)
+			{
+				/* (bitmap_name is the lookup, not piece_bitmap: find calls it) */
+				long bitmap = find(piece_bitmap, build.menus->bitmap_count, bitmap_name);
+				if (bitmap != NONE)
+					bitmap_tag = build.bitmap_tags[bitmap];
+			}
+			else
+			{
+				char full[128];
+				char *p;
+
+				snprintf(full, sizeof(full), "%s%s", PC_MENU_TAG_PREFIX, piece_bitmap);
+				for (p = full; *p; p++)
+				{
+					if (*p == '/')
+						*p = '\\';
+				}
+				bitmap_tag = tag_loaded(BITMAP_GROUP_TAG, full);
+			}
 
 			for (size = 0; size < (short)NUMBEROF(pause_campaign_box_heights); size++)
 			{
 				if ((short)(height + shift) == pause_campaign_box_heights[size])
 					frame = (short)((strstr(piece_bitmap, "objectives_") ? 0 : PAUSE_CAMPAIGN_BOX_FRAME) + size);
 			}
-			if (bitmap != NONE && frame != NONE)
+			if (bitmap_tag != NONE && frame != NONE)
 			{
-				struct bitmap_group *group = bitmap_group_get(build.bitmap_tags[bitmap]);
+				struct bitmap_group *group = bitmap_group_get(bitmap_tag);
 				struct bitmap_group_sequence *sequence = group ? group->sequences.address : NULL;
 
 				if (sequence && frame < group->bitmaps.count)
 				{
 					sequence->first_bitmap_index = frame;
 					sequence->bitmap_count = 1;
-					reference_set(&child_widget->background_bitmap, BITMAP_GROUP_TAG, build.bitmap_tags[bitmap]);
+					reference_set(&child_widget->background_bitmap, BITMAP_GROUP_TAG, bitmap_tag);
 					child_widget->bounds.y1 = (short)(child_widget->bounds.y0 + height + shift);
 				}
 			}
@@ -2660,6 +2680,8 @@ void menu_tags_campaign_pause_grow(short shift)
 	if (screen == NONE || shift <= 0)
 		return;
 	definition = tag_get(UI_WIDGET_DEFINITION_TAG, screen);
+	if (!definition)
+		return;
 	pause_campaign_shift_prompts(definition, shift);
 	pause_campaign_grow_box(definition, shift);
 }

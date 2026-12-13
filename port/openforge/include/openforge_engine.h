@@ -159,7 +159,8 @@ enum forge_ui_modal
 	_forge_modal_outliner,
 	_forge_modal_autosave_recovery,
 	_forge_modal_variant_tuner,
-	_forge_modal_coop_wiring
+	_forge_modal_coop_wiring,
+	_forge_modal_map_options
 };
 
 enum forge_palette_category
@@ -317,6 +318,16 @@ char const *forge_catalog_keyword_name(int keyword);
 
 #define FORGE_MAX_CATALOG_ENTRIES 3072
 
+enum forge_physics_mode
+{
+	_forge_physics_normal = 0,
+	_forge_physics_fixed  = 1,
+	_forge_physics_phased = 2,
+	NUMBER_OF_FORGE_PHYSICS_MODES = 3
+};
+
+#define FORGE_MAX_WELD_GROUPS 16
+
 /* ---------- Live Placed Instance Tracking */
 
 struct forge_live_instance
@@ -325,6 +336,7 @@ struct forge_live_instance
 	int32_t object_index;      /* Engine object datum index, or -1 if marker-only */
 	int32_t actor_index;       /* Engine AI actor datum index, or -1 */
 	int32_t edit_entry_index;  /* Index in edit_state */
+	long cached_def_index;     /* Cached engine tag datum index for this live instance, or NONE */
 	uint32_t group_tag;
 	uint8_t source_cache_id;
 	uint8_t is_ai_unit;
@@ -354,6 +366,8 @@ struct forge_live_instance
 #define OF_GRAB_OWNER_CLIENT_IDX(e) ((int)(e) - 2)
 
 	uint8_t locked;
+	uint8_t physics_mode;      /* 0 = Normal, 1 = Fixed, 2 = Phased */
+	uint8_t group_id;          /* 0 = None, 1..16 = Weld Group */
 	uint8_t net_pad;
 	int8_t net_grab_owner;     /* OF_GRAB_OWNER_NONE, _HOST, or _CLIENT(machine) */
 	uint32_t net_grab_ms;      /* Host timestamp when grab lease was acquired/refreshed */
@@ -361,6 +375,9 @@ struct forge_live_instance
 	uint16_t gametype_flags;   /* 0 = All Modes, bit0=CTF, bit1=Slayer, bit2=Oddball, bit3=KOTH, bit4=Race */
 	int16_t netgame_flag_type; /* Scenario netgame_flag type (6=tele_from, 7=tele_to, 8=hill, 2=oddball, 0=ctf) or -1 */
 	int16_t team_designator;   /* Reference/Channel ID or Team Index */
+	int16_t respawn_timer_sec; /* 0 = Default/Never, >0 = Respawn delay in seconds */
+	int16_t scenario_category; /* enum forge_scenario_block_category if default object, -1 = none */
+	int16_t scenario_block_index; /* index in scenario datum block if default object, -1 = none */
 	/* a teleporter scenery's netgame flag (netgame_flag_type 6 or 7): where it
 	stands from the object, up and turned (forge_tele_*) */
 	float tele_dz, tele_dyaw;
@@ -519,6 +536,20 @@ struct forge_runtime_state
 	int snap_point_locked;
 	float snap_lock_world_x, snap_lock_world_y, snap_lock_world_z;
 	char snap_lock_label[64];
+
+	/* Precision Nudge, Held Facing, Grab Range, Hold-to-Delete, Weld & Map Options */
+	int nudge_mode_active;
+	int nudge_step_index;       /* 0=0.01, 1=0.05, 2=0.10, 3=0.25 */
+	int nudge_rot_step_index;   /* 0=1 deg, 1=5 deg */
+	int nudge_use_camera_axes;  /* 0=World axes, 1=Camera-aligned axes */
+	int hold_to_delete_enabled; /* 0=instant, 1=hold ~0.5s */
+	float hold_to_delete_timer;
+	float grab_min_distance;    /* default 1.5f */
+	float grab_max_distance;    /* default 25.0f */
+	int held_facing_mode;       /* 0=WORLD LOCKED (default), 1=FOLLOW CAM */
+	int active_weld_group;      /* 1..16 quick weld target for Ctrl+G */
+	int map_options_cursor;
+	int clear_stock_confirm_pending;
 };
 
 enum forge_bind_action
@@ -593,8 +624,25 @@ void forge_runtime_reload_catalogs(void);
 int forge_is_multiplayer_session(void);
 int forge_catalog_entry_allowed(struct forge_catalog_entry const *entry);
 long forge_resolve_engine_tag(uint32_t group_tag, char const *tag_path, uint32_t *out_actual_group);
+long forge_append_runtime_tag_instance(long group_tag, long parent0, long parent1, char const *tag_path, void *base_address);
+int forge_validate_safe_object_tag(int32_t tag_index);
 uint32_t forge_get_base_map_tag_count(void);
+struct scenario_object_datum;
+struct tag_block;
 int forge_ui_save_copy_as(char const *new_map_name);
+int forge_ui_export_vanilla_sidecar(char const *map_name);
+void forge_set_pending_sidecar_leaf(char const *leaf);
+char const *forge_get_pending_sidecar_leaf(void);
+int forge_runtime_owns_sidecar(void);
+int forge_runtime_uses_team_starts(void);
+void forge_prespawn_load_for_map(char const *map_name);
+int forge_should_skip_scenario_object(struct scenario_object_datum const *scenario_object, struct tag_block const *palette);
+int forge_prespawn_should_skip_netgame_equipment_index(long equipment_block_index);
+int forge_validate_map_leaf(char const *leaf);
+int forge_sidecar_verify_checksum(char const *text_buf, size_t text_len);
+void forge_3d_physics_mode_apply(int32_t live_idx, uint8_t physics_mode);
+void forge_3d_weld_group_apply(int32_t live_idx, uint8_t group_id);
+void forge_clear_all_stock_objects(void);
 void forge_trigger_save_map_action(void);
 void forge_load_saved_map_state_if_present(char const *map_name);
 void forge_normalize_mcc_hud_tags(void);
@@ -944,6 +992,9 @@ int openforge_network_run_coop_sync_self_test(char *err, size_t err_cap);
 void forge_network_send_env_sync(void);
 void forge_network_send_ai_spawn(int32_t live_idx);
 int forge_network_intercept_chat_packet(long machine_index, char const *text, int is_from_client_to_host);
+void forge_network_handle_up(long machine_index, void const *entries);
+void forge_network_handle_down(void const *entries);
+void forge_network_send_extended_props(int32_t live_idx);
 void forge_network_pre_handle_object_changes(void const *entries, short count);
 void forge_network_post_handle_object_changes(void const *entries, short count);
 void forge_runtime_on_map_unload(void);
