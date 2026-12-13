@@ -246,6 +246,10 @@ static const struct config_setting config_settings[] =
 		"Apply FaberOnline custom visor tints to local Spartan visors and cards." },
 	{ "display.armor_effects", _config_boolean, "true", "HALO_COSMETICS_ARMOR_FX", _environment_value, _platform_all,
 		"Render client-side Mythic Armor Effects on local Spartans in third-person views." },
+	{ "display.weapon_skins", _config_boolean, "true", "HALO_COSMETICS_WSKINS", _environment_value, _platform_all,
+		"Apply FaberOnline Season 3 weapon skin finishes to your local weapons." },
+	{ "display.armor_skins", _config_boolean, "true", "HALO_COSMETICS_ASKINS", _environment_value, _platform_all,
+		"Apply FaberOnline Season 3 armor coatings to your local Spartan armor and first-person hands." },
 	{ "display.player_names", _config_string, "\"all\"", "HALO_PLAYER_NAMES", _environment_value, _platform_all,
 		"In multiplayer, whose names are drawn above their heads: \"all\",\n"
 		"\"allies\", \"enemies\" or \"none\". An enemy's shows only within the\n"

@@ -10,6 +10,8 @@ extern "C" {
 #define OPENFORGE_EMBLEM_FG_COUNT 196
 #define OPENFORGE_VISOR_STYLE_COUNT 16
 #define OPENFORGE_ARMOR_FX_COUNT 16
+#define OPENFORGE_WEAPON_SKIN_COUNT 16
+#define OPENFORGE_ARMOR_SKIN_COUNT 16
 
 struct openforge_faberlive_profile {
 	int signed_in;
@@ -26,6 +28,10 @@ struct openforge_faberlive_profile {
 	int armor_fx;
 	int visor_enabled;
 	int armor_fx_enabled;
+	int weapon_skin;
+	int armor_skin;
+	int weapon_skins_enabled;
+	int armor_skins_enabled;
 	char gamertag[32];
 	char clan_tag[16];
 	char country[16];

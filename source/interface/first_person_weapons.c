@@ -572,6 +572,13 @@ void first_person_weapon_draw(
 						/* port: only the posed hands receive the shield modifier (viewmodel_shield.c). */
 						viewmodel_shield_apply(render.local_player_index, unit_index,
 							first_person_interface->hands.index, model_node_matrices, unit_functions, &model_effect);
+#ifdef OPENFORGE_BUILD
+						{
+							/* port: flag first-person hands vs weapon for client-side skin shader */
+							extern void openforge_cosmetics_set_fp_hands_draw(int drawing_hands);
+							openforge_cosmetics_set_fp_hands_draw(1);
+						}
+#endif
 						render_model(
 							first_person_interface->hands.index,
 							0.0f,
@@ -586,6 +593,12 @@ void first_person_weapon_draw(
 							first_person_weapon->weapon_index,
 							0,
 							FLAG(_render_model_first_person_bit));
+#ifdef OPENFORGE_BUILD
+						{
+							extern void openforge_cosmetics_set_fp_hands_draw(int drawing_hands);
+							openforge_cosmetics_set_fp_hands_draw(0);
+						}
+#endif
 					}
 				}
 			}

@@ -540,23 +540,18 @@ static boolean local_reported_too_many_transparent_geometry_groups = FALSE;
 static boolean local_pixel_shader_dirty_flag = TRUE;
 extern boolean rasterizer_model_cortana_hack;
 #ifdef OPENFORGE_BUILD
-/* port: local player custom FaberOnline visor shader tint (port/openforge/src/openforge_cosmetics.c) */
-extern void openforge_cosmetics_apply_local_visor_shader(
+/* port: local player custom FaberOnline skin & visor shader pass (port/openforge/src/openforge_cosmetics.c) */
+extern void openforge_cosmetics_apply_local_model_skin(
 	long unique_identifier,
 	int first_person,
 	short change_color_source,
 	int has_reflection_cube,
 	float perp_brightness,
 	float par_brightness,
-	float *diffuse_r,
-	float *diffuse_g,
-	float *diffuse_b,
-	float *perp_r,
-	float *perp_g,
-	float *perp_b,
-	float *par_r,
-	float *par_g,
-	float *par_b);
+	void *diffuse_change_color_rgb,
+	void *self_illumination_rgb,
+	void *perpendicular_argb,
+	void *parallel_argb);
 #endif
 
 /* ---------- public code */
@@ -2136,8 +2131,8 @@ void _rasterizer_model_draw(
 					shader_model->model.parallel_tint_color.blue*
 					local_parameters->lighting.reflection_tint_color.blue;
 #ifdef OPENFORGE_BUILD
-				/* port: purely visual local player custom FaberOnline visor tint */
-				openforge_cosmetics_apply_local_visor_shader(
+				/* port: purely visual local player custom FaberOnline weapon/armor skin & visor tint */
+				openforge_cosmetics_apply_local_model_skin(
 					local_parameters->unique_identifier,
 					TEST_FLAG(
 						local_parameters->geometry_flags,
@@ -2146,15 +2141,10 @@ void _rasterizer_model_draw(
 					shader_model->model.reflection_cube_map.index != NONE ? 1 : 0,
 					shader_model->model.perpendicular_brightness,
 					shader_model->model.parallel_brightness,
-					&diffuse_change_color.red,
-					&diffuse_change_color.green,
-					&diffuse_change_color.blue,
-					&perpendicular.red,
-					&perpendicular.green,
-					&perpendicular.blue,
-					&parallel.red,
-					&parallel.green,
-					&parallel.blue);
+					&diffuse_change_color,
+					&self_illumination_color,
+					&perpendicular,
+					&parallel);
 #endif
 
 				vertex_constants[0].n[0] = shader_model->model.detail_map_scale;

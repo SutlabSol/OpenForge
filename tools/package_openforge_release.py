@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.16.0"
+    return "1.17.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,10 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.17.0:\n"
+        "- FaberOnline v4.4.0 & Season 3 (The Silent Foundry) Sync: bundled updated FaberOnlineLite.dll v4.4.0 (ABI v1 unchanged) with WSKIN_ID, ASKIN_ID, WSKIN_ENABLED, and ASKIN_ENABLED support across both Hub-managed and standalone Lite modes\n"
+        "- Client-Side Weapon & Armor Skin Shader Pass: applies the 16 canonical Season 3 weapon skins and 16 armor coatings purely visually to local player 0's first-person weapon, first-person hands, third-person Spartan model, and held third-person weapon with zero .map or retail netcode changes\n"
+        "- Local Scoreboard Skin Swatches & Opt-Outs: added W/A split swatch badges on the local FaberOnline scoreboard card plus display.weapon_skins (HALO_COSMETICS_WSKINS) and display.armor_skins (HALO_COSMETICS_ASKINS) settings\n\n"
         "New in v1.16.0:\n"
         "- FaberOnline v4.3.0 & FaberOnlineLite.dll v4.3.0 Sync: bundled updated v4.3.0 Lite DLL (ABI v1 unchanged) parsing FX_ID, VISOR_ENABLED, and FX_ENABLED across both Hub-managed and standalone Lite modes\n"
         "- Client-Side Mythic Armor Effects (FX_ID:0..15): renders procedural radial-glow particles anchored to your local Spartan head, spine, or aura in third-person views (line-of-sight occluded via collision_test_line, hidden in first-person <0.45u and cinematics) plus an active FX glow badge on the local scoreboard card\n"

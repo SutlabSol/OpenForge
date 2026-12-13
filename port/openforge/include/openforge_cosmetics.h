@@ -18,22 +18,18 @@ void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, sh
 void openforge_scoreboard_draw_local_row_badge(short row_x0, short row_y0, short row_x1, short row_y1, float alpha);
 void openforge_cosmetics_draw_armor_fx(void);
 int openforge_cosmetics_force_scoreboard(void);
-void openforge_cosmetics_apply_local_visor_shader(
+void openforge_cosmetics_set_fp_hands_draw(int drawing_hands);
+void openforge_cosmetics_apply_local_model_skin(
 	long unique_identifier,
 	int first_person,
 	short change_color_source,
 	int has_reflection_cube,
 	float perp_brightness,
 	float par_brightness,
-	float *diffuse_r,
-	float *diffuse_g,
-	float *diffuse_b,
-	float *perp_r,
-	float *perp_g,
-	float *perp_b,
-	float *par_r,
-	float *par_g,
-	float *par_b);
+	void *diffuse_change_color_rgb,
+	void *self_illumination_rgb,
+	void *perpendicular_argb,
+	void *parallel_argb);
 
 #ifdef __cplusplus
 }

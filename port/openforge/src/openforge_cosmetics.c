@@ -72,6 +72,10 @@ struct openforge_faberlive_profile {
 	int armor_fx;
 	int visor_enabled;
 	int armor_fx_enabled;
+	int weapon_skin;
+	int armor_skin;
+	int weapon_skins_enabled;
+	int armor_skins_enabled;
 	char gamertag[32];
 	char clan_tag[16];
 	char country[16];
@@ -184,6 +188,72 @@ static uint32_t of_blend_rgb_argb(const struct openforge_visor_style_desc *vs)
 	return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
 
+struct openforge_skin_spec {
+	short pattern; /* 0=stock, 1=matte, 2=camo, 3=alloy, 4=stripe, 5=hazard, 6=circuit, 7=mythic */
+	unsigned char hi_r, hi_g, hi_b;
+	unsigned char lo_r, lo_g, lo_b;
+	unsigned char sp_r, sp_g, sp_b;
+};
+
+static const struct openforge_skin_spec k_visor_skin_specs[16] = {
+	{ 0, 250, 204,  21, 133,  77,  14, 254, 240, 138 },
+	{ 3, 226, 232, 240,  71,  85, 105, 248, 250, 252 },
+	{ 1, 132, 169, 108,  54,  77,  41, 163, 190, 140 },
+	{ 3,  59, 130, 246,  30,  58, 138, 147, 197, 253 },
+	{ 1,  71,  85, 105,   9,  13,  22, 148, 163, 184 },
+	{ 3, 239,  68,  68, 127,  29,  29, 252, 165, 165 },
+	{ 3,  34, 197,  94,  20,  83,  45, 134, 239, 172 },
+	{ 6,  34, 211, 238,  14, 116, 144, 165, 243, 252 },
+	{ 3, 168,  85, 247,  76,  29, 149, 216, 180, 254 },
+	{ 3, 251, 146,  60, 124,  45,  18, 253, 186, 116 },
+	{ 3, 248, 250, 252, 100, 116, 139, 255, 255, 255 },
+	{ 5, 163, 230,  53,  54,  83,  20, 217, 249, 157 },
+	{ 6,  96, 165, 250,  29,  78, 216, 191, 219, 254 },
+	{ 6, 253, 224,  71, 234,  88,  12, 254, 249, 195 },
+	{ 6, 103, 232, 249,  99, 102, 241, 224, 242, 254 },
+	{ 7, 244, 114, 182,  56, 189, 248, 253, 224,  71 }
+};
+
+static const struct openforge_skin_spec k_weapon_skins[16] = {
+	{ 0, 148, 163, 184,  51,  65,  85, 203, 213, 225 },
+	{ 1, 132, 169, 108,  54,  77,  41, 163, 190, 140 },
+	{ 2, 214, 180, 124, 120,  88,  48, 238, 214, 168 },
+	{ 1, 100, 116, 139,  15,  23,  42, 148, 163, 184 },
+	{ 3, 203, 213, 225,  71,  85, 105, 248, 250, 252 },
+	{ 2, 234,  88,  12, 124,  45,  18, 251, 146,  60 },
+	{ 4, 226, 232, 240,  56, 189, 248, 240, 249, 255 },
+	{ 3, 168,  85, 247,  59,   7, 100, 216, 180, 254 },
+	{ 6,  56, 189, 248,  12,  74, 110, 125, 211, 252 },
+	{ 5, 163, 230,  53,  54,  83,  20, 190, 242, 100 },
+	{ 5, 239,  68,  68, 127,  29,  29, 250, 204,  21 },
+	{ 3, 250, 204,  21, 133,  77,  14, 254, 240, 138 },
+	{ 6, 245, 158,  11,  69,  26,   3, 103, 232, 249 },
+	{ 1,  99, 102, 241,  17,  24,  39, 165, 180, 252 },
+	{ 6, 103, 232, 249,  49,  46, 129, 224, 242, 254 },
+	{ 7, 244, 114, 182,  14, 116, 144, 253, 224,  71 }
+};
+
+static const struct openforge_skin_spec k_armor_skins[16] = {
+	{ 0, 148, 163, 184,  51,  65,  85, 203, 213, 225 },
+	{ 1, 101, 138,  76,  38,  56,  28, 163, 190, 140 },
+	{ 2, 226, 232, 240, 100, 116, 139, 255, 255, 255 },
+	{ 3,  59, 130, 246,  30,  58, 138, 147, 197, 253 },
+	{ 3, 203, 213, 225,  51,  65,  85, 248, 250, 252 },
+	{ 2, 217, 119,   6, 120,  53,  15, 253, 186, 116 },
+	{ 4, 186, 230, 253,  30,  64, 175, 240, 249, 255 },
+	{ 3, 168,  85, 247,  76,  29, 149, 233, 213, 255 },
+	{ 2,  34, 197,  94,  20,  83,  45, 134, 239, 172 },
+	{ 5, 163, 230,  53,  63,  98,  18, 217, 249, 157 },
+	{ 4, 239,  68,  68, 127,  29,  29, 252, 165, 165 },
+	{ 1,  71,  85, 105,   9,  13,  22, 148, 163, 184 },
+	{ 3, 250, 204,  21, 113,  63,  18, 254, 249, 195 },
+	{ 6,  96, 165, 250,  30,  58, 138, 191, 219, 254 },
+	{ 6, 103, 232, 249,  49,  46, 129, 224, 242, 254 },
+	{ 7, 244, 114, 182,  56, 189, 248, 253, 224,  71 }
+};
+
+static int s_fp_hands_draw = 0;
+
 static struct openforge_faberlive_profile s_prof;
 static unsigned long s_last_cos_gen = 0;
 
@@ -195,6 +265,16 @@ static int of_visors_enabled(void)
 static int of_armor_fx_enabled(void)
 {
 	return config_boolean("display.armor_effects") && s_prof.armor_fx_enabled;
+}
+
+static int of_weapon_skins_enabled(void)
+{
+	return config_boolean("display.weapon_skins") && s_prof.weapon_skins_enabled;
+}
+
+static int of_armor_skins_enabled(void)
+{
+	return config_boolean("display.armor_skins") && s_prof.armor_skins_enabled;
 }
 static unsigned long s_last_art_forget_gen = 0;
 static unsigned long s_last_sync_req_gen = 0;
@@ -871,7 +951,44 @@ void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, sh
 	}
 
 	font_index = hud_get_font_index();
-	openforge_ui_draw_str_box(0, font_index, text_x0, (short)(y0 + 5), (short)(x1 - 6), (short)(y0 + 21), 0, name_line, title_col);
+	{
+		short name_x1 = (short)(x1 - 6);
+		int show_ws = (is_online && of_weapon_skins_enabled() && s_prof.weapon_skin > 0 && s_prof.weapon_skin < 16 && card_w >= 210) ? 1 : 0;
+		int show_as = (is_online && of_armor_skins_enabled() && s_prof.armor_skin > 0 && s_prof.armor_skin < 16 && card_w >= 210) ? 1 : 0;
+		if (show_ws || show_as)
+		{
+			short sx1 = (short)(x1 - 6);
+			if (show_ws)
+			{
+				const struct openforge_skin_spec *ws = &k_weapon_skins[s_prof.weapon_skin];
+				short sx0 = (short)(sx1 - 22);
+				short sy0 = (short)(y0 + 5);
+				short sy1 = (short)(y0 + 18);
+				of_draw_rect(sx0, sy0, (short)(sx0 + 11), sy1, of_scale_argb(of_rgb_argb(ws->hi_r, ws->hi_g, ws->hi_b), alpha));
+				of_draw_rect((short)(sx0 + 11), sy0, sx1, sy1, of_scale_argb(of_rgb_argb(ws->lo_r, ws->lo_g, ws->lo_b), alpha));
+				of_draw_border(sx0, sy0, sx1, sy1, 1, of_scale_argb(of_rgb_argb(ws->sp_r, ws->sp_g, ws->sp_b), alpha));
+				of_draw_rect((short)(sx0 + 1), (short)(sy0 + 1), (short)(sx0 + 13), sy1, of_scale_argb(0x66060D18u, alpha));
+				openforge_ui_draw_str_box(0, font_index, (short)(sx0 + 2), sy0, sx1, sy1, 1, "W", of_scale_argb(0xFFF8FAFCu, alpha));
+				sx1 = (short)(sx0 - 4);
+			}
+			if (show_as)
+			{
+				const struct openforge_skin_spec *as = &k_armor_skins[s_prof.armor_skin];
+				short sx0 = (short)(sx1 - 22);
+				short sy0 = (short)(y0 + 5);
+				short sy1 = (short)(y0 + 18);
+				of_draw_rect(sx0, sy0, (short)(sx0 + 11), sy1, of_scale_argb(of_rgb_argb(as->hi_r, as->hi_g, as->hi_b), alpha));
+				of_draw_rect((short)(sx0 + 11), sy0, sx1, sy1, of_scale_argb(of_rgb_argb(as->lo_r, as->lo_g, as->lo_b), alpha));
+				of_draw_border(sx0, sy0, sx1, sy1, 1, of_scale_argb(of_rgb_argb(as->sp_r, as->sp_g, as->sp_b), alpha));
+				of_draw_rect((short)(sx0 + 1), (short)(sy0 + 1), (short)(sx0 + 13), sy1, of_scale_argb(0x66060D18u, alpha));
+				openforge_ui_draw_str_box(0, font_index, (short)(sx0 + 2), sy0, sx1, sy1, 1, "A", of_scale_argb(0xFFF8FAFCu, alpha));
+				sx1 = (short)(sx0 - 4);
+			}
+			if (sx1 < name_x1)
+				name_x1 = sx1;
+		}
+		openforge_ui_draw_str_box(0, font_index, text_x0, (short)(y0 + 5), name_x1, (short)(y0 + 21), 0, name_line, title_col);
+	}
 	{
 		short sub_x1 = (short)(x1 - 6);
 		if (is_online && of_armor_fx_enabled() && s_prof.armor_fx > 0 && s_prof.armor_fx < 16 && card_w >= 210)
@@ -944,7 +1061,8 @@ int openforge_cosmetics_force_scoreboard(void)
 		char const *vshot = getenv("OPENFORGE_VISUAL_SHOT");
 		cached = (vshot && (strcmp(vshot, "v1142_scoreboard") == 0 ||
 			strcmp(vshot, "v1150_scoreboard") == 0 ||
-			strcmp(vshot, "v1160_scoreboard") == 0)) ? 1 : 0;
+			strcmp(vshot, "v1160_scoreboard") == 0 ||
+			strcmp(vshot, "v1170_scoreboard") == 0)) ? 1 : 0;
 	}
 	return cached;
 }
@@ -1133,61 +1251,190 @@ static float of_clamp01(float v)
 	return v;
 }
 
-void openforge_cosmetics_apply_local_visor_shader(
+void openforge_cosmetics_set_fp_hands_draw(int drawing_hands)
+{
+	s_fp_hands_draw = drawing_hands ? 1 : 0;
+}
+
+void openforge_cosmetics_apply_local_model_skin(
 	long unique_identifier,
 	int first_person,
 	short change_color_source,
 	int has_reflection_cube,
 	float perp_brightness,
 	float par_brightness,
-	float *diffuse_r,
-	float *diffuse_g,
-	float *diffuse_b,
-	float *perp_r,
-	float *perp_g,
-	float *perp_b,
-	float *par_r,
-	float *par_g,
-	float *par_b)
+	void *diffuse_change_color_rgb,
+	void *self_illumination_rgb,
+	void *perpendicular_argb,
+	void *parallel_argb)
 {
-	const struct openforge_visor_style_desc *vs;
-	float hi_r, hi_g, hi_b, lo_r, lo_g, lo_b;
+	real_rgb_color *diff = (real_rgb_color *)diffuse_change_color_rgb;
+	real_rgb_color *self_illum = (real_rgb_color *)self_illumination_rgb;
+	real_argb_color *perp = (real_argb_color *)perpendicular_argb;
+	real_argb_color *para = (real_argb_color *)parallel_argb;
+	const struct openforge_skin_spec *spec = NULL;
+	float hi_r, hi_g, hi_b, lo_r, lo_g, lo_b, sp_r, sp_g, sp_b;
+	float w_diff = 0.0f, w_spec = 0.0f, glow = 0.0f;
+	int is_visor = 0;
+	int is_weapon_target = 0;
 
-	if (first_person || unique_identifier == NONE || change_color_source != 0 || !has_reflection_cube)
-		return;
-	if (perp_brightness <= 0.25f || par_brightness <= 0.25f)
+	if (!diff || !self_illum || !perp || !para)
 		return;
 
 	openforge_cosmetics_sync();
-	if (!s_prof.signed_in || !of_visors_enabled() || s_prof.visor_style <= 0 || s_prof.visor_style >= 16)
-		return;
-	if (player_control_get_unit_index(0) != unique_identifier)
+	if (!s_prof.signed_in)
 		return;
 
-	vs = of_visor_get(s_prof.visor_style);
-	hi_r = (float)vs->hi_r / 255.0f;
-	hi_g = (float)vs->hi_g / 255.0f;
-	hi_b = (float)vs->hi_b / 255.0f;
-	lo_r = (float)vs->lo_r / 255.0f;
-	lo_g = (float)vs->lo_g / 255.0f;
-	lo_b = (float)vs->lo_b / 255.0f;
+	if (first_person)
+	{
+		if (render.local_player_index != 0)
+			return;
+		if (!s_fp_hands_draw)
+		{
+			if (s_prof.weapon_skin > 0 && s_prof.weapon_skin < 16 && of_weapon_skins_enabled())
+			{
+				spec = &k_weapon_skins[s_prof.weapon_skin];
+				is_weapon_target = 1;
+			}
+		}
+		else
+		{
+			if (s_prof.armor_skin > 0 && s_prof.armor_skin < 16 && of_armor_skins_enabled())
+				spec = &k_armor_skins[s_prof.armor_skin];
+		}
+	}
+	else if (unique_identifier != NONE && player_data)
+	{
+		long local0_pi = local_player_get_player_index(0);
+		long local_unit = NONE;
+		long local_wpn = NONE;
 
-	if (diffuse_r && diffuse_g && diffuse_b)
-	{
-		*diffuse_r = of_clamp01((*diffuse_r) * (0.28f + 0.72f * hi_r));
-		*diffuse_g = of_clamp01((*diffuse_g) * (0.28f + 0.72f * hi_g));
-		*diffuse_b = of_clamp01((*diffuse_b) * (0.28f + 0.72f * hi_b));
+		if (local0_pi != NONE)
+		{
+			struct player_datum *pd = player_get(local0_pi);
+			if (pd && !pd->quit_out_of_game && pd->unit_index != NONE)
+			{
+				struct unit_datum *ud = (struct unit_datum *)object_try_and_get_and_verify_type(
+					pd->unit_index, _object_mask_unit);
+				local_unit = pd->unit_index;
+				if (ud && ud->unit.current_weapon_index >= 0 &&
+					ud->unit.current_weapon_index < MAXIMUM_WEAPONS_PER_UNIT)
+				{
+					local_wpn = ud->unit.weapon_object_indices[ud->unit.current_weapon_index];
+				}
+			}
+		}
+
+		if (unique_identifier == local_unit && local_unit != NONE)
+		{
+			if (has_reflection_cube && change_color_source == 0 &&
+				perp_brightness > 0.25f && par_brightness > 0.25f)
+			{
+				if (s_prof.visor_style > 0 && s_prof.visor_style < 16 && of_visors_enabled())
+				{
+					spec = &k_visor_skin_specs[s_prof.visor_style];
+					is_visor = 1;
+				}
+			}
+			else
+			{
+				if (s_prof.armor_skin > 0 && s_prof.armor_skin < 16 && of_armor_skins_enabled())
+					spec = &k_armor_skins[s_prof.armor_skin];
+			}
+		}
+		else if (unique_identifier == local_wpn && local_wpn != NONE)
+		{
+			if (s_prof.weapon_skin > 0 && s_prof.weapon_skin < 16 && of_weapon_skins_enabled())
+			{
+				spec = &k_weapon_skins[s_prof.weapon_skin];
+				is_weapon_target = 1;
+			}
+		}
 	}
-	if (perp_r && perp_g && perp_b)
+
+	if (!spec)
+		return;
+
+	hi_r = (float)spec->hi_r * (1.0f / 255.0f);
+	hi_g = (float)spec->hi_g * (1.0f / 255.0f);
+	hi_b = (float)spec->hi_b * (1.0f / 255.0f);
+	lo_r = (float)spec->lo_r * (1.0f / 255.0f);
+	lo_g = (float)spec->lo_g * (1.0f / 255.0f);
+	lo_b = (float)spec->lo_b * (1.0f / 255.0f);
+	sp_r = (float)spec->sp_r * (1.0f / 255.0f);
+	sp_g = (float)spec->sp_g * (1.0f / 255.0f);
+	sp_b = (float)spec->sp_b * (1.0f / 255.0f);
+
+	if (spec->pattern == 7)
 	{
-		*perp_r = of_clamp01(hi_r);
-		*perp_g = of_clamp01(hi_g);
-		*perp_b = of_clamp01(hi_b);
+		real ph = (real)(system_milliseconds() % 60000UL) * 0.0022f;
+		real s_mix = 0.5f + 0.5f * sine(ph);
+		hi_r = of_clamp01(hi_r * (1.0f - s_mix) + sp_r * s_mix);
+		hi_g = of_clamp01(hi_g * (1.0f - s_mix) + lo_g * s_mix);
+		hi_b = of_clamp01(hi_b * (1.0f - s_mix) + lo_b * s_mix);
 	}
-	if (par_r && par_g && par_b)
+
+	if (is_visor)
 	{
-		*par_r = of_clamp01(lo_r * 1.15f + 0.12f * hi_r);
-		*par_g = of_clamp01(lo_g * 1.15f + 0.12f * hi_g);
-		*par_b = of_clamp01(lo_b * 1.15f + 0.12f * hi_b);
+		w_diff = 0.0f;
+		w_spec = 0.85f;
+		glow = (spec->pattern >= 6) ? 0.14f : 0.04f;
+	}
+	else if (spec->pattern == 1)
+	{
+		w_diff = 0.62f;
+		w_spec = 0.30f;
+		glow = 0.0f;
+	}
+	else if (spec->pattern == 3)
+	{
+		w_diff = 0.52f;
+		w_spec = 0.78f;
+		glow = 0.02f;
+	}
+	else if (spec->pattern >= 6)
+	{
+		real pulse = 0.55f + 0.45f * sine((real)(system_milliseconds() % 60000UL) * 0.0035f);
+		w_diff = 0.58f;
+		w_spec = 0.82f;
+		glow = 0.12f * pulse;
+	}
+	else
+	{
+		w_diff = 0.58f;
+		w_spec = 0.55f;
+		glow = (spec->pattern == 5) ? 0.06f : 0.0f;
+	}
+
+	if (w_diff > 0.0f && (change_color_source > 0 || first_person || is_weapon_target))
+	{
+		float dr = hi_r * 0.72f + lo_r * 0.28f;
+		float dg = hi_g * 0.72f + lo_g * 0.28f;
+		float db = hi_b * 0.72f + lo_b * 0.28f;
+		diff->red   = of_clamp01(diff->red   * (1.0f - w_diff) + dr * w_diff);
+		diff->green = of_clamp01(diff->green * (1.0f - w_diff) + dg * w_diff);
+		diff->blue  = of_clamp01(diff->blue  * (1.0f - w_diff) + db * w_diff);
+	}
+
+	if (has_reflection_cube && w_spec > 0.0f)
+	{
+		perp->red   = of_clamp01(perp->red   * (1.0f - w_spec) + hi_r * w_spec);
+		perp->green = of_clamp01(perp->green * (1.0f - w_spec) + hi_g * w_spec);
+		perp->blue  = of_clamp01(perp->blue  * (1.0f - w_spec) + hi_b * w_spec);
+		para->red   = of_clamp01(para->red   * (1.0f - w_spec) + sp_r * w_spec);
+		para->green = of_clamp01(para->green * (1.0f - w_spec) + sp_g * w_spec);
+		para->blue  = of_clamp01(para->blue  * (1.0f - w_spec) + sp_b * w_spec);
+		if (spec->pattern == 3 || is_visor)
+		{
+			perp->alpha = of_clamp01(perp->alpha * 1.15f + 0.08f);
+			para->alpha = of_clamp01(para->alpha * 1.15f + 0.08f);
+		}
+	}
+
+	if (glow > 0.0f)
+	{
+		self_illum->red   = of_clamp01(self_illum->red   + sp_r * glow);
+		self_illum->green = of_clamp01(self_illum->green + sp_g * glow);
+		self_illum->blue  = of_clamp01(self_illum->blue  + sp_b * glow);
 	}
 }

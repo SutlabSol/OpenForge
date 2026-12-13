@@ -46,6 +46,10 @@ static int s_last_fl_visor_style = 0;
 static int s_last_fl_armor_fx = 0;
 static int s_last_fl_visor_enabled = 1;
 static int s_last_fl_armor_fx_enabled = 1;
+static int s_last_fl_weapon_skin = 0;
+static int s_last_fl_armor_skin = 0;
+static int s_last_fl_weapon_skins_enabled = 1;
+static int s_last_fl_armor_skins_enabled = 1;
 static FILETIME s_last_hub_cosmetics_mtime;
 static int s_last_hub_cosmetics_valid = 0;
 static ULONGLONG s_last_hub_check_ms = 0;
@@ -247,6 +251,10 @@ void openforge_faberlive_init(void)
 	s_last_fl_armor_fx = 0;
 	s_last_fl_visor_enabled = 1;
 	s_last_fl_armor_fx_enabled = 1;
+	s_last_fl_weapon_skin = 0;
+	s_last_fl_armor_skin = 0;
+	s_last_fl_weapon_skins_enabled = 1;
+	s_last_fl_armor_skins_enabled = 1;
 	s_last_hub_cosmetics_valid = 0;
 	memset(&cb, 0, sizeof(cb));
 	cb.on_toast = of_fl_on_toast;
@@ -264,6 +272,10 @@ void openforge_faberlive_init(void)
 			s_last_fl_armor_fx = of_query_lite_int_cosmetic("armor_fx", 0, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
 			s_last_fl_visor_enabled = of_query_lite_int_cosmetic("visor_enabled", 1, 0, 1);
 			s_last_fl_armor_fx_enabled = of_query_lite_int_cosmetic("armor_fx_enabled", 1, 0, 1);
+			s_last_fl_weapon_skin = of_query_lite_int_cosmetic("weapon_skin", 0, 0, OPENFORGE_WEAPON_SKIN_COUNT - 1);
+			s_last_fl_armor_skin = of_query_lite_int_cosmetic("armor_skin", 0, 0, OPENFORGE_ARMOR_SKIN_COUNT - 1);
+			s_last_fl_weapon_skins_enabled = of_query_lite_int_cosmetic("weapon_skins_enabled", 1, 0, 1);
+			s_last_fl_armor_skins_enabled = of_query_lite_int_cosmetic("armor_skins_enabled", 1, 0, 1);
 			if (fl_loader_get_profile(&prof))
 			{
 				s_last_fl_prof = prof;
@@ -317,9 +329,15 @@ void openforge_faberlive_poll(void)
 		int cur_fx = of_query_lite_int_cosmetic("armor_fx", 0, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
 		int cur_ve = of_query_lite_int_cosmetic("visor_enabled", 1, 0, 1);
 		int cur_fxe = of_query_lite_int_cosmetic("armor_fx_enabled", 1, 0, 1);
+		int cur_ws = of_query_lite_int_cosmetic("weapon_skin", 0, 0, OPENFORGE_WEAPON_SKIN_COUNT - 1);
+		int cur_as = of_query_lite_int_cosmetic("armor_skin", 0, 0, OPENFORGE_ARMOR_SKIN_COUNT - 1);
+		int cur_wse = of_query_lite_int_cosmetic("weapon_skins_enabled", 1, 0, 1);
+		int cur_ase = of_query_lite_int_cosmetic("armor_skins_enabled", 1, 0, 1);
 		if (!s_last_fl_prof_valid || of_profile_changed(&s_last_fl_prof, &prof) ||
 			cur_vs != s_last_fl_visor_style || cur_fx != s_last_fl_armor_fx ||
-			cur_ve != s_last_fl_visor_enabled || cur_fxe != s_last_fl_armor_fx_enabled)
+			cur_ve != s_last_fl_visor_enabled || cur_fxe != s_last_fl_armor_fx_enabled ||
+			cur_ws != s_last_fl_weapon_skin || cur_as != s_last_fl_armor_skin ||
+			cur_wse != s_last_fl_weapon_skins_enabled || cur_ase != s_last_fl_armor_skins_enabled)
 		{
 			s_last_fl_prof = prof;
 			s_last_fl_prof_valid = 1;
@@ -327,6 +345,10 @@ void openforge_faberlive_poll(void)
 			s_last_fl_armor_fx = cur_fx;
 			s_last_fl_visor_enabled = cur_ve;
 			s_last_fl_armor_fx_enabled = cur_fxe;
+			s_last_fl_weapon_skin = cur_ws;
+			s_last_fl_armor_skin = cur_as;
+			s_last_fl_weapon_skins_enabled = cur_wse;
+			s_last_fl_armor_skins_enabled = cur_ase;
 			InterlockedIncrement(&s_cosmetics_gen);
 			if (prof.signed_in && !prof.offline)
 				openforge_faberlive_request_cosmetics_sync(prof.nameplate);
@@ -448,6 +470,42 @@ static int of_read_hub_cosmetics_file(struct openforge_faberlive_profile *out)
 				got_cos = 1;
 			}
 		}
+		else if (strncmp(line, "WSKIN_ID:", 9) == 0)
+		{
+			int ws = 0;
+			if (sscanf(line + 9, "%d", &ws) == 1)
+			{
+				out->weapon_skin = of_clamp_int(ws, 0, OPENFORGE_WEAPON_SKIN_COUNT - 1);
+				got_cos = 1;
+			}
+		}
+		else if (strncmp(line, "ASKIN_ID:", 9) == 0)
+		{
+			int as = 0;
+			if (sscanf(line + 9, "%d", &as) == 1)
+			{
+				out->armor_skin = of_clamp_int(as, 0, OPENFORGE_ARMOR_SKIN_COUNT - 1);
+				got_cos = 1;
+			}
+		}
+		else if (strncmp(line, "WSKIN_ENABLED:", 14) == 0)
+		{
+			int wse = 1;
+			if (sscanf(line + 14, "%d", &wse) == 1)
+			{
+				out->weapon_skins_enabled = (wse != 0) ? 1 : 0;
+				got_cos = 1;
+			}
+		}
+		else if (strncmp(line, "ASKIN_ENABLED:", 14) == 0)
+		{
+			int ase = 1;
+			if (sscanf(line + 14, "%d", &ase) == 1)
+			{
+				out->armor_skins_enabled = (ase != 0) ? 1 : 0;
+				got_cos = 1;
+			}
+		}
 		else if (strncmp(line, "COUNTRY:", 8) == 0)
 		{
 			of_copy_str(out->country, sizeof(out->country), line + 8);
@@ -470,6 +528,8 @@ int openforge_faberlive_get_profile(struct openforge_faberlive_profile *out)
 	memset(out, 0, sizeof(*out));
 	out->visor_enabled = 1;
 	out->armor_fx_enabled = 1;
+	out->weapon_skins_enabled = 1;
+	out->armor_skins_enabled = 1;
 	out->hub_managed = fl_loader_is_hub_managed() ? 1 : 0;
 	out->ready = (s_fl_initialized && fl_loader_is_ready()) ? 1 : 0;
 
@@ -501,6 +561,10 @@ int openforge_faberlive_get_profile(struct openforge_faberlive_profile *out)
 		out->armor_fx = of_query_lite_int_cosmetic("armor_fx", 0, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
 		out->visor_enabled = of_query_lite_int_cosmetic("visor_enabled", 1, 0, 1);
 		out->armor_fx_enabled = of_query_lite_int_cosmetic("armor_fx_enabled", 1, 0, 1);
+		out->weapon_skin = of_query_lite_int_cosmetic("weapon_skin", 0, 0, OPENFORGE_WEAPON_SKIN_COUNT - 1);
+		out->armor_skin = of_query_lite_int_cosmetic("armor_skin", 0, 0, OPENFORGE_ARMOR_SKIN_COUNT - 1);
+		out->weapon_skins_enabled = of_query_lite_int_cosmetic("weapon_skins_enabled", 1, 0, 1);
+		out->armor_skins_enabled = of_query_lite_int_cosmetic("armor_skins_enabled", 1, 0, 1);
 		of_copy_str(out->gamertag, sizeof(out->gamertag), prof.gamertag);
 		of_copy_str(out->clan_tag, sizeof(out->clan_tag), prof.clan_tag);
 		return 1;
