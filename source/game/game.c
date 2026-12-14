@@ -720,6 +720,11 @@ void game_initialize_for_new_map(
 	hs_initialize_for_new_map();
 	recorded_animations_initialize_for_new_map();
 	cheats_initialize_for_new_map();
+	/* port: pre-resolve Spartan/Sangheili armor models before rendering (port/linux/game/faber_armor.c) */
+	{
+		extern void faber_armor_on_map_load(void);
+		faber_armor_on_map_load();
+	}
 
 	game_globals->active = TRUE;
 	objects_place();

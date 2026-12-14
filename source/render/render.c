@@ -437,6 +437,16 @@ static void render_window(
 				rasterizer_camera->viewport_bounds.x1,
 				rasterizer_camera->viewport_bounds.y1);
 		}
+#ifdef OPENFORGE_BUILD
+		/* port: procedural Halo 3-style Monitor/Sentinel optical visor HUD behind all HUD & menus */
+		if (rasterizer_target == _render_target_primary)
+		{
+			extern void openforge_monitor_hud_render(short width, short height);
+			openforge_monitor_hud_render(
+				(short)(rasterizer_camera->viewport_bounds.x1 - rasterizer_camera->viewport_bounds.x0),
+				(short)(rasterizer_camera->viewport_bounds.y1 - rasterizer_camera->viewport_bounds.y0));
+		}
+#endif
 		interface_draw_screen();
 		rasterizer_screen_flash();
 		/* port: the view's menus centred in it (a quarter's are 320 wide) */

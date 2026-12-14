@@ -51,9 +51,19 @@ static int s_last_fl_weapon_skin = 0;
 static int s_last_fl_armor_skin = 0;
 static int s_last_fl_weapon_skins_enabled = 1;
 static int s_last_fl_armor_skins_enabled = 1;
+static int s_last_fl_np_corner = 0;
+static char s_last_fl_armor_line[96] = "";
+static ULONGLONG s_last_corner_check_ms = 0;
 static FILETIME s_last_hub_cosmetics_mtime;
 static int s_last_hub_cosmetics_valid = 0;
 static ULONGLONG s_last_hub_check_ms = 0;
+static CRITICAL_SECTION s_lobby_armor_cs;
+static int s_lobby_cs_init = 0;
+static volatile LONG s_lobby_in_flight = 0;
+static HANDLE s_lobby_thread = NULL;
+static char s_lobby_req_csv[512] = "";
+static int s_lobby_resp_ready = 0;
+static char s_lobby_resp_buf[4096] = "";
 
 static int of_clamp_int(int v, int lo, int hi)
 {
@@ -66,16 +76,41 @@ static int of_clamp_int(int v, int lo, int hi)
 
 static int of_resolve_hub_cosmetics_file(char *out, size_t cap)
 {
+	char const *mode;
 	char const *cf;
 	char const *local;
+	char buf[MAX_PATH];
 
 	if (!out || cap == 0)
 		return 0;
 	out[0] = '\0';
+	mode = getenv("HALO_SUITE_MODE");
+	if (mode && mode[0] &&
+		strcmp(mode, "faberce") != 0 &&
+		strcmp(mode, "openforge") != 0 &&
+		strcmp(mode, "spv3") != 0)
+	{
+		return 0;
+	}
 	cf = getenv("HALO_FABER_COSMETICS_FILE");
 	if (cf && cf[0])
 	{
 		snprintf(out, cap, "%s", cf);
+		return 1;
+	}
+	if (s_fl_initialized && !fl_loader_is_hub_managed() && fl_loader_is_ready())
+	{
+		buf[0] = '\0';
+		if (fl_loader_get_extra_cosmetic("cosmetics_file", buf, sizeof(buf)) && buf[0])
+		{
+			snprintf(out, cap, "%s", buf);
+			return 1;
+		}
+	}
+	if (GetFileAttributesA("..\\FaberLive_data") != INVALID_FILE_ATTRIBUTES ||
+		GetFileAttributesA("..\\..\\FaberSuite.exe") != INVALID_FILE_ATTRIBUTES)
+	{
+		snprintf(out, cap, "..\\FaberLive_data\\faberce_cosmetics.txt");
 		return 1;
 	}
 	local = getenv("LOCALAPPDATA");
@@ -85,6 +120,113 @@ static int of_resolve_hub_cosmetics_file(char *out, size_t cap)
 		return 1;
 	}
 	return 0;
+}
+
+static void of_ensure_parent_dir(char const *filepath)
+{
+	char tmp[MAX_PATH];
+	size_t i;
+
+	if (!filepath || !filepath[0])
+		return;
+	snprintf(tmp, sizeof(tmp), "%s", filepath);
+	for (i = 0; tmp[i]; i++)
+	{
+		if ((tmp[i] == '\\' || tmp[i] == '/') && i > 0)
+		{
+			char saved = tmp[i];
+			if (i == 2 && tmp[1] == ':')
+				continue;
+			tmp[i] = '\0';
+			CreateDirectoryA(tmp, NULL);
+			tmp[i] = saved;
+		}
+	}
+}
+
+static int of_query_lite_armor_line(char *out, size_t cap)
+{
+	char buf[96];
+	char rbuf[64];
+	int has_any = 0;
+	int sp = 0, ep = 0, spp = 0, pc = 10, sc = 5, vc = 5;
+	int rp[8];
+	int i;
+
+	if (!out || cap == 0)
+		return 0;
+	out[0] = '\0';
+	if (!s_fl_initialized || fl_loader_is_hub_managed() || !fl_loader_is_ready())
+		return 0;
+
+	buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_line", buf, sizeof(buf)) &&
+		strncmp(buf, "ARMOR:", 6) == 0)
+	{
+		snprintf(out, cap, "%s", buf);
+		return 1;
+	}
+
+	memset(rp, 0, sizeof(rp));
+	buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_species", buf, sizeof(buf)) && buf[0])
+	{
+		sp = of_clamp_int(atoi(buf), 0, 1);
+		has_any = 1;
+	}
+	buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("elite_preset", buf, sizeof(buf)) && buf[0])
+	{
+		ep = of_clamp_int(atoi(buf), 0, 4);
+		has_any = 1;
+	}
+	buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("spartan_preset", buf, sizeof(buf)) && buf[0])
+	{
+		spp = of_clamp_int(atoi(buf), 0, 4);
+		has_any = 1;
+	}
+	buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_primary_color", buf, sizeof(buf)) && buf[0])
+	{
+		pc = of_clamp_int(atoi(buf), 0, 17);
+		has_any = 1;
+	}
+	buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_secondary_color", buf, sizeof(buf)) && buf[0])
+	{
+		sc = of_clamp_int(atoi(buf), 0, 17);
+		has_any = 1;
+	}
+	buf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_visor_color", buf, sizeof(buf)) && buf[0])
+	{
+		vc = of_clamp_int(atoi(buf), 0, 17);
+		has_any = 1;
+	}
+	rbuf[0] = '\0';
+	if (fl_loader_get_extra_cosmetic("armor_regions", rbuf, sizeof(rbuf)) && rbuf[0])
+	{
+		char *tok;
+		i = 0;
+		has_any = 1;
+		for (tok = rbuf; *tok && i < 8; )
+		{
+			while (*tok && !isdigit((unsigned char)*tok) && *tok != '-')
+				tok++;
+			if (!*tok)
+				break;
+			rp[i++] = of_clamp_int(atoi(tok), 0, 15);
+			while (*tok && (isdigit((unsigned char)*tok) || *tok == '-'))
+				tok++;
+		}
+	}
+	if (!has_any)
+		return 0;
+	snprintf(out, cap, "ARMOR:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d",
+		sp, ep, spp, pc, sc, vc,
+		rp[0], rp[1], rp[2], rp[3], rp[4], rp[5], rp[6], rp[7]);
+	return 1;
 }
 
 static int of_query_lite_int_cosmetic(const char *key, int def_val, int lo, int hi)
@@ -256,7 +398,20 @@ void openforge_faberlive_init(void)
 	s_last_fl_armor_skin = 0;
 	s_last_fl_weapon_skins_enabled = 1;
 	s_last_fl_armor_skins_enabled = 1;
+	s_last_fl_np_corner = 0;
+	s_last_fl_armor_line[0] = '\0';
+	s_last_corner_check_ms = 0;
 	s_last_hub_cosmetics_valid = 0;
+	if (!s_lobby_cs_init)
+	{
+		InitializeCriticalSection(&s_lobby_armor_cs);
+		s_lobby_cs_init = 1;
+	}
+	s_lobby_in_flight = 0;
+	s_lobby_thread = NULL;
+	s_lobby_req_csv[0] = '\0';
+	s_lobby_resp_ready = 0;
+	s_lobby_resp_buf[0] = '\0';
 	memset(&cb, 0, sizeof(cb));
 	cb.on_toast = of_fl_on_toast;
 	cb.on_cosmetics_updated = of_fl_on_cosmetics_updated;
@@ -277,6 +432,7 @@ void openforge_faberlive_init(void)
 			s_last_fl_armor_skin = of_query_lite_int_cosmetic("armor_skin", 0, 0, OPENFORGE_ARMOR_SKIN_COUNT - 1);
 			s_last_fl_weapon_skins_enabled = of_query_lite_int_cosmetic("weapon_skins_enabled", 1, 0, 1);
 			s_last_fl_armor_skins_enabled = of_query_lite_int_cosmetic("armor_skins_enabled", 1, 0, 1);
+			of_query_lite_armor_line(s_last_fl_armor_line, sizeof(s_last_fl_armor_line));
 			if (fl_loader_get_profile(&prof))
 			{
 				s_last_fl_prof = prof;
@@ -293,6 +449,35 @@ void openforge_faberlive_init(void)
 	atexit(openforge_faberlive_shutdown);
 }
 
+static void of_trim_eol(char *s);
+
+static int of_read_cosmetics_corner(void)
+{
+	char cf[MAX_PATH];
+	FILE *f;
+	char line[256];
+	int corner = 0;
+
+	if (!of_resolve_hub_cosmetics_file(cf, sizeof(cf)))
+		return 0;
+	f = fopen(cf, "rb");
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+	{
+		of_trim_eol(line);
+		if (strncmp(line, "NAMEPLATE_CORNER:", 17) == 0)
+		{
+			int c = 0;
+			if (sscanf(line + 17, "%d", &c) == 1)
+				corner = of_clamp_int(c, 0, 3);
+			break;
+		}
+	}
+	fclose(f);
+	return corner;
+}
+
 void openforge_faberlive_poll(void)
 {
 	struct fl_profile_view prof;
@@ -300,15 +485,14 @@ void openforge_faberlive_poll(void)
 	if (!s_fl_initialized)
 		return;
 	fl_loader_poll();
-	if (fl_loader_is_hub_managed())
 	{
-		ULONGLONG now = GetTickCount64();
-		if (now - s_last_hub_check_ms >= 500)
+		ULONGLONG now_cf = GetTickCount64();
+		if (now_cf - s_last_hub_check_ms >= 500)
 		{
 			char cf[MAX_PATH];
 			WIN32_FILE_ATTRIBUTE_DATA fad;
 
-			s_last_hub_check_ms = now;
+			s_last_hub_check_ms = now_cf;
 			if (of_resolve_hub_cosmetics_file(cf, sizeof(cf)) &&
 				GetFileAttributesExA(cf, GetFileExInfoStandard, &fad))
 			{
@@ -322,10 +506,12 @@ void openforge_faberlive_poll(void)
 				}
 			}
 		}
-		return;
 	}
+	if (fl_loader_is_hub_managed())
+		return;
 	if (fl_loader_is_ready() && fl_loader_get_profile(&prof))
 	{
+		ULONGLONG now = GetTickCount64();
 		int cur_vs = of_query_lite_int_cosmetic("visor_style", 0, 0, OPENFORGE_VISOR_STYLE_COUNT - 1);
 		int cur_fx = of_query_lite_int_cosmetic("armor_fx", 0, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
 		int cur_ve = of_query_lite_int_cosmetic("visor_enabled", 1, 0, 1);
@@ -334,11 +520,22 @@ void openforge_faberlive_poll(void)
 		int cur_as = of_query_lite_int_cosmetic("armor_skin", 0, 0, OPENFORGE_ARMOR_SKIN_COUNT - 1);
 		int cur_wse = of_query_lite_int_cosmetic("weapon_skins_enabled", 1, 0, 1);
 		int cur_ase = of_query_lite_int_cosmetic("armor_skins_enabled", 1, 0, 1);
+		char cur_armor[96];
+		int cur_corner = s_last_fl_np_corner;
+		cur_armor[0] = '\0';
+		of_query_lite_armor_line(cur_armor, sizeof(cur_armor));
+		if (now - s_last_corner_check_ms >= 500)
+		{
+			s_last_corner_check_ms = now;
+			cur_corner = of_read_cosmetics_corner();
+		}
 		if (!s_last_fl_prof_valid || of_profile_changed(&s_last_fl_prof, &prof) ||
 			cur_vs != s_last_fl_visor_style || cur_fx != s_last_fl_armor_fx ||
 			cur_ve != s_last_fl_visor_enabled || cur_fxe != s_last_fl_armor_fx_enabled ||
 			cur_ws != s_last_fl_weapon_skin || cur_as != s_last_fl_armor_skin ||
-			cur_wse != s_last_fl_weapon_skins_enabled || cur_ase != s_last_fl_armor_skins_enabled)
+			cur_wse != s_last_fl_weapon_skins_enabled || cur_ase != s_last_fl_armor_skins_enabled ||
+			cur_corner != s_last_fl_np_corner ||
+			strcmp(cur_armor, s_last_fl_armor_line) != 0)
 		{
 			s_last_fl_prof = prof;
 			s_last_fl_prof_valid = 1;
@@ -350,6 +547,8 @@ void openforge_faberlive_poll(void)
 			s_last_fl_armor_skin = cur_as;
 			s_last_fl_weapon_skins_enabled = cur_wse;
 			s_last_fl_armor_skins_enabled = cur_ase;
+			s_last_fl_np_corner = cur_corner;
+			of_copy_str(s_last_fl_armor_line, sizeof(s_last_fl_armor_line), cur_armor);
 			InterlockedIncrement(&s_cosmetics_gen);
 			if (prof.signed_in && !prof.offline)
 				openforge_faberlive_request_cosmetics_sync(prof.nameplate);
@@ -360,6 +559,7 @@ void openforge_faberlive_poll(void)
 void openforge_faberlive_shutdown(void)
 {
 	HANDLE th;
+	HANDLE lth;
 	int safe_to_unload = 1;
 
 	if (!s_fl_initialized)
@@ -373,6 +573,19 @@ void openforge_faberlive_shutdown(void)
 		if (wr != WAIT_OBJECT_0)
 			safe_to_unload = 0;
 		CloseHandle(th);
+	}
+	lth = (HANDLE)InterlockedExchangePointer((PVOID *)&s_lobby_thread, NULL);
+	if (lth)
+	{
+		DWORD wr = WaitForSingleObject(lth, 2500);
+		if (wr != WAIT_OBJECT_0)
+			safe_to_unload = 0;
+		CloseHandle(lth);
+	}
+	if (s_lobby_cs_init)
+	{
+		DeleteCriticalSection(&s_lobby_armor_cs);
+		s_lobby_cs_init = 0;
 	}
 	s_fl_initialized = 0;
 	if (safe_to_unload)
@@ -519,6 +732,21 @@ static int of_read_hub_cosmetics_file(struct openforge_faberlive_profile *out)
 		{
 			of_copy_str(out->clan_tag, sizeof(out->clan_tag), line + 5);
 		}
+		else if (strncmp(line, "NAMEPLATE_CORNER:", 17) == 0)
+		{
+			int c = 0;
+			if (sscanf(line + 17, "%d", &c) == 1)
+			{
+				out->nameplate_corner = of_clamp_int(c, 0, 3);
+				got_cos = 1;
+			}
+		}
+		else if (strncmp(line, "ARMOR:", 6) == 0)
+		{
+			of_copy_str(out->armor_line, sizeof(out->armor_line), line);
+			out->has_armor = 1;
+			got_cos = 1;
+		}
 	}
 	fclose(f);
 	return got_cos;
@@ -527,6 +755,7 @@ static int of_read_hub_cosmetics_file(struct openforge_faberlive_profile *out)
 int openforge_faberlive_get_profile(struct openforge_faberlive_profile *out)
 {
 	struct fl_profile_view prof;
+	struct openforge_faberlive_profile file_prof;
 
 	if (!out)
 		return 0;
@@ -552,29 +781,499 @@ int openforge_faberlive_get_profile(struct openforge_faberlive_profile *out)
 		return out->signed_in;
 	}
 
+	memset(&file_prof, 0, sizeof(file_prof));
+	file_prof.visor_enabled = 1;
+	file_prof.armor_fx_enabled = 1;
+	file_prof.weapon_skins_enabled = 1;
+	file_prof.armor_skins_enabled = 1;
+	of_read_hub_cosmetics_file(&file_prof);
+
 	if (out->ready && fl_loader_get_profile(&prof) && prof.signed_in && !prof.offline && prof.gamertag[0])
 	{
 		out->signed_in = 1;
 		out->nameplate = prof.nameplate < 0 ? 0 : prof.nameplate;
+		out->nameplate_corner = of_read_cosmetics_corner();
 		out->fg = of_clamp_int(prof.fg, 0, OPENFORGE_EMBLEM_FG_COUNT - 1);
 		out->bg = of_clamp_int(prof.bg, 0, 15);
 		out->secondary_layer = prof.secondary_layer ? 1 : 0;
 		out->primary_color = of_clamp_int(prof.primary_color, 0, 17);
 		out->secondary_color = of_clamp_int(prof.secondary_color, 0, 17);
 		out->background_color = of_clamp_int(prof.background_color, 0, 17);
-		out->visor_style = of_query_lite_int_cosmetic("visor_style", 0, 0, OPENFORGE_VISOR_STYLE_COUNT - 1);
-		out->armor_fx = of_query_lite_int_cosmetic("armor_fx", 0, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
-		out->visor_enabled = of_query_lite_int_cosmetic("visor_enabled", 1, 0, 1);
-		out->armor_fx_enabled = of_query_lite_int_cosmetic("armor_fx_enabled", 1, 0, 1);
-		out->weapon_skin = of_query_lite_int_cosmetic("weapon_skin", 0, 0, OPENFORGE_WEAPON_SKIN_COUNT - 1);
-		out->armor_skin = of_query_lite_int_cosmetic("armor_skin", 0, 0, OPENFORGE_ARMOR_SKIN_COUNT - 1);
-		out->weapon_skins_enabled = of_query_lite_int_cosmetic("weapon_skins_enabled", 1, 0, 1);
-		out->armor_skins_enabled = of_query_lite_int_cosmetic("armor_skins_enabled", 1, 0, 1);
+		out->visor_style = of_query_lite_int_cosmetic("visor_style", file_prof.visor_style, 0, OPENFORGE_VISOR_STYLE_COUNT - 1);
+		out->armor_fx = of_query_lite_int_cosmetic("armor_fx", file_prof.armor_fx, 0, OPENFORGE_ARMOR_FX_COUNT - 1);
+		out->visor_enabled = of_query_lite_int_cosmetic("visor_enabled", file_prof.visor_enabled, 0, 1);
+		out->armor_fx_enabled = of_query_lite_int_cosmetic("armor_fx_enabled", file_prof.armor_fx_enabled, 0, 1);
+		out->weapon_skin = of_query_lite_int_cosmetic("weapon_skin", file_prof.weapon_skin, 0, OPENFORGE_WEAPON_SKIN_COUNT - 1);
+		out->armor_skin = of_query_lite_int_cosmetic("armor_skin", file_prof.armor_skin, 0, OPENFORGE_ARMOR_SKIN_COUNT - 1);
+		out->weapon_skins_enabled = of_query_lite_int_cosmetic("weapon_skins_enabled", file_prof.weapon_skins_enabled, 0, 1);
+		out->armor_skins_enabled = of_query_lite_int_cosmetic("armor_skins_enabled", file_prof.armor_skins_enabled, 0, 1);
+		if (of_query_lite_armor_line(out->armor_line, sizeof(out->armor_line)))
+		{
+			out->has_armor = 1;
+		}
+		else if (file_prof.has_armor)
+		{
+			of_copy_str(out->armor_line, sizeof(out->armor_line), file_prof.armor_line);
+			out->has_armor = 1;
+		}
 		of_copy_str(out->gamertag, sizeof(out->gamertag), prof.gamertag);
 		of_copy_str(out->clan_tag, sizeof(out->clan_tag), prof.clan_tag);
 		return 1;
 	}
+
+	/* Offline / Lite-DLL-absent fallback: preserve local/shared cosmetics.txt ARMOR: */
+	if (file_prof.has_armor)
+	{
+		of_copy_str(out->armor_line, sizeof(out->armor_line), file_prof.armor_line);
+		out->has_armor = 1;
+	}
 	return 0;
+}
+
+int openforge_faberlive_get_armor_line(char *out_buf, size_t cap)
+{
+	struct openforge_faberlive_profile prof;
+
+	if (!out_buf || cap == 0)
+		return 0;
+	out_buf[0] = '\0';
+	openforge_faberlive_get_profile(&prof);
+	if (prof.has_armor && prof.armor_line[0])
+	{
+		snprintf(out_buf, cap, "%s", prof.armor_line);
+		return 1;
+	}
+	return 0;
+}
+
+int openforge_faberlive_set_local_armor(char const *armor_line)
+{
+	char cf[MAX_PATH];
+	FILE *rf;
+	FILE *wf;
+	char *preserved = NULL;
+	size_t plen = 0;
+	size_t pcap = 0;
+	char line[256];
+	int wrote = 0;
+
+	if (!armor_line || strncmp(armor_line, "ARMOR:", 6) != 0)
+		return 0;
+
+	of_copy_str(s_last_fl_armor_line, sizeof(s_last_fl_armor_line), armor_line);
+	if (s_fl_initialized && !fl_loader_is_hub_managed() && fl_loader_is_ready())
+		fl_loader_set_local_armor(armor_line);
+
+	if (of_resolve_hub_cosmetics_file(cf, sizeof(cf)))
+	{
+		of_ensure_parent_dir(cf);
+		rf = fopen(cf, "rb");
+		if (rf)
+		{
+			while (fgets(line, sizeof(line), rf))
+			{
+				size_t llen;
+				if (strncmp(line, "ARMOR:", 6) == 0)
+					continue;
+				llen = strlen(line);
+				if (plen + llen + 2u >= pcap)
+				{
+					size_t ncap = pcap ? (pcap * 2u) : 1024u;
+					char *nb;
+					while (ncap <= plen + llen + 2u)
+						ncap *= 2u;
+					nb = (char *)realloc(preserved, ncap);
+					if (!nb)
+						break;
+					preserved = nb;
+					pcap = ncap;
+				}
+				memcpy(preserved + plen, line, llen);
+				plen += llen;
+				preserved[plen] = '\0';
+			}
+			fclose(rf);
+		}
+		wf = fopen(cf, "wb");
+		if (wf)
+		{
+			if (preserved && plen > 0)
+			{
+				fwrite(preserved, 1, plen, wf);
+				if (preserved[plen - 1] != '\n')
+					fputc('\n', wf);
+			}
+			fprintf(wf, "%s\n", armor_line);
+			fclose(wf);
+			wrote = 1;
+		}
+		free(preserved);
+	}
+	InterlockedIncrement(&s_cosmetics_gen);
+	return wrote;
+}
+
+static char const *of_json_match_brace(char const *p, char open_c, char close_c)
+{
+	int depth = 0;
+	int in_str = 0;
+	char prev = '\0';
+
+	if (!p || *p != open_c)
+		return NULL;
+	while (*p)
+	{
+		if (*p == '"' && prev != '\\')
+			in_str = !in_str;
+		else if (!in_str)
+		{
+			if (*p == open_c) depth++;
+			else if (*p == close_c)
+			{
+				depth--;
+				if (depth == 0)
+					return p;
+			}
+		}
+		prev = (*p == '\\' && prev == '\\') ? '\0' : *p;
+		p++;
+	}
+	return NULL;
+}
+
+static char const *of_json_find_key(char const *start, char const *end, char const *key)
+{
+	char pat[64];
+	size_t klen;
+	char const *p;
+
+	if (!start || !end || !key || end <= start)
+		return NULL;
+	snprintf(pat, sizeof(pat), "\"%s\"", key);
+	klen = strlen(pat);
+	for (p = start; p + klen < end; p++)
+	{
+		if (strncmp(p, pat, klen) == 0)
+		{
+			char const *q = p + klen;
+			while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n'))
+				q++;
+			if (q < end && *q == ':')
+			{
+				q++;
+				while (q < end && (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n'))
+					q++;
+				return q;
+			}
+		}
+	}
+	return NULL;
+}
+
+static int of_json_str(char const *start, char const *end, char const *key, char *out, size_t cap)
+{
+	char const *v = of_json_find_key(start, end, key);
+	size_t n = 0;
+
+	if (out && cap > 0) out[0] = '\0';
+	if (!v || v >= end || *v != '"' || !out || cap == 0)
+		return 0;
+	v++;
+	while (v < end && *v != '"' && n + 1 < cap)
+	{
+		if (*v == '\\' && v + 1 < end)
+			v++;
+		out[n++] = *v++;
+	}
+	out[n] = '\0';
+	return 1;
+}
+
+static int of_json_int(char const *start, char const *end, char const *key, int *out_val)
+{
+	char const *v = of_json_find_key(start, end, key);
+	if (!v || v >= end)
+		return 0;
+	if (!isdigit((unsigned char)*v) && *v != '-')
+		return 0;
+	*out_val = atoi(v);
+	return 1;
+}
+
+static void of_format_lobby_armor_from_json(char const *json, char *out_buf, size_t cap)
+{
+	char const *arr;
+	char const *arr_end;
+	char const *cur;
+	size_t pos = 0;
+
+	if (!out_buf || cap == 0)
+		return;
+	out_buf[0] = '\0';
+	if (!json || !json[0])
+		return;
+	arr = strstr(json, "\"lobby_cosmetics\"");
+	if (!arr)
+		return;
+	arr = strchr(arr, '[');
+	if (!arr)
+		return;
+	arr_end = of_json_match_brace(arr, '[', ']');
+	if (!arr_end)
+		return;
+
+	cur = arr + 1;
+	while (cur < arr_end)
+	{
+		char const *os = strchr(cur, '{');
+		char const *oe;
+		if (!os || os >= arr_end)
+			break;
+		oe = of_json_match_brace(os, '{', '}');
+		if (!oe || oe > arr_end)
+			break;
+		{
+			char pname[32];
+			char aline[96];
+			pname[0] = '\0';
+			aline[0] = '\0';
+			of_json_str(os, oe, "gamertag", pname, sizeof(pname));
+			if (pname[0])
+			{
+				if (of_json_str(os, oe, "armor_line", aline, sizeof(aline)) &&
+					strncmp(aline, "ARMOR:", 6) == 0)
+				{
+					int n = snprintf(out_buf + pos, cap - pos, "%s|%s\n", pname, aline);
+					if (n > 0 && pos + (size_t)n < cap)
+						pos += (size_t)n;
+				}
+				else
+				{
+					char const *sub = of_json_find_key(os, oe, "armor_loadout");
+					if (sub && sub < oe && *sub == '{')
+					{
+						char const *se = of_json_match_brace(sub, '{', '}');
+						if (se && se <= oe)
+						{
+							int sp = 0, ep = 0, spp = 0, pc = 10, sc = 5, vc = 5;
+							int rp[8];
+							char const *ra;
+							int n;
+							memset(rp, 0, sizeof(rp));
+							of_json_int(sub, se, "species", &sp);
+							of_json_int(sub, se, "elite_preset", &ep);
+							of_json_int(sub, se, "spartan_preset", &spp);
+							of_json_int(sub, se, "primary_color", &pc);
+							of_json_int(sub, se, "secondary_color", &sc);
+							of_json_int(sub, se, "visor_color", &vc);
+							ra = of_json_find_key(sub, se, "regions");
+							if (ra && ra < se && *ra == '[')
+							{
+								char const *re = of_json_match_brace(ra, '[', ']');
+								char const *rp_cur = ra + 1;
+								int ri = 0;
+								while (re && rp_cur < re && ri < 8)
+								{
+									while (rp_cur < re && !isdigit((unsigned char)*rp_cur) && *rp_cur != '-')
+										rp_cur++;
+									if (rp_cur >= re)
+										break;
+									rp[ri++] = of_clamp_int(atoi(rp_cur), 0, 15);
+									while (rp_cur < re && (isdigit((unsigned char)*rp_cur) || *rp_cur == '-'))
+										rp_cur++;
+								}
+							}
+							n = snprintf(out_buf + pos, cap - pos,
+								"%s|ARMOR:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d\n",
+								pname,
+								of_clamp_int(sp, 0, 1),
+								of_clamp_int(ep, 0, 4),
+								of_clamp_int(spp, 0, 4),
+								of_clamp_int(pc, 0, 17),
+								of_clamp_int(sc, 0, 17),
+								of_clamp_int(vc, 0, 17),
+								rp[0], rp[1], rp[2], rp[3], rp[4], rp[5], rp[6], rp[7]);
+							if (n > 0 && pos + (size_t)n < cap)
+								pos += (size_t)n;
+						}
+					}
+				}
+			}
+		}
+		cur = oe + 1;
+	}
+}
+
+static DWORD WINAPI of_lobby_armor_thread(LPVOID unused)
+{
+	char csv[512];
+	char result_buf[4096];
+	int got = 0;
+
+	(void)unused;
+	csv[0] = '\0';
+	result_buf[0] = '\0';
+	if (s_lobby_cs_init)
+	{
+		EnterCriticalSection(&s_lobby_armor_cs);
+		snprintf(csv, sizeof(csv), "%s", s_lobby_req_csv);
+		LeaveCriticalSection(&s_lobby_armor_cs);
+	}
+
+	if (csv[0] && !s_shutdown_flag)
+	{
+		if (s_fl_initialized && !fl_loader_is_hub_managed() && fl_loader_is_ready())
+		{
+			int rc = fl_loader_fetch_lobby_armor(csv, result_buf, sizeof(result_buf));
+			if (rc > 0 && result_buf[0])
+				got = 1;
+		}
+		if (!got && !s_shutdown_flag)
+		{
+			char enc[1024];
+			char path_a[1152];
+			wchar_t path_w[1152];
+			wchar_t ua_w[64];
+			char ua_a[64];
+			HINTERNET hSess, hConn, hReq;
+			size_t i, j = 0;
+
+			for (i = 0; csv[i] && j + 4 < sizeof(enc); i++)
+			{
+				unsigned char c = (unsigned char)csv[i];
+				if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+				{
+					enc[j++] = (char)c;
+				}
+				else
+				{
+					static char const hex[] = "0123456789ABCDEF";
+					enc[j++] = '%';
+					enc[j++] = hex[(c >> 4) & 0xF];
+					enc[j++] = hex[c & 0xF];
+				}
+			}
+			enc[j] = '\0';
+			snprintf(path_a, sizeof(path_a), "/api/social?action=lobby_armor&lobby_names=%s", enc);
+			for (i = 0; path_a[i] && i + 1 < 1152; i++)
+				path_w[i] = (wchar_t)(unsigned char)path_a[i];
+			path_w[i] = 0;
+
+			snprintf(ua_a, sizeof(ua_a), "OpenForge/%s", OPENFORGE_VERSION_STRING);
+			for (i = 0; ua_a[i] && i + 1 < 64; i++)
+				ua_w[i] = (wchar_t)(unsigned char)ua_a[i];
+			ua_w[i] = 0;
+
+			hSess = WinHttpOpen(ua_w, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+			if (hSess)
+			{
+				DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+				if (!WinHttpSetOption(hSess, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols)))
+				{
+					protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+					WinHttpSetOption(hSess, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
+				}
+				WinHttpSetTimeouts(hSess, 4000, 4000, 4000, 4000);
+				hConn = WinHttpConnect(hSess, L"halostats.cc", INTERNET_DEFAULT_HTTPS_PORT, 0);
+				if (hConn)
+				{
+					hReq = WinHttpOpenRequest(hConn, L"GET", path_w, NULL, WINHTTP_NO_REFERER,
+						WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+					if (hReq)
+					{
+						if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, NULL, 0, 0, 0) &&
+							WinHttpReceiveResponse(hReq, NULL))
+						{
+							char *jbuf = (char *)malloc(32768u);
+							if (jbuf)
+							{
+								size_t jlen = 0;
+								DWORD avail = 0;
+								while (!s_shutdown_flag && WinHttpQueryDataAvailable(hReq, &avail) && avail > 0)
+								{
+									DWORD to_read = avail;
+									DWORD did_read = 0;
+									if (jlen + (size_t)to_read >= 32767u)
+										to_read = (DWORD)(32767u - jlen);
+									if (to_read == 0)
+										break;
+									if (!WinHttpReadData(hReq, jbuf + jlen, to_read, &did_read) || did_read == 0)
+										break;
+									jlen += (size_t)did_read;
+								}
+								jbuf[jlen] = '\0';
+								if (jlen > 0)
+								{
+									of_format_lobby_armor_from_json(jbuf, result_buf, sizeof(result_buf));
+									if (result_buf[0])
+										got = 1;
+								}
+								free(jbuf);
+							}
+						}
+						WinHttpCloseHandle(hReq);
+					}
+					WinHttpCloseHandle(hConn);
+				}
+				WinHttpCloseHandle(hSess);
+			}
+		}
+	}
+
+	if (got && s_lobby_cs_init && !s_shutdown_flag)
+	{
+		EnterCriticalSection(&s_lobby_armor_cs);
+		snprintf(s_lobby_resp_buf, sizeof(s_lobby_resp_buf), "%s", result_buf);
+		s_lobby_resp_ready = 1;
+		LeaveCriticalSection(&s_lobby_armor_cs);
+	}
+	InterlockedExchange(&s_lobby_in_flight, 0);
+	return 0;
+}
+
+int openforge_faberlive_request_lobby_armor(char const *csv_names)
+{
+	HANDLE prev;
+	HANDLE th;
+
+	if (!s_fl_initialized || s_shutdown_flag || !s_lobby_cs_init || !csv_names || !csv_names[0])
+		return 0;
+	if (InterlockedCompareExchange(&s_lobby_in_flight, 1, 0) != 0)
+		return 0;
+	EnterCriticalSection(&s_lobby_armor_cs);
+	snprintf(s_lobby_req_csv, sizeof(s_lobby_req_csv), "%s", csv_names);
+	LeaveCriticalSection(&s_lobby_armor_cs);
+
+	prev = (HANDLE)InterlockedExchangePointer((PVOID *)&s_lobby_thread, NULL);
+	if (prev)
+		CloseHandle(prev);
+	th = CreateThread(NULL, 0, of_lobby_armor_thread, NULL, 0, NULL);
+	if (th)
+	{
+		InterlockedExchangePointer((PVOID *)&s_lobby_thread, th);
+		return 1;
+	}
+	InterlockedExchange(&s_lobby_in_flight, 0);
+	return 0;
+}
+
+int openforge_faberlive_drain_lobby_armor(char *out_buf, size_t cap)
+{
+	int got = 0;
+
+	if (!out_buf || cap == 0 || !s_lobby_cs_init)
+		return 0;
+	out_buf[0] = '\0';
+	EnterCriticalSection(&s_lobby_armor_cs);
+	if (s_lobby_resp_ready && s_lobby_resp_buf[0])
+	{
+		snprintf(out_buf, cap, "%s", s_lobby_resp_buf);
+		s_lobby_resp_ready = 0;
+		s_lobby_resp_buf[0] = '\0';
+		got = 1;
+	}
+	LeaveCriticalSection(&s_lobby_armor_cs);
+	return got;
 }
 
 int openforge_faberlive_get_cached_cosmetic_paths(int nameplate,

@@ -18,6 +18,7 @@ struct openforge_faberlive_profile {
 	int hub_managed;
 	int ready;
 	int nameplate;
+	int nameplate_corner; /* 0=top_right, 1=top_left, 2=bottom_left, 3=bottom_right */
 	int fg;
 	int bg;
 	int secondary_layer;
@@ -32,6 +33,8 @@ struct openforge_faberlive_profile {
 	int armor_skin;
 	int weapon_skins_enabled;
 	int armor_skins_enabled;
+	int has_armor;
+	char armor_line[96];
 	char gamertag[32];
 	char clan_tag[16];
 	char country[16];
@@ -55,6 +58,11 @@ int openforge_faberlive_get_cached_cosmetic_paths(int nameplate,
 	char *out_fg, size_t fg_cap,
 	char *out_bg, size_t bg_cap);
 void openforge_faberlive_request_cosmetics_sync(int nameplate);
+
+int openforge_faberlive_get_armor_line(char *out_buf, size_t cap);
+int openforge_faberlive_set_local_armor(char const *armor_line);
+int openforge_faberlive_request_lobby_armor(char const *csv_names);
+int openforge_faberlive_drain_lobby_armor(char *out_buf, size_t cap);
 
 #ifdef __cplusplus
 }

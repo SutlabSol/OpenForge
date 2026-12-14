@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.21.3"
+    return "1.23.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,17 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.23.0:\n"
+        "- Compact Mission Studio ([F8]): matched the left-docked small-font scale and readable full-word tabs/sub-tabs/rows of [F7], added mouse clicks on all tabs/sub-tabs/rows, direct [1-4] sub-tab keys, and fixed [J] 3D layer cycling while Mission Studio is open\n"
+        "- Selectable Monitor Avatars & Stock Sentinel Extraction: added 343 Guilty Spark, Forerunner Sentinel, and Sentinel Major (Gold) avatars extracted from player-owned campaign maps, with a docked 3D preview card in [F3], a dedicated two-column FORGE MONITOR AVATAR gallery, Settings -> Forge Pad controls, and console commands\n"
+        "- Monitor Optical Visor HUD Overlay: procedural Halo 3-style dual-arc side optical visor HUD (cyan-blue for 343 Guilty Spark, amber-yellow for Sentinels, or customizable) rendered behind all HUD elements and Forge menus in Monitor mode\n\n"
+        "New in v1.22.0:\n"
+        "- FaberOnline v5.1.0 Spartan-II & Sangheili Elite Biped Sync: synced frozen FaberOnlineLite ABI v1 SDK, ARMOR: profile/customizer persistence, and client-side render-time Spartan/Elite substitution with 19->26 bone remapping\n"
+        "- Automatic Xbox Elite Donor Extraction: extracts Sangheili Elite & SpecOps .ocetags locally from player-owned campaign maps (b40/a30/a50/a10/b30/c40) cleanly across OpenForge and SharedForge\n"
+        "- Team vs. FFA Colors & Peer Biped Sync: preserves Red/Blue team colors in team modes while applying full custom primary/secondary/visor colors in FFA/Co-Op/Forge, and syncs multiplayer peers via FaberOnlineLite or halostats.cc\n\n"
+        "New in v1.21.4:\n"
+        "- Standard FaberOnline Corner Nameplate: replaced the plain main-menu text pill with the full 4:1 corner nameplate card (artwork, emblem, clan/gamertag, visor accent, and click/[Alt+F1] overlay shortcut), honoring NAMEPLATE_CORNER across both standalone and Hub-managed launches\n"
+        "- Scoreboard Nameplate Polish: centered the 4:1 card above the scoreboard and removed the floating out-of-bounds row emblem icon\n\n"
         "New in v1.21.3:\n"
         "- Compact Environment Studio ([F7]): matched the Map Cache window's crisp small font scale, anchored the panel neatly on the left side with generous viewport clearance, expanded tab/label/subbar/footer text to full words, and optically centered text inside every button, header, subbar, row, status, and footer box\n\n"
         "New in v1.21.2:\n"

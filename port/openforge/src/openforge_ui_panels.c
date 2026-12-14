@@ -85,7 +85,11 @@ void of_panel_compute_layout(
 			footer_h = 26;
 			tab_gap = 4;
 			px0 = (int)win_x0 + 32;
-			pw = p_clamp((win_w * 37) / 100, 760, 860);
+			pw = (tab_count >= 8)
+				? p_clamp((win_w * 45) / 100, 920, 1060)
+				: p_clamp((win_w * 37) / 100, 760, 860);
+			if (pw > win_w - 48)
+				pw = win_w - 48;
 			py0 = (int)win_y0 + 120;
 			ph = 582;
 			py1 = py0 + ph;
@@ -668,6 +672,7 @@ int openforge_ui_clearance_run_self_test(void)
 		{ "Center Tag Browser (9-tab Map Tags + Orph + Preview)", OF_PANEL_CENTER_BROWSER, 9, 1, 1 },
 		{ "Left Inspector (7-tab Env Studio + Subbar)", OF_PANEL_LEFT_INSPECTOR, 7, 0, 1 },
 		{ "Left Compact (7-tab Env Studio + Subbar)", OF_PANEL_LEFT_COMPACT, 7, 0, 1 },
+		{ "Left Compact (9-tab Mission Studio + Subbar)", OF_PANEL_LEFT_COMPACT, 9, 0, 1 },
 		{ "Left Compact (1-tab Env Picker + Subbar)", OF_PANEL_LEFT_COMPACT, 1, 0, 1 },
 		{ "Left Inspector (Transform & Group + Subbar)", OF_PANEL_LEFT_INSPECTOR, 1, 0, 1 },
 		{ "Center Scene Outliner (5-tab + Subbar)", OF_PANEL_CENTER_BROWSER, 5, 0, 1 },

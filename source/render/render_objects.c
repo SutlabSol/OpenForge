@@ -103,6 +103,7 @@ symbols in this file:
 #include "objects/widgets/widgets.h"
 #include "units/units.h"
 #include "models/models.h"
+#include "models/model_definitions.h" /* port: MAXIMUM_NODES_PER_MODEL */
 #include "shaders/shader_definitions.h"
 #include "shaders/shaders.h"
 #include "game/players.h"
@@ -114,6 +115,7 @@ symbols in this file:
 #include "rasterizer/rasterizer_console_vars.h"
 #include "model_detail.h" /* port: shared visible-model detail for the flashlight */
 #include "rasterizer/rasterizer_model_types.h"
+#include "faber_armor.h" /* port: port/linux/game/faber_armor.c */
 
 /* ---------- constants */
 
@@ -753,11 +755,42 @@ static void render_object_list(
 				struct object_definition *definition =
 					object_definition_get(object->definition_index);
 				real level_of_detail_pixels = object_get_level_of_detail_pixels(object_index);
+				long draw_model = definition->object.model.index;
+				struct real_matrix4x3 const *draw_nodes = node_matrices;
+				char const *draw_regions = object->object.region_permutations;
+				union real_rgb_color const *draw_colors = object->object.outgoing_change_colors;
+				struct real_matrix4x3 armor_nodes[MAXIMUM_NODES_PER_MODEL];
+				byte armor_regions[MAXIMUM_REGIONS_PER_OBJECT];
+				union real_rgb_color armor_colors[4];
 
 				match_assert(
 					"c:\\halo\\SOURCE\\render\\render_objects.c",
 					415,
 					data->lighting);
+
+				/* port: optional Spartan/Sangheili armor visual override (port/linux/game/faber_armor.c) */
+				if (!legs && object->object.type == _object_type_biped && draw_model != NONE)
+				{
+					byte const *reg_ptr = (byte const *)draw_regions;
+					void const *node_ptr = (void const *)draw_nodes;
+					faber_armor_render_override(
+						object_index,
+						&draw_model,
+						&reg_ptr,
+						&draw_colors,
+						&node_ptr,
+						armor_regions,
+						armor_colors,
+						armor_nodes);
+					draw_regions = (char const *)reg_ptr;
+					draw_nodes = (struct real_matrix4x3 const *)node_ptr;
+					if (!data->shadow && draw_colors == armor_colors)
+					{
+						/* port: keep armor change colors alive for queued transparent geometry groups */
+						union real_rgb_color *kept_colors = rasterizer_memory_alloc(armor_colors, sizeof(armor_colors));
+						draw_colors = kept_colors ? kept_colors : object->object.outgoing_change_colors;
+					}
+				}
 
 				if (!data->shadow)
 				{
@@ -867,11 +900,11 @@ static void render_object_list(
 					}
 
 					render_model(
-						definition->object.model.index,
+						draw_model,
 						level_of_detail_pixels,
-						node_matrices,
-						object->object.region_permutations,
-						object->object.outgoing_change_colors,
+						draw_nodes,
+						draw_regions,
+						draw_colors,
 						shown_functions,
 						data->lighting,
 						&object->object.bounding_sphere_center,
@@ -889,11 +922,11 @@ static void render_object_list(
 				else
 				{
 					render_model(
-						definition->object.model.index,
+						draw_model,
 						level_of_detail_pixels * 0.3f,
-						node_matrices,
-						object->object.region_permutations,
-						object->object.outgoing_change_colors,
+						draw_nodes,
+						draw_regions,
+						draw_colors,
 						object->object.outgoing_function_values,
 						data->lighting,
 						&object->object.bounding_sphere_center,

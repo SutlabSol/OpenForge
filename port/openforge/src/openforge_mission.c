@@ -1390,6 +1390,83 @@ void openforge_mission_subtab_step(int dir)
 	}
 }
 
+void openforge_mission_set_tab(int tab_idx)
+{
+	ensure_mission_init();
+	if (tab_idx < 0 || tab_idx >= OPENFORGE_MISSION_TAB_COUNT)
+		return;
+	s_mui.tab = tab_idx;
+	s_mui.row = 0;
+	s_mui.scroll = 0;
+	s_mui.actv_pick_open = 0;
+	s_mui.actv_pick_for_stock = 0;
+	if (s_mui.tab == OPENFORGE_MISSION_TAB_HALOSCRIPT)
+		refresh_hs_preview();
+}
+
+void openforge_mission_set_subtab(int sub_idx)
+{
+	ensure_mission_init();
+	if (s_mui.actv_pick_open)
+		return;
+	if (s_mui.tab == OPENFORGE_MISSION_TAB_STOCK_MAP)
+	{
+		if (sub_idx >= 0 && sub_idx < 4)
+		{
+			s_mui.map_subtab = sub_idx;
+			s_mui.row = 0;
+			s_mui.scroll = 0;
+		}
+	}
+	else if (s_mui.tab == OPENFORGE_MISSION_TAB_AI)
+	{
+		if (sub_idx >= 0 && sub_idx < 3)
+		{
+			s_mui.ai_subtab = sub_idx;
+			s_mui.row = 0;
+			s_mui.scroll = 0;
+		}
+	}
+}
+
+void openforge_mission_hover_row(int row_idx)
+{
+	ensure_mission_init();
+	if (s_mui.actv_pick_open)
+	{
+		if (row_idx >= 0 && row_idx < s_actv_choice_count)
+			s_mui.actv_pick_cursor = row_idx;
+	}
+	else
+	{
+		int max_r = mission_tab_row_count(s_mui.tab);
+		if (row_idx >= 0 && row_idx < max_r)
+			s_mui.row = row_idx;
+	}
+}
+
+void openforge_mission_click_row(int row_idx, int is_left_half)
+{
+	ensure_mission_init();
+	if (s_mui.actv_pick_open)
+	{
+		if (row_idx >= 0 && row_idx < s_actv_choice_count)
+		{
+			s_mui.actv_pick_cursor = row_idx;
+			openforge_mission_input(0, 0, 0, 0, 0, 0, 1, 0);
+		}
+		return;
+	}
+	else
+	{
+		int max_r = mission_tab_row_count(s_mui.tab);
+		if (row_idx < 0 || row_idx >= max_r)
+			return;
+		s_mui.row = row_idx;
+		openforge_mission_input(0, 0, is_left_half ? 1 : 0, 0, 0, 0, is_left_half ? 0 : 1, 0);
+	}
+}
+
 void openforge_mission_test_active_trigger(void)
 {
 	struct openforge_trigger_entry const *tr;
@@ -3915,21 +3992,24 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 {
 	struct of_panel_layout lay;
 	static char const *const s_ui_tabs[OPENFORGE_MISSION_TAB_COUNT + 1] = {
-		"MODE", "MAP", "TRG", "AI", "CAM", "DRP", "SND", "BSP", "HSC", NULL
+		"MODE", "STOCK MAP", "TRIGGERS", "AI SQUADS", "CAMERAS", "DROPSHIPS", "AUDIO", "SECTIONS", "SCRIPTS", NULL
 	};
-	static char const *const s_map_sub_names[4] = { "LAYERS", "TRIG/CAM", "AI", "SCRIPTS" };
-	static char const *const s_sub_names[3] = { "GENERAL", "DIFFICULTY", "CREW/REINF" };
+	static char const *const s_map_sub_names[4] = { "3D LAYERS", "TRIGGERS & CAMERAS", "STOCK AI", "SCRIPTS & SHIPS" };
+	static char const *const s_sub_names[3] = { "GENERAL", "DIFFICULTY", "CREW & REINFORCE" };
 	static char const *const s_diff_names[OF_DIFF_COUNT] = { "EASY", "NORMAL", "HEROIC", "LEGENDARY" };
-	static char const *const s_unload_names[3] = { "ALL AT ONCE", "STAGGERED", "HOVER+DELAY" };
+	static char const *const s_unload_names[3] = { "ALL AT ONCE", "STAGGERED", "HOVER + DELAY" };
 	int use_subbar = !s_mui.actv_pick_open &&
 		(s_mui.tab == OPENFORGE_MISSION_TAB_STOCK_MAP || s_mui.tab == OPENFORGE_MISSION_TAB_AI);
 	int i, max_r, lbl_max_px, val_max_px;
+	int nv = 0, nt = 0, ne = 0, nz = 0, na = 0;
 	char hdr_r[64];
+	char status_line[160];
+	char const *footer_hint;
 
 	ensure_mission_init();
 	mission_clamp_stock_sel(openforge_stock_mission_get());
 	{
-		int nv = 0, nt = 0, ne = 0, nz = 0, na = 0, ii;
+		int ii;
 		for (ii = 0; ii < OPENFORGE_MAX_TRIG_VOLUMES; ii++) if (s_mission.volumes[ii].active) nv++;
 		for (ii = 0; ii < OPENFORGE_MAX_TRIGGERS; ii++) if (s_mission.triggers[ii].active) nt++;
 		for (ii = 0; ii < OPENFORGE_MAX_ENCOUNTERS; ii++) if (s_mission.encounters[ii].active) ne++;
@@ -3939,38 +4019,79 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			(uint32_t)openforge_hs_estimated_node_count());
 	}
 	of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1,
-		OF_PANEL_LEFT_INSPECTOR, OPENFORGE_MISSION_TAB_COUNT, 0, use_subbar, &lay);
+		OF_PANEL_LEFT_COMPACT, OPENFORGE_MISSION_TAB_COUNT, 0, use_subbar, &lay);
 	if (s_mui.tab == OPENFORGE_MISSION_TAB_STOCK_MAP)
+	{
+		char bnm[48] = "MAIN BSP";
+		int cur_b = forge_sections_available() ? forge_sections_loaded() : 0;
+		int tot_b = forge_sections_available() ? forge_sections_count() : 1;
+		if (forge_sections_available())
+			forge_sections_name(cur_b, bnm, sizeof(bnm));
 		snprintf(hdr_r, sizeof(hdr_r), "%s", openforge_stock_mission_layer_label());
+		snprintf(status_line, sizeof(status_line), "LAYER: %s  |  BSP %d/%d (%s)  |  SUB-TAB %d/4: %s",
+			openforge_stock_mission_layer_label(), cur_b + 1, tot_b, bnm,
+			(s_mui.map_subtab % 4) + 1, s_map_sub_names[s_mui.map_subtab % 4]);
+		footer_hint = "[Q/E/TAB] TAB   [1-4 / CLICK] SUB-TAB   [ENTER] ACT   [J] 3D LAYER   [ESC] CLOSE";
+	}
+	else if (s_mui.tab == OPENFORGE_MISSION_TAB_AI)
+	{
+		snprintf(hdr_r, sizeof(hdr_r), "CHANNEL %02d", openforge_mission_selected_channel());
+		snprintf(status_line, sizeof(status_line), "CHANNEL %02d  |  ENCOUNTERS: %d  |  SUB-TAB %d/3: %s",
+			openforge_mission_selected_channel(), ne,
+			(s_mui.ai_subtab % 3) + 1, s_sub_names[s_mui.ai_subtab % 3]);
+		footer_hint = "[Q/E/TAB] TAB   [1-3 / CLICK] SUB-TAB   [ENTER] ACT   [T] TEST   [ESC] CLOSE";
+	}
 	else
-		snprintf(hdr_r, sizeof(hdr_r), "CH:%02d", openforge_mission_selected_channel());
+	{
+		snprintf(hdr_r, sizeof(hdr_r), "CHANNEL %02d", openforge_mission_selected_channel());
+		snprintf(status_line, sizeof(status_line), "CHANNEL %02d  |  %d VOLUMES   %d TRIGGERS   %d SQUADS   %d AUDIO",
+			openforge_mission_selected_channel(), nv, nt, ne, na);
+		footer_hint = "[Q/E/TAB] TAB   [ARROWS] NAVIGATE   [ENTER] ACT   [T] TEST   [ESC] CLOSE";
+	}
 	of_panel_draw_frame(&lay, font_index, "MISSION STUDIO [F8]", hdr_r, s_ui_tabs, s_mui.tab,
-		NULL, s_mui.tab == OPENFORGE_MISSION_TAB_STOCK_MAP ?
-			"[Q/E/TAB]TAB  [/]SUB  [ENTER]ACT  [J]LAYER" :
-			"[Q/E/TAB]TAB  [/]SUB  [ENTER]ACT  [T]TEST");
+		status_line, footer_hint);
+
+	if (lay.tab_count > 1)
+	{
+		for (i = 0; i < lay.tab_count; i++)
+		{
+			forge_ui_register_mission_hit(FORGE_MISSION_HIT_TAB, i,
+				lay.tab_rects[i].x0, lay.tab_rects[i].y0, lay.tab_rects[i].x1, lay.tab_rects[i].y1);
+		}
+	}
 
 	if (use_subbar)
 	{
 		if (s_mui.tab == OPENFORGE_MISSION_TAB_STOCK_MAP)
 		{
-			short sw = (short)((lay.subbar_rect.x1 - lay.subbar_rect.x0 - 8) / 4);
+			short sb_w = (short)(lay.subbar_rect.x1 - lay.subbar_rect.x0 - 8);
+			short sw = (short)(sb_w / 4);
 			for (i = 0; i < 4; i++)
 			{
-				short sx = (short)(lay.subbar_rect.x0 + 4 + i * sw);
-				openforge_ui_draw_button(font_index, sx, (short)(lay.subbar_rect.y0 + 1),
-					(short)(sw - 2), (short)(lay.subbar_rect.y1 - lay.subbar_rect.y0 - 2),
+				short sx0 = (short)(lay.subbar_rect.x0 + 4 + i * sw);
+				short bw = (i == 3) ? (short)(lay.subbar_rect.x1 - 4 - sx0) : (short)(sw - 3);
+				short sy0 = (short)(lay.subbar_rect.y0 + 1);
+				short bh = (short)(lay.subbar_rect.y1 - lay.subbar_rect.y0 - 2);
+				openforge_ui_draw_button(font_index, sx0, sy0, bw, bh,
 					i == s_mui.map_subtab, s_map_sub_names[i]);
+				forge_ui_register_mission_hit(FORGE_MISSION_HIT_SUBTAB, i,
+					sx0, sy0, (short)(sx0 + bw), (short)(sy0 + bh));
 			}
 		}
 		else
 		{
-			short sw = (short)((lay.subbar_rect.x1 - lay.subbar_rect.x0 - 8) / 3);
+			short sb_w = (short)(lay.subbar_rect.x1 - lay.subbar_rect.x0 - 8);
+			short sw = (short)(sb_w / 3);
 			for (i = 0; i < 3; i++)
 			{
-				short sx = (short)(lay.subbar_rect.x0 + 4 + i * sw);
-				openforge_ui_draw_button(font_index, sx, (short)(lay.subbar_rect.y0 + 1),
-					(short)(sw - 3), (short)(lay.subbar_rect.y1 - lay.subbar_rect.y0 - 2),
+				short sx0 = (short)(lay.subbar_rect.x0 + 4 + i * sw);
+				short bw = (i == 2) ? (short)(lay.subbar_rect.x1 - 4 - sx0) : (short)(sw - 3);
+				short sy0 = (short)(lay.subbar_rect.y0 + 1);
+				short bh = (short)(lay.subbar_rect.y1 - lay.subbar_rect.y0 - 2);
+				openforge_ui_draw_button(font_index, sx0, sy0, bw, bh,
 					i == s_mui.ai_subtab, s_sub_names[i]);
+				forge_ui_register_mission_hit(FORGE_MISSION_HIT_SUBTAB, i,
+					sx0, sy0, (short)(sx0 + bw), (short)(sy0 + bh));
 			}
 		}
 	}
@@ -3985,9 +4106,13 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			int idx = start + i;
 			int sel = (idx == s_mui.actv_pick_cursor);
 			char fit[96];
+			short ry0 = (short)(lay.list_rect.y0 + i * lay.row_height);
+			short ry1 = (short)(ry0 + lay.row_height - 3);
 			of_panel_truncate_text(s_actv_choices[idx].tag_path,
 				(int)(lay.list_rect.x1 - lay.list_rect.x0 - 24), 0, fit, sizeof(fit));
 			of_panel_draw_row(&lay, font_index, i, sel, fit, "", sel ? 0xFFFFFFFFu : 0xFF6EC6FFu);
+			forge_ui_register_mission_hit(FORGE_MISSION_HIT_ROW, idx,
+				lay.list_rect.x0, ry0, (short)(lay.scrollbar_rect.x0 - 2), ry1);
 		}
 		of_panel_draw_scrollbar(&lay, s_actv_choice_count, start);
 		return;
@@ -4013,7 +4138,7 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 		{
 			char lbuf[128], lfit[128];
 			size_t n = 0;
-			short ry = (short)(lay.list_rect.y0 + 22 + row_i * 20);
+			short ry = (short)(lay.list_rect.y0 + 22 + row_i * 22);
 			while (line_ptr[n] && line_ptr[n] != '\n' && line_ptr[n] != '\r' && n + 1 < sizeof(lbuf))
 				n++;
 			memcpy(lbuf, line_ptr, n);
@@ -4041,13 +4166,15 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 		char lbl[96] = "", val[128] = "", lbl_fit[96], val_fit[96];
 		int sel = (row_idx == s_mui.row);
 		uint32_t col = sel ? 0xFFFFFFFFu : 0xFF6EC6FFu;
+		short ry0 = (short)(lay.list_rect.y0 + i * lay.row_height);
+		short ry1 = (short)(ry0 + lay.row_height - 3);
 
 		if (s_mui.tab == OPENFORGE_MISSION_TAB_MODE)
 		{
-			static char const *const s_mode_nm[OF_MODE_COUNT] = { "STANDARD MP", "CAMPAIGN", "FIREFIGHT", "ZOMBIES SURVIVAL", "CUSTOM PROFILE" };
+			static char const *const s_mode_nm[OF_MODE_COUNT] = { "STANDARD MULTIPLAYER", "CAMPAIGN", "FIREFIGHT", "ZOMBIES SURVIVAL", "CUSTOM PROFILE" };
 			static char const *const s_arch_nm[3] = { "FLOOD COMBAT", "FLOOD SWARM", "COVENANT HORDE" };
 			static char const *const s_zst_nm[OF_ZST_KIND_COUNT] = { "BARRICADE", "BUY DOOR", "WALL BUY", "MYSTERY BOX", "POWER SWITCH", "JUGGERNOG", "RESUPPLY", "PACK-A-PUNCH" };
-			static char const *const s_wb_nm[5] = { "SHOTGUN", "SNIPER", "ROCKET", "NEEDLER", "PLASMA RIFLE" };
+			static char const *const s_wb_nm[5] = { "SHOTGUN", "SNIPER RIFLE", "ROCKET LAUNCHER", "NEEDLER", "PLASMA RIFLE" };
 			static char const *const s_alt_nm[3] = { "MYSTERY BOX", "POWER SWITCH", "JUGGERNOG" };
 			struct openforge_zombie_station const *zst = &s_mission.z_stations[s_mui.sel_zst];
 			if (s_mui.mode_door_zone != 2 && s_mui.mode_door_zone != 3) s_mui.mode_door_zone = 2;
@@ -4062,17 +4189,17 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 				else if (row_idx == 1)
 				{
 					snprintf(lbl, sizeof(lbl), "ACTIVE PROFILE");
-					snprintf(val, sizeof(val), ap ? "%s [ENT]" : "NONE [ENT HUB]", ap ? ap->name : "");
+					snprintf(val, sizeof(val), ap ? "%s [ENTER]" : "NONE [ENTER HUB]", ap ? ap->name : "");
 				}
 				else if (row_idx == 2)
 				{
 					snprintf(lbl, sizeof(lbl), "STARTER KIT");
-					snprintf(val, sizeof(val), "[ENT] PLACE %d", ap ? ap->starter_count : 0);
+					snprintf(val, sizeof(val), "[ENTER] PLACE %d", ap ? ap->starter_count : 0);
 				}
 				else if (row_idx == 3)
 				{
 					snprintf(lbl, sizeof(lbl), "PROFILE HUB / EXPORT");
-					snprintf(val, sizeof(val), "[ENT] EXPORT/PR");
+					snprintf(val, sizeof(val), "[ENTER] EXPORT PROFILE");
 				}
 				else if (ap && (row_idx - 4) < ap->param_count)
 				{
@@ -4095,20 +4222,20 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			{
 			case 0: snprintf(lbl, sizeof(lbl), "MAP GAME MODE"); snprintf(val, sizeof(val), "%s", s_mode_nm[s_mission.map_mode % OF_MODE_COUNT]); break;
 			case 1: snprintf(lbl, sizeof(lbl), "WAVE SCHEDULE"); snprintf(val, sizeof(val), s_mission.endless_mode ? "ENDLESS WAVES" : "%d WAVES MAX", s_mission.wave_count); break;
-			case 2: snprintf(lbl, sizeof(lbl), "START / KILL PTS"); snprintf(val, sizeof(val), "%d / +%d PTS", s_mission.z_start_points, s_mission.z_kill_points); break;
-			case 3: snprintf(lbl, sizeof(lbl), "WAVE BONUS PTS"); snprintf(val, sizeof(val), "+%d PTS", s_mission.z_wave_bonus); break;
+			case 2: snprintf(lbl, sizeof(lbl), "START / KILL POINTS"); snprintf(val, sizeof(val), "%d / +%d PTS", s_mission.z_start_points, s_mission.z_kill_points); break;
+			case 3: snprintf(lbl, sizeof(lbl), "WAVE BONUS POINTS"); snprintf(val, sizeof(val), "+%d PTS", s_mission.z_wave_bonus); break;
 			case 4: snprintf(lbl, sizeof(lbl), "ZOMBIE ARCHETYPE"); snprintf(val, sizeof(val), "%s", s_arch_nm[s_mission.z_archetype % 3]); break;
-			case 5: snprintf(lbl, sizeof(lbl), "BOSS WAVE EVERY"); snprintf(val, sizeof(val), "%d WAVES", s_mission.z_boss_interval); break;
-			case 6: snprintf(lbl, sizeof(lbl), "APPLY MODE KIT"); snprintf(val, sizeof(val), s_mission.map_mode == OF_MODE_ZOMBIES ? "[ENT] ARENA KIT" : "[ENT] SPAWN KIT"); break;
+			case 5: snprintf(lbl, sizeof(lbl), "BOSS WAVE INTERVAL"); snprintf(val, sizeof(val), "EVERY %d WAVES", s_mission.z_boss_interval); break;
+			case 6: snprintf(lbl, sizeof(lbl), "APPLY MODE KIT"); snprintf(val, sizeof(val), s_mission.map_mode == OF_MODE_ZOMBIES ? "[ENTER] ARENA KIT" : "[ENTER] SPAWN KIT"); break;
 			case 7:
-				snprintf(lbl, sizeof(lbl), "ZOMBIE STATION");
+				snprintf(lbl, sizeof(lbl), "ZOMBIE STATION SLOT");
 				if (zst->active) snprintf(val, sizeof(val), "#%02d %s (%dP Z%d)", s_mui.sel_zst, s_zst_nm[zst->kind % OF_ZST_KIND_COUNT], zst->cost, zst->zone_id);
 				else snprintf(val, sizeof(val), "#%02d EMPTY", s_mui.sel_zst);
 				break;
-			case 8: snprintf(lbl, sizeof(lbl), "+ BARRICADE (FREE)"); snprintf(val, sizeof(val), "[ENT] PLACE"); break;
-			case 9: snprintf(lbl, sizeof(lbl), "+ BUY DOOR (750P)"); snprintf(val, sizeof(val), "ZONE %d [L/R]", s_mui.mode_door_zone); break;
-			case 10: snprintf(lbl, sizeof(lbl), "+ WALL BUY (%dP)", 500 + (s_mui.mode_wpreset % 5) * 150); snprintf(val, sizeof(val), "%s [L/R]", s_wb_nm[s_mui.mode_wpreset % 5]); break;
-			case 11: snprintf(lbl, sizeof(lbl), "+ STATION [L/R]"); snprintf(val, sizeof(val), "%s [ENT]", s_alt_nm[s_mui.mode_kind_alt % 3]); break;
+			case 8: snprintf(lbl, sizeof(lbl), "ADD BARRICADE (FREE)"); snprintf(val, sizeof(val), "[ENTER] PLACE"); break;
+			case 9: snprintf(lbl, sizeof(lbl), "ADD BUY DOOR (750P)"); snprintf(val, sizeof(val), "ZONE %d [L/R]", s_mui.mode_door_zone); break;
+			case 10: snprintf(lbl, sizeof(lbl), "ADD WALL BUY (%dP)", 500 + (s_mui.mode_wpreset % 5) * 150); snprintf(val, sizeof(val), "%s [L/R]", s_wb_nm[s_mui.mode_wpreset % 5]); break;
+			case 11: snprintf(lbl, sizeof(lbl), "ADD STATION [L/R]"); snprintf(val, sizeof(val), "%s [ENTER]", s_alt_nm[s_mui.mode_kind_alt % 3]); break;
 			}
 		}
 		else if (s_mui.tab == OPENFORGE_MISSION_TAB_STOCK_MAP)
@@ -4118,30 +4245,30 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			{
 				if (row_idx == 0)
 				{
-					snprintf(lbl, sizeof(lbl), "NO STOCK MAP CAPTURE");
+					snprintf(lbl, sizeof(lbl), "NO STOCK MAP CAPTURED");
 					snprintf(val, sizeof(val), "OPEN A CAMPAIGN MAP");
 				}
 			}
 			else if (s_mui.map_subtab == 0)
 			{
-				static char const *const trig_l[3] = { "OFF", "NEAR/BSP", "ALL" };
-				static char const *const ai_l[3] = { "OFF", "ACTIVE BSP", "ALL" };
-				static char const *const link_l[3] = { "SEL ONLY", "ALL", "OFF" };
+				static char const *const trig_l[3] = { "OFF", "NEAR / ACTIVE BSP", "ALL VOLUMES" };
+				static char const *const ai_l[3] = { "OFF", "ACTIVE BSP ONLY", "ALL ENCOUNTERS" };
+				static char const *const link_l[3] = { "SELECTED ONLY", "ALL LINKS", "OFF" };
 				char bnm[64] = "MAIN BSP";
 				int cur_b = forge_sections_available() ? forge_sections_loaded() : 0;
 				int tot_b = forge_sections_available() ? forge_sections_count() : 1;
 				if (forge_sections_available()) forge_sections_name(cur_b, bnm, sizeof(bnm));
 				switch (row_idx)
 				{
-				case 0: snprintf(lbl, sizeof(lbl), "TRIG VOLUMES 3D"); snprintf(val, sizeof(val), "%s (%d)", trig_l[sm->layer_trig % 3], sm->vol_count); break;
-				case 1: snprintf(lbl, sizeof(lbl), "AI SPAWNS 3D"); snprintf(val, sizeof(val), "%s (%d)", ai_l[sm->layer_ai % 3], sm->enc_count); break;
-				case 2: snprintf(lbl, sizeof(lbl), "FIRE POSITIONS"); snprintf(val, sizeof(val), "%s", sm->layer_fp ? "SEL ENC" : "OFF"); break;
-				case 3: snprintf(lbl, sizeof(lbl), "CAMERAS & DROPS"); snprintf(val, sizeof(val), "%s (%dC/%dR)", sm->layer_cam_drop ? "ON" : "OFF", sm->cam_count, sm->rec_count); break;
-				case 4: snprintf(lbl, sizeof(lbl), "AST XREF LINKS"); snprintf(val, sizeof(val), "%s (%d)", link_l[s_link_filter_mode % 3], sm->link_count); break;
-				case 5: snprintf(lbl, sizeof(lbl), "LAYER PRESET [J]"); snprintf(val, sizeof(val), "%s", openforge_stock_mission_layer_label()); break;
-				case 6: snprintf(lbl, sizeof(lbl), "SCENARIO SCAN"); snprintf(val, sizeof(val), "%dV %dE %dR %dS", sm->vol_count, sm->enc_count, sm->rec_count, sm->script_count); break;
-				case 7: snprintf(lbl, sizeof(lbl), "ACTIVE BSP"); snprintf(val, sizeof(val), "%d/%d %s", cur_b + 1, tot_b, bnm); break;
-				case 8: snprintf(lbl, sizeof(lbl), "RESET ALL EDITS"); snprintf(val, sizeof(val), "%s", openforge_stock_mission_has_edits() ? "MODIFIED" : "STOCK"); break;
+				case 0: snprintf(lbl, sizeof(lbl), "TRIGGER VOLUMES 3D"); snprintf(val, sizeof(val), "%s (%d)", trig_l[sm->layer_trig % 3], sm->vol_count); break;
+				case 1: snprintf(lbl, sizeof(lbl), "AI SPAWNS 3D OVERLAY"); snprintf(val, sizeof(val), "%s (%d)", ai_l[sm->layer_ai % 3], sm->enc_count); break;
+				case 2: snprintf(lbl, sizeof(lbl), "FIRING POSITIONS 3D"); snprintf(val, sizeof(val), "%s", sm->layer_fp ? "SELECTED ENCOUNTER" : "OFF"); break;
+				case 3: snprintf(lbl, sizeof(lbl), "CAMERAS & DROPSHIPS 3D"); snprintf(val, sizeof(val), "%s (%d CAM / %d SHIP)", sm->layer_cam_drop ? "ON" : "OFF", sm->cam_count, sm->rec_count); break;
+				case 4: snprintf(lbl, sizeof(lbl), "SCRIPT REFERENCE LINKS"); snprintf(val, sizeof(val), "%s (%d)", link_l[s_link_filter_mode % 3], sm->link_count); break;
+				case 5: snprintf(lbl, sizeof(lbl), "3D LAYER PRESET [J]"); snprintf(val, sizeof(val), "%s", openforge_stock_mission_layer_label()); break;
+				case 6: snprintf(lbl, sizeof(lbl), "SCENARIO SCAN TOTALS"); snprintf(val, sizeof(val), "%d VOL  %d ENC  %d REC  %d SCR", sm->vol_count, sm->enc_count, sm->rec_count, sm->script_count); break;
+				case 7: snprintf(lbl, sizeof(lbl), "ACTIVE STRUCTURE BSP"); snprintf(val, sizeof(val), "%d/%d %s", cur_b + 1, tot_b, bnm); break;
+				case 8: snprintf(lbl, sizeof(lbl), "RESET ALL MAP EDITS"); snprintf(val, sizeof(val), "%s", openforge_stock_mission_has_edits() ? "MODIFIED [ENTER]" : "STOCK"); break;
 				}
 			}
 			else if (s_mui.map_subtab == 1)
@@ -4150,15 +4277,15 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 				struct of_stock_cam_point const *cp = (sm->cam_count > 0) ? &sm->cam_points[s_mui.sel_stock_cam] : NULL;
 				switch (row_idx)
 				{
-				case 0: snprintf(lbl, sizeof(lbl), "STOCK TRIG VOL"); snprintf(val, sizeof(val), v ? "#%02d/%02d %s" : "NONE", s_mui.sel_stock_vol + 1, sm->vol_count, v ? v->name : ""); break;
-				case 1: snprintf(lbl, sizeof(lbl), "TELEPORT TO VOL"); snprintf(val, sizeof(val), "%s", (v && v->ref_scripts[0]) ? v->ref_scripts : "JUMP"); break;
-				case 2: snprintf(lbl, sizeof(lbl), "MUTE / DISABLE VOL"); snprintf(val, sizeof(val), v ? (v->muted ? "MUTED" : "ACTIVE") : "-"); break;
-				case 3: snprintf(lbl, sizeof(lbl), "CLONE TO CUSTOM"); snprintf(val, sizeof(val), v ? "COPY -> [TRG]" : "-"); break;
-				case 4: snprintf(lbl, sizeof(lbl), "RESET VOL STOCK"); snprintf(val, sizeof(val), v ? (v->modified ? "RESTORE" : "STOCK") : "-"); break;
-				case 5: snprintf(lbl, sizeof(lbl), "STOCK CAMERA PT"); snprintf(val, sizeof(val), cp ? "#%02d/%02d %s" : "NONE", s_mui.sel_stock_cam + 1, sm->cam_count, cp ? cp->name : ""); break;
-				case 6: snprintf(lbl, sizeof(lbl), "TELEPORT TO CAM"); snprintf(val, sizeof(val), cp ? "VIEW ANGLE" : "-"); break;
-				case 7: snprintf(lbl, sizeof(lbl), "CAPTURE HERE"); snprintf(val, sizeof(val), cp ? (cp->modified ? "MODIFIED" : "SET POS") : "-"); break;
-				case 8: snprintf(lbl, sizeof(lbl), "RESET CAM STOCK"); snprintf(val, sizeof(val), cp ? (cp->modified ? "RESTORE" : "STOCK") : "-"); break;
+				case 0: snprintf(lbl, sizeof(lbl), "STOCK TRIGGER VOLUME"); snprintf(val, sizeof(val), v ? "#%02d/%02d %s" : "NONE", s_mui.sel_stock_vol + 1, sm->vol_count, v ? v->name : ""); break;
+				case 1: snprintf(lbl, sizeof(lbl), "TELEPORT TO VOLUME"); snprintf(val, sizeof(val), "%s", (v && v->ref_scripts[0]) ? v->ref_scripts : "JUMP TO POSITION"); break;
+				case 2: snprintf(lbl, sizeof(lbl), "MUTE / DISABLE VOLUME"); snprintf(val, sizeof(val), v ? (v->muted ? "MUTED" : "ACTIVE") : "-"); break;
+				case 3: snprintf(lbl, sizeof(lbl), "CLONE TO CUSTOM TRIGGER"); snprintf(val, sizeof(val), v ? "COPY -> TRIGGERS TAB" : "-"); break;
+				case 4: snprintf(lbl, sizeof(lbl), "RESET VOLUME TO STOCK"); snprintf(val, sizeof(val), v ? (v->modified ? "RESTORE" : "STOCK") : "-"); break;
+				case 5: snprintf(lbl, sizeof(lbl), "STOCK CAMERA POINT"); snprintf(val, sizeof(val), cp ? "#%02d/%02d %s" : "NONE", s_mui.sel_stock_cam + 1, sm->cam_count, cp ? cp->name : ""); break;
+				case 6: snprintf(lbl, sizeof(lbl), "TELEPORT TO CAMERA"); snprintf(val, sizeof(val), cp ? "MATCH VIEW ANGLE" : "-"); break;
+				case 7: snprintf(lbl, sizeof(lbl), "CAPTURE CAMERA POSITION"); snprintf(val, sizeof(val), cp ? (cp->modified ? "MODIFIED [SET HERE]" : "SET TO CURRENT VIEW") : "-"); break;
+				case 8: snprintf(lbl, sizeof(lbl), "RESET CAMERA TO STOCK"); snprintf(val, sizeof(val), cp ? (cp->modified ? "RESTORE" : "STOCK") : "-"); break;
 				}
 			}
 			else if (s_mui.map_subtab == 2)
@@ -4168,41 +4295,41 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 				struct of_stock_squad const *sq = (se && se->squad_count > 0) ? &se->squads[s_mui.sel_stock_sq] : NULL;
 				switch (row_idx)
 				{
-				case 0: snprintf(lbl, sizeof(lbl), "STOCK ENCOUNTER"); snprintf(val, sizeof(val), se ? "#%02d/%02d %s" : "NONE", s_mui.sel_stock_enc + 1, sm->enc_count, se ? se->name : ""); break;
-				case 1: snprintf(lbl, sizeof(lbl), "STOCK SQUAD"); snprintf(val, sizeof(val), sq ? "#%02d/%02d %s" : "NONE", s_mui.sel_stock_sq + 1, se ? se->squad_count : 0, sq ? sq->name : ""); break;
+				case 0: snprintf(lbl, sizeof(lbl), "STOCK AI ENCOUNTER"); snprintf(val, sizeof(val), se ? "#%02d/%02d %s" : "NONE", s_mui.sel_stock_enc + 1, sm->enc_count, se ? se->name : ""); break;
+				case 1: snprintf(lbl, sizeof(lbl), "STOCK AI SQUAD"); snprintf(val, sizeof(val), sq ? "#%02d/%02d %s" : "NONE", s_mui.sel_stock_sq + 1, se ? se->squad_count : 0, sq ? sq->name : ""); break;
 				case 2:
 					snprintf(lbl, sizeof(lbl), "TELEPORT TO SQUAD");
 					if (se && se->ref_scripts[0]) snprintf(val, sizeof(val), "%s", se->ref_scripts);
 					else snprintf(val, sizeof(val), "BSP %d", se ? se->bsp_index : 0);
 					break;
-				case 3: snprintf(lbl, sizeof(lbl), "MUTE SQ[ENT] ENC[L/R]"); snprintf(val, sizeof(val), "%s / %s", (sq && sq->muted) ? "MUTE" : "ON", (se && se->muted) ? "MUTE" : "ON"); break;
+				case 3: snprintf(lbl, sizeof(lbl), "MUTE SQUAD [ENT] / ENC [L/R]"); snprintf(val, sizeof(val), "%s / %s", (sq && sq->muted) ? "MUTED" : "ACTIVE", (se && se->muted) ? "MUTED" : "ACTIVE"); break;
 				case 4: snprintf(lbl, sizeof(lbl), "ACTOR VARIANT"); snprintf(val, sizeof(val), "%s", sq ? (sq->override_actor_path[0] ? sq->override_actor_path : sq->orig_actor_path) : "-"); break;
-				case 5: snprintf(lbl, sizeof(lbl), "SPAWN COUNT"); snprintf(val, sizeof(val), sq ? "%d (ORIG %d)" : "-", sq ? sq->max_count : 0, sq ? sq->orig_max : 0); break;
-				case 6: snprintf(lbl, sizeof(lbl), "RESPAWN LIMIT"); snprintf(val, sizeof(val), sq ? "%d (ORIG %d)" : "-", sq ? sq->respawn_total : 0, sq ? sq->orig_respawn_total : 0); break;
+				case 5: snprintf(lbl, sizeof(lbl), "SPAWN COUNT"); snprintf(val, sizeof(val), sq ? "%d (STOCK %d)" : "-", sq ? sq->max_count : 0, sq ? sq->orig_max : 0); break;
+				case 6: snprintf(lbl, sizeof(lbl), "RESPAWN LIMIT"); snprintf(val, sizeof(val), sq ? "%d (STOCK %d)" : "-", sq ? sq->respawn_total : 0, sq ? sq->orig_respawn_total : 0); break;
 				case 7: snprintf(lbl, sizeof(lbl), "ENCOUNTER TEAM"); snprintf(val, sizeof(val), "%s", (se && se->team_index >= 0) ? tm_names[(uint32_t)se->team_index % 6] : "-"); break;
-				case 8: snprintf(lbl, sizeof(lbl), "CLONE TO CUSTOM"); snprintf(val, sizeof(val), se ? "COPY -> [AI]" : "-"); break;
-				case 9: snprintf(lbl, sizeof(lbl), "RESET SQUAD STOCK"); snprintf(val, sizeof(val), sq ? (sq->modified ? "RESTORE" : "STOCK") : "-"); break;
+				case 8: snprintf(lbl, sizeof(lbl), "CLONE TO CUSTOM AI"); snprintf(val, sizeof(val), se ? "COPY -> AI SQUADS TAB" : "-"); break;
+				case 9: snprintf(lbl, sizeof(lbl), "RESET SQUAD TO STOCK"); snprintf(val, sizeof(val), sq ? (sq->modified ? "RESTORE" : "STOCK") : "-"); break;
 				}
 			}
 			else if (s_mui.map_subtab == 3)
 			{
-				static char const *const st_names[5] = { "STARTUP", "DORMANT", "CONT", "STATIC", "STUB" };
+				static char const *const st_names[5] = { "STARTUP", "DORMANT", "CONTINUOUS", "STATIC", "STUB" };
 				struct of_stock_script const *scr = (sm->script_count > 0) ? &sm->scripts[s_mui.sel_stock_script] : NULL;
 				struct of_stock_rec_anim const *rec = (sm->rec_count > 0) ? &sm->rec_anims[s_mui.sel_stock_rec] : NULL;
 				switch (row_idx)
 				{
 				case 0: snprintf(lbl, sizeof(lbl), "STOCK SCRIPT"); snprintf(val, sizeof(val), scr ? "#%03d/%03d %s" : "NONE", s_mui.sel_stock_script + 1, sm->script_count, scr ? scr->name : ""); break;
-				case 1: snprintf(lbl, sizeof(lbl), "TYPE & AST REFS"); snprintf(val, sizeof(val), scr ? "%s (%dV %dE %dR)" : "-", scr ? st_names[(uint32_t)scr->orig_script_type % 5] : "", scr ? scr->trig_refs : 0, scr ? scr->enc_refs : 0, scr ? scr->rec_refs : 0); break;
+				case 1: snprintf(lbl, sizeof(lbl), "TYPE & SCRIPT REFERENCES"); snprintf(val, sizeof(val), scr ? "%s (%dV %dE %dR)" : "-", scr ? st_names[(uint32_t)scr->orig_script_type % 5] : "", scr ? scr->trig_refs : 0, scr ? scr->enc_refs : 0, scr ? scr->rec_refs : 0); break;
 				case 2: snprintf(lbl, sizeof(lbl), "MUTE STOCK SCRIPT"); snprintf(val, sizeof(val), scr ? (scr->disabled ? "MUTED (NO-OP)" : "ACTIVE") : "-"); break;
-				case 3: snprintf(lbl, sizeof(lbl), "REFS SUMMARY"); snprintf(val, sizeof(val), "%s", (scr && scr->summary[0]) ? scr->summary : "-"); break;
+				case 3: snprintf(lbl, sizeof(lbl), "REFERENCE SUMMARY"); snprintf(val, sizeof(val), "%s", (scr && scr->summary[0]) ? scr->summary : "-"); break;
 				case 4: snprintf(lbl, sizeof(lbl), "RECORDED DROPSHIP"); snprintf(val, sizeof(val), rec ? "#%02d/%02d %s" : "NONE", s_mui.sel_stock_rec + 1, sm->rec_count, rec ? rec->name : ""); break;
-				case 5: snprintf(lbl, sizeof(lbl), "TELEPORT TO SHIP"); snprintf(val, sizeof(val), "%s", (rec && rec->has_vehicle_pos) ? rec->paired_vehicle_name : "NO VEHI POS"); break;
+				case 5: snprintf(lbl, sizeof(lbl), "TELEPORT TO DROPSHIP"); snprintf(val, sizeof(val), "%s", (rec && rec->has_vehicle_pos) ? rec->paired_vehicle_name : "NO VEHICLE POSITION"); break;
 				case 6:
-					snprintf(lbl, sizeof(lbl), "REPLACE ROUTE");
-					if (rec && rec->replace_route_idx >= 0) snprintf(val, sizeof(val), "ROUTE #%02d (EDIT [DRP])", rec->replace_route_idx);
-					else snprintf(val, sizeof(val), "KEEP STOCK (ENT:NEW)");
+					snprintf(lbl, sizeof(lbl), "REPLACE DROPSHIP ROUTE");
+					if (rec && rec->replace_route_idx >= 0) snprintf(val, sizeof(val), "ROUTE #%02d (DROPSHIPS TAB)", rec->replace_route_idx);
+					else snprintf(val, sizeof(val), "KEEP STOCK ([ENTER] NEW)");
 					break;
-				case 7: snprintf(lbl, sizeof(lbl), "MUTE DROPSHIP"); snprintf(val, sizeof(val), rec ? (rec->muted ? "MUTED (1T)" : "ACTIVE") : "-"); break;
+				case 7: snprintf(lbl, sizeof(lbl), "MUTE DROPSHIP"); snprintf(val, sizeof(val), rec ? (rec->muted ? "MUTED" : "ACTIVE") : "-"); break;
 				}
 			}
 		}
@@ -4212,16 +4339,16 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			switch (row_idx)
 			{
 			case 0: snprintf(lbl, sizeof(lbl), "TRIGGER SLOT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_trig, tr->active ? tr->name : "EMPTY"); break;
-			case 1: snprintf(lbl, sizeof(lbl), "CHANNEL ID"); snprintf(val, sizeof(val), "CH %02d", tr->channel_id); break;
-			case 2: snprintf(lbl, sizeof(lbl), "QUICK BUILD: VOL+AI"); snprintf(val, sizeof(val), "[ENT] SPAWN + LINK"); break;
-			case 3: snprintf(lbl, sizeof(lbl), "PLACE TRIGGER VOL"); snprintf(val, sizeof(val), "FLOOR SNAP / GRAB"); break;
-			case 4: snprintf(lbl, sizeof(lbl), "PLACE KILL VOL"); snprintf(val, sizeof(val), "SHIFT/CTRL+SCR SIZE"); break;
+			case 1: snprintf(lbl, sizeof(lbl), "CHANNEL ID"); snprintf(val, sizeof(val), "CHANNEL %02d", tr->channel_id); break;
+			case 2: snprintf(lbl, sizeof(lbl), "QUICK BUILD: VOLUME + AI"); snprintf(val, sizeof(val), "[ENTER] SPAWN + LINK"); break;
+			case 3: snprintf(lbl, sizeof(lbl), "PLACE TRIGGER VOLUME"); snprintf(val, sizeof(val), "FLOOR SNAP / BEAM GRAB"); break;
+			case 4: snprintf(lbl, sizeof(lbl), "PLACE KILL VOLUME"); snprintf(val, sizeof(val), "SHIFT/CTRL + SCROLL SIZE"); break;
 			case 5: snprintf(lbl, sizeof(lbl), "CONDITION"); snprintf(val, sizeof(val), "%s", tr->active ? s_cond_names[tr->cond_type % OF_COND_COUNT] : "-"); break;
 			case 6: snprintf(lbl, sizeof(lbl), "ACTION 1"); snprintf(val, sizeof(val), "%s", (tr->active && tr->actions[0].active) ? s_act_names[tr->actions[0].action_type % OF_ACT_COUNT] : "NONE"); break;
-			case 7: snprintf(lbl, sizeof(lbl), "COND TARGET"); snprintf(val, sizeof(val), "%s", (tr->active && tr->target_name[0]) ? tr->target_name : "(NONE - L/R)"); break;
+			case 7: snprintf(lbl, sizeof(lbl), "CONDITION TARGET"); snprintf(val, sizeof(val), "%s", (tr->active && tr->target_name[0]) ? tr->target_name : "(NONE - L/R)"); break;
 			case 8: snprintf(lbl, sizeof(lbl), "ACTION TARGET"); snprintf(val, sizeof(val), "%s", (tr->active && tr->actions[0].arg1[0]) ? tr->actions[0].arg1 : "(NONE - L/R)"); break;
 			case 9: snprintf(lbl, sizeof(lbl), "DELAY / ENABLED"); snprintf(val, sizeof(val), "%.1fS / %s", tr->delay_sec, tr->enabled ? "ON" : "OFF"); break;
-			case 10: snprintf(lbl, sizeof(lbl), "TEST CHAIN [T]"); snprintf(val, sizeof(val), s_test_undo_active ? "[U] UNDO" : "RUN SANDBOX"); break;
+			case 10: snprintf(lbl, sizeof(lbl), "TEST TRIGGER CHAIN [T]"); snprintf(val, sizeof(val), s_test_undo_active ? "[U] UNDO TEST" : "RUN IN SANDBOX"); break;
 			case 11: snprintf(lbl, sizeof(lbl), "CLEAR TRIGGER SLOT"); break;
 			}
 		}
@@ -4235,12 +4362,12 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 				switch (row_idx)
 				{
 				case 0: snprintf(lbl, sizeof(lbl), "ENCOUNTER SLOT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_enc, e->active ? e->name : "EMPTY"); break;
-				case 1: snprintf(lbl, sizeof(lbl), "ADD ENCOUNTER + SQUAD"); break;
+				case 1: snprintf(lbl, sizeof(lbl), "ADD ENCOUNTER + SQUAD HERE"); break;
 				case 2: snprintf(lbl, sizeof(lbl), "ACTOR VARIANT"); snprintf(val, sizeof(val), "%s", e->active ? sq->actor_tag_path : "(NONE)"); break;
-				case 3: snprintf(lbl, sizeof(lbl), "TEAM"); snprintf(val, sizeof(val), "%s", e->active ? tm_names[e->team_index % 5] : "-"); break;
-				case 4: snprintf(lbl, sizeof(lbl), "BASE COUNT"); snprintf(val, sizeof(val), "%d", e->active ? sq->max_count : 0); break;
-				case 5: snprintf(lbl, sizeof(lbl), "ADD FIRING POS HERE"); break;
-				case 6: snprintf(lbl, sizeof(lbl), ".OFSQUAD TEMPLATE"); snprintf(val, sizeof(val), "ENTER:SAVE  L/R:LOAD"); break;
+				case 3: snprintf(lbl, sizeof(lbl), "ENCOUNTER TEAM"); snprintf(val, sizeof(val), "%s", e->active ? tm_names[e->team_index % 5] : "-"); break;
+				case 4: snprintf(lbl, sizeof(lbl), "BASE SPAWN COUNT"); snprintf(val, sizeof(val), "%d", e->active ? sq->max_count : 0); break;
+				case 5: snprintf(lbl, sizeof(lbl), "ADD FIRING POSITION HERE"); break;
+				case 6: snprintf(lbl, sizeof(lbl), "SQUAD TEMPLATE (.OFSQUAD)"); snprintf(val, sizeof(val), "ENTER: SAVE   L/R: LOAD"); break;
 				case 7: snprintf(lbl, sizeof(lbl), "DELETE ENCOUNTER"); break;
 				}
 			}
@@ -4251,10 +4378,10 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 				{
 				case 0: snprintf(lbl, sizeof(lbl), "DIFFICULTY TIER"); snprintf(val, sizeof(val), "%s", s_diff_names[s_mui.diff_sel % OF_DIFF_COUNT]); break;
 				case 1: snprintf(lbl, sizeof(lbl), "TIER OVERRIDE"); snprintf(val, sizeof(val), "%s", dp->enabled ? "ENABLED" : "INHERIT"); break;
-				case 2: snprintf(lbl, sizeof(lbl), "TIER COUNT"); snprintf(val, sizeof(val), "%d", dp->enabled ? dp->count : sq->max_count); break;
-				case 3: snprintf(lbl, sizeof(lbl), "TIER ACTOR"); snprintf(val, sizeof(val), "%s", dp->actor_tag_path[0] ? dp->actor_tag_path : "(INHERIT)"); break;
+				case 2: snprintf(lbl, sizeof(lbl), "TIER SPAWN COUNT"); snprintf(val, sizeof(val), "%d", dp->enabled ? dp->count : sq->max_count); break;
+				case 3: snprintf(lbl, sizeof(lbl), "TIER ACTOR VARIANT"); snprintf(val, sizeof(val), "%s", dp->actor_tag_path[0] ? dp->actor_tag_path : "(INHERIT)"); break;
 				case 4: snprintf(lbl, sizeof(lbl), "TIER VEHICLE"); snprintf(val, sizeof(val), "%s", dp->vehicle_tag_path[0] ? dp->vehicle_tag_path : "(NONE)"); break;
-				case 5: snprintf(lbl, sizeof(lbl), "TIER SEAT"); snprintf(val, sizeof(val), "%s", dp->vehicle_seat[0] ? dp->vehicle_seat : "driver"); break;
+				case 5: snprintf(lbl, sizeof(lbl), "TIER VEHICLE SEAT"); snprintf(val, sizeof(val), "%s", dp->vehicle_seat[0] ? dp->vehicle_seat : "driver"); break;
 				}
 			}
 			else
@@ -4262,11 +4389,11 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 				switch (row_idx)
 				{
 				case 0: snprintf(lbl, sizeof(lbl), "CREWED VEHICLE"); snprintf(val, sizeof(val), "%s", sq->vehicle_crewed ? "ON" : "OFF"); break;
-				case 1: snprintf(lbl, sizeof(lbl), "VEHICLE OBJECT"); snprintf(val, sizeof(val), "%s", sq->crew_vehicle_name[0] ? sq->crew_vehicle_name : "NONE"); break;
-				case 2: snprintf(lbl, sizeof(lbl), "AMBIENT BATTLE TGT"); snprintf(val, sizeof(val), sq->ambient_target_enc >= 0 ? "ENC #%02d" : "NONE", sq->ambient_target_enc); break;
-				case 3: snprintf(lbl, sizeof(lbl), "AMBIENT SIGHT"); snprintf(val, sizeof(val), "%s", sq->ambient_sight_disabled ? "NATURAL" : "MAGIC SEE"); break;
-				case 4: snprintf(lbl, sizeof(lbl), "REINFORCE THRESH"); snprintf(val, sizeof(val), sq->reinforce_threshold > 0 ? "<= %d ALIVE" : "OFF", sq->reinforce_threshold); break;
-				case 5: snprintf(lbl, sizeof(lbl), "REINFORCE CHANNEL"); snprintf(val, sizeof(val), sq->reinforce_channel >= 0 ? "CH %02d" : "NONE", sq->reinforce_channel); break;
+				case 1: snprintf(lbl, sizeof(lbl), "VEHICLE OBJECT NAME"); snprintf(val, sizeof(val), "%s", sq->crew_vehicle_name[0] ? sq->crew_vehicle_name : "NONE"); break;
+				case 2: snprintf(lbl, sizeof(lbl), "AMBIENT BATTLE TARGET"); snprintf(val, sizeof(val), sq->ambient_target_enc >= 0 ? "ENCOUNTER #%02d" : "NONE", sq->ambient_target_enc); break;
+				case 3: snprintf(lbl, sizeof(lbl), "AMBIENT SIGHT MODE"); snprintf(val, sizeof(val), "%s", sq->ambient_sight_disabled ? "NATURAL SIGHT" : "MAGIC SIGHT"); break;
+				case 4: snprintf(lbl, sizeof(lbl), "REINFORCE THRESHOLD"); snprintf(val, sizeof(val), sq->reinforce_threshold > 0 ? "<= %d ALIVE" : "OFF", sq->reinforce_threshold); break;
+				case 5: snprintf(lbl, sizeof(lbl), "REINFORCE CHANNEL"); snprintf(val, sizeof(val), sq->reinforce_channel >= 0 ? "CHANNEL %02d" : "NONE", sq->reinforce_channel); break;
 				}
 			}
 		}
@@ -4275,13 +4402,13 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			struct openforge_cam_point_entry const *cp = &s_mission.cam_points[s_mui.sel_cam];
 			switch (row_idx)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "CAMERA POINT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_cam + 1, cp->active ? cp->name : "EMPTY"); break;
-			case 1: snprintf(lbl, sizeof(lbl), "CAPTURE CAMERA HERE"); break;
-			case 2: snprintf(lbl, sizeof(lbl), "FIELD OF VIEW"); snprintf(val, sizeof(val), "%.0f DEG", cp->active ? cp->fov : 70.0f); break;
-			case 3: snprintf(lbl, sizeof(lbl), "FLIGHT TICKS"); snprintf(val, sizeof(val), "%d (%.1fS)", cp->move_ticks, (float)cp->move_ticks / 30.0f); break;
-			case 4: snprintf(lbl, sizeof(lbl), "LINGER TICKS"); snprintf(val, sizeof(val), "%d (%.1fS)", cp->linger_ticks, (float)cp->linger_ticks / 30.0f); break;
-			case 5: snprintf(lbl, sizeof(lbl), "VOICE CLIP"); snprintf(val, sizeof(val), "%s", (cp->active && cp->audio_clip_idx >= 0 && openforge_audio_get(cp->audio_clip_idx)) ? openforge_audio_get(cp->audio_clip_idx)->name : "NONE"); break;
-			case 6: snprintf(lbl, sizeof(lbl), "TIMELINE [Alt+B]"); snprintf(val, sizeof(val), "OPEN VISUAL"); break;
+			case 0: snprintf(lbl, sizeof(lbl), "CAMERA POINT SLOT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_cam + 1, cp->active ? cp->name : "EMPTY"); break;
+			case 1: snprintf(lbl, sizeof(lbl), "CAPTURE CAMERA POSITION"); break;
+			case 2: snprintf(lbl, sizeof(lbl), "FIELD OF VIEW"); snprintf(val, sizeof(val), "%.0f DEGREES", cp->active ? cp->fov : 70.0f); break;
+			case 3: snprintf(lbl, sizeof(lbl), "FLIGHT DURATION"); snprintf(val, sizeof(val), "%d TICKS (%.1fS)", cp->move_ticks, (float)cp->move_ticks / 30.0f); break;
+			case 4: snprintf(lbl, sizeof(lbl), "LINGER DURATION"); snprintf(val, sizeof(lbl), "%d TICKS (%.1fS)", cp->linger_ticks, (float)cp->linger_ticks / 30.0f); break;
+			case 5: snprintf(lbl, sizeof(lbl), "VOICE AUDIO CLIP"); snprintf(val, sizeof(val), "%s", (cp->active && cp->audio_clip_idx >= 0 && openforge_audio_get(cp->audio_clip_idx)) ? openforge_audio_get(cp->audio_clip_idx)->name : "NONE"); break;
+			case 6: snprintf(lbl, sizeof(lbl), "CUTSCENE TIMELINE [Alt+B]"); snprintf(val, sizeof(val), "[ENTER] OPEN VISUAL"); break;
 			}
 		}
 		else if (s_mui.tab == OPENFORGE_MISSION_TAB_DROPSHIPS)
@@ -4289,14 +4416,14 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			struct openforge_dropship_route const *r = &s_mission.routes[s_mui.sel_route];
 			switch (row_idx)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "ROUTE SLOT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_route, r->active ? r->name : "EMPTY"); break;
-			case 1: snprintf(lbl, sizeof(lbl), "ADD WAYPOINT HERE"); snprintf(val, sizeof(val), "%d WPs", r->waypoint_count); break;
-			case 2: snprintf(lbl, sizeof(lbl), "PATH MODE"); snprintf(val, sizeof(val), "%s", r->is_flying ? "FLYING SPLINE" : "GROUND ROUTE"); break;
-			case 3: snprintf(lbl, sizeof(lbl), "UNLOAD MODE"); snprintf(val, sizeof(val), "%s", s_unload_names[r->unload_mode % 3]); break;
-			case 4: snprintf(lbl, sizeof(lbl), "MAX TURN RATE"); snprintf(val, sizeof(val), "%.1f RAD/S", r->max_turn_rate > 0.1f ? r->max_turn_rate : 1.8f); break;
-			case 5: snprintf(lbl, sizeof(lbl), "DELETE ON FINISH"); snprintf(val, sizeof(val), "%s", r->delete_at_end ? "YES" : "NO"); break;
+			case 0: snprintf(lbl, sizeof(lbl), "DROPSHIP ROUTE SLOT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_route, r->active ? r->name : "EMPTY"); break;
+			case 1: snprintf(lbl, sizeof(lbl), "ADD WAYPOINT HERE"); snprintf(val, sizeof(val), "%d WAYPOINTS", r->waypoint_count); break;
+			case 2: snprintf(lbl, sizeof(lbl), "PATH TRAVEL MODE"); snprintf(val, sizeof(val), "%s", r->is_flying ? "FLYING SPLINE" : "GROUND ROUTE"); break;
+			case 3: snprintf(lbl, sizeof(lbl), "TROOP UNLOAD MODE"); snprintf(val, sizeof(val), "%s", s_unload_names[r->unload_mode % 3]); break;
+			case 4: snprintf(lbl, sizeof(lbl), "MAX TURN RATE"); snprintf(val, sizeof(val), "%.1f RAD/SEC", r->max_turn_rate > 0.1f ? r->max_turn_rate : 1.8f); break;
+			case 5: snprintf(lbl, sizeof(lbl), "DELETE SHIP AT END"); snprintf(val, sizeof(val), "%s", r->delete_at_end ? "YES" : "NO"); break;
 			case 6: snprintf(lbl, sizeof(lbl), "BIND AI ENCOUNTER"); snprintf(val, sizeof(val), "%s", r->cargo_encounter[0] ? r->cargo_encounter : "NONE"); break;
-			case 7: snprintf(lbl, sizeof(lbl), "CLEAR ROUTE"); break;
+			case 7: snprintf(lbl, sizeof(lbl), "CLEAR DROPSHIP ROUTE"); break;
 			}
 		}
 		else if (s_mui.tab == OPENFORGE_MISSION_TAB_AUDIO)
@@ -4307,25 +4434,25 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 			switch (row_idx)
 			{
 			case 0: snprintf(lbl, sizeof(lbl), "AUDIO CLIP SLOT"); snprintf(val, sizeof(val), "#%02d %s", s_mui.sel_audio, ac ? ac->name : "EMPTY"); break;
-			case 1: snprintf(lbl, sizeof(lbl), "SOUND SOURCE"); snprintf(val, sizeof(val), "%s", s_mui.snd_source ? "STOCK IN-GAME" : "CUSTOM WAV/OGG"); break;
+			case 1: snprintf(lbl, sizeof(lbl), "SOUND SOURCE"); snprintf(val, sizeof(val), "%s", s_mui.snd_source ? "STOCK IN-GAME" : "CUSTOM WAV / OGG"); break;
 			case 2:
-				if (s_mui.snd_source == 0) { snprintf(lbl, sizeof(lbl), "IMPORT audio_imports/"); snprintf(val, sizeof(val), "[ENT] BROWSE"); }
-				else { snprintf(lbl, sizeof(lbl), "STOCK CATEGORY"); snprintf(val, sizeof(val), "%s (%d)", s_snd_cats[s_mui.snd_cat % 5], s_stock_snd_count); }
+				if (s_mui.snd_source == 0) { snprintf(lbl, sizeof(lbl), "IMPORT audio_imports/"); snprintf(val, sizeof(val), "[ENTER] IMPORT"); }
+				else { snprintf(lbl, sizeof(lbl), "STOCK SOUND CATEGORY"); snprintf(val, sizeof(val), "%s (%d)", s_snd_cats[s_mui.snd_cat % 5], s_stock_snd_count); }
 				break;
 			case 3:
-				if (s_mui.snd_source == 0) { snprintf(lbl, sizeof(lbl), "FORMAT"); snprintf(val, sizeof(val), "XBOX IMA ADPCM"); }
-				else if (s_stock_snd_count > 0) { snprintf(lbl, sizeof(lbl), "STOCK TAG [ENT:ADD]"); of_format_leaf_path(s_stock_snd[s_mui.sel_stock_snd].tag_path, val, sizeof(val), 24); }
-				else { snprintf(lbl, sizeof(lbl), "STOCK TAG [ENT:ADD]"); snprintf(val, sizeof(val), "(NONE)"); }
+				if (s_mui.snd_source == 0) { snprintf(lbl, sizeof(lbl), "AUDIO FORMAT"); snprintf(val, sizeof(val), "XBOX IMA ADPCM"); }
+				else if (s_stock_snd_count > 0) { snprintf(lbl, sizeof(lbl), "STOCK TAG [ENTER: ADD]"); of_format_leaf_path(s_stock_snd[s_mui.sel_stock_snd].tag_path, val, sizeof(val), 28); }
+				else { snprintf(lbl, sizeof(lbl), "STOCK TAG [ENTER: ADD]"); snprintf(val, sizeof(val), "(NONE)"); }
 				break;
 			case 4:
-				snprintf(lbl, sizeof(lbl), "AUDITION (SDL3)");
+				snprintf(lbl, sizeof(lbl), "PREVIEW AUDIO (SDL3)");
 				if (s_mui.snd_source == 1 && s_stock_snd_count > 0)
-					snprintf(val, sizeof(val), "[ENT] PREVIEW STOCK");
+					snprintf(val, sizeof(val), "[ENTER] PREVIEW STOCK");
 				else
-					snprintf(val, sizeof(val), ac ? "%.1fS %s" : "[ENT] PREVIEW", ac ? (float)ac->duration_ms / 1000.0f : 0.0f, ac ? (ac->is_stock_tag ? "STOCK" : "CUSTOM") : "");
+					snprintf(val, sizeof(val), ac ? "%.1fS %s" : "[ENTER] PREVIEW", ac ? (float)ac->duration_ms / 1000.0f : 0.0f, ac ? (ac->is_stock_tag ? "STOCK" : "CUSTOM") : "");
 				break;
 			case 5: snprintf(lbl, sizeof(lbl), "LOOPING MUSIC"); snprintf(val, sizeof(val), "%s", (ac && ac->is_looping_music) ? "YES (lsnd)" : "NO (snd!)"); break;
-			case 6: snprintf(lbl, sizeof(lbl), "REMOVE CLIP"); break;
+			case 6: snprintf(lbl, sizeof(lbl), "REMOVE AUDIO CLIP"); break;
 			}
 		}
 		else if (s_mui.tab == OPENFORGE_MISSION_TAB_BSP_FLOW)
@@ -4337,17 +4464,19 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 				forge_sections_name(cur, bnm, sizeof(bnm));
 			switch (row_idx)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "ACTIVE BSP"); snprintf(val, sizeof(val), "%d/%d %s", cur + 1, tot, bnm); break;
-			case 1: snprintf(lbl, sizeof(lbl), "SCRIPT MODE"); snprintf(val, sizeof(val), "%s", s_mission.script_mode ? "REMIX" : "CLEAN SLATE"); break;
-			case 2: snprintf(lbl, sizeof(lbl), "SCENARIO TYPE"); snprintf(val, sizeof(val), s_mission.scenario_type_override == 0 ? "SOLO/CO-OP" : (s_mission.scenario_type_override == 1 ? "MULTIPLAYER" : "KEEP BASE")); break;
-			case 3: snprintf(lbl, sizeof(lbl), "CUSTOM .HSC"); snprintf(val, sizeof(val), "%s", s_mission.append_custom_hsc ? "ON" : "OFF"); break;
-			case 4: snprintf(lbl, sizeof(lbl), "HS NODES"); snprintf(val, sizeof(val), "%ld / 19001", (long)openforge_hs_estimated_node_count()); break;
+			case 0: snprintf(lbl, sizeof(lbl), "ACTIVE STRUCTURE BSP"); snprintf(val, sizeof(val), "%d/%d %s", cur + 1, tot, bnm); break;
+			case 1: snprintf(lbl, sizeof(lbl), "SCRIPT BAKE MODE"); snprintf(val, sizeof(val), "%s", s_mission.script_mode ? "REMIX" : "CLEAN SLATE"); break;
+			case 2: snprintf(lbl, sizeof(lbl), "SCENARIO TYPE OVERRIDE"); snprintf(val, sizeof(val), s_mission.scenario_type_override == 0 ? "SOLO / CO-OP" : (s_mission.scenario_type_override == 1 ? "MULTIPLAYER" : "KEEP BASE")); break;
+			case 3: snprintf(lbl, sizeof(lbl), "APPEND CUSTOM .HSC"); snprintf(val, sizeof(val), "%s", s_mission.append_custom_hsc ? "ON" : "OFF"); break;
+			case 4: snprintf(lbl, sizeof(lbl), "HALOSCRIPT SYNTAX NODES"); snprintf(val, sizeof(val), "%ld / 19001", (long)openforge_hs_estimated_node_count()); break;
 			}
 		}
 
 		of_panel_truncate_text(lbl, lbl_max_px, 0, lbl_fit, sizeof(lbl_fit));
 		of_panel_truncate_text(val, val_max_px, 0, val_fit, sizeof(val_fit));
 		of_panel_draw_row(&lay, font_index, i, sel, lbl_fit, val_fit, col);
+		forge_ui_register_mission_hit(FORGE_MISSION_HIT_ROW, row_idx,
+			lay.list_rect.x0, ry0, (short)(lay.scrollbar_rect.x0 - 2), ry1);
 	}
 	of_panel_draw_scrollbar(&lay, max_r, s_mui.scroll);
 }

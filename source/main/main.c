@@ -3832,6 +3832,11 @@ static boolean main_loop_iteration(
 					observer_update((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
 					collision_log_end_period();
 					game_engine_update_non_deterministic((real)main_globals.halt_time_scale*main_globals.seconds_elapsed);
+					/* port: sync FaberOnline armor loadout and peer bipeds outside render_frame() (port/linux/game/faber_armor.c) */
+					{
+						extern void faber_armor_tick_sync(void);
+						faber_armor_tick_sync();
+					}
 					profile_scope_exit(main_non_deterministic_update_section)
 				}
 

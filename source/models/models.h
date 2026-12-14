@@ -90,6 +90,10 @@ void render_model(
 boolean model_data_report_once(
 	void const *data);
 
+/* port: verify a model's parts have valid vertex/index buffers before render_model() */
+boolean model_port_ready_for_render(
+	long model_index);
+
 /* ---------- globals */
 
 /* ---------- public code */

@@ -250,6 +250,12 @@ static const struct config_setting config_settings[] =
 		"Apply FaberOnline Season 3 weapon skin finishes to your local weapons." },
 	{ "display.armor_skins", _config_boolean, "true", "HALO_COSMETICS_ASKINS", _environment_value, _platform_all,
 		"Apply FaberOnline Season 3 armor coatings to your local Spartan armor and first-person hands." },
+	{ "forge.monitor_model", _config_string, "\"guilty_spark\"", "HALO_FORGE_MONITOR_MODEL", _environment_value, _platform_all,
+		"Forge Monitor avatar model: \"guilty_spark\" (343 Guilty Spark),\n"
+		"\"sentinel\" (Forerunner Sentinel), or \"sentinel_major\" (Gold Sentinel)." },
+	{ "forge.monitor_hud_overlay", _config_string, "\"auto\"", "HALO_FORGE_MONITOR_HUD", _environment_value, _platform_all,
+		"Forge Monitor optical visor overlay: \"auto\" (blue for 343, yellow\n"
+		"for Sentinels), \"blue\", \"yellow\", or \"off\"." },
 	{ "display.player_names", _config_string, "\"all\"", "HALO_PLAYER_NAMES", _environment_value, _platform_all,
 		"In multiplayer, whose names are drawn above their heads: \"all\",\n"
 		"\"allies\", \"enemies\" or \"none\". An enemy's shows only within the\n"

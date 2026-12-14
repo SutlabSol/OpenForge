@@ -64,6 +64,7 @@ struct openforge_faberlive_profile {
 	int hub_managed;
 	int ready;
 	int nameplate;
+	int nameplate_corner;
 	int fg;
 	int bg;
 	int secondary_layer;
@@ -78,6 +79,8 @@ struct openforge_faberlive_profile {
 	int armor_skin;
 	int weapon_skins_enabled;
 	int armor_skins_enabled;
+	int has_armor;
+	char armor_line[96];
 	char gamertag[32];
 	char clan_tag[16];
 	char country[16];
@@ -784,52 +787,265 @@ void openforge_main_menu_faberlive_clear_hover(void)
 int openforge_main_menu_faberlive_pill_visible(void)
 {
 #ifdef HALO_WINDOWS
-	if (openforge_faberlive_is_hub_managed())
-		return 0;
-	return openforge_faberlive_is_ready() ? 1 : 0;
+	return (openforge_faberlive_is_ready() || openforge_faberlive_is_hub_managed()) ? 1 : 0;
 #else
 	return 0;
 #endif
 }
 
+static void of_draw_nameplate_card(
+	short x0, short y0,
+	short x1, short y1,
+	float alpha,
+	int hovered,
+	char const *sub_override)
+{
+	short card_w = (short)(x1 - x0);
+	short card_h = (short)(y1 - y0);
+	long font_index;
+	char name_line[80];
+	char sub_line[64];
+	int is_online = 0;
+	uint32_t bg_col;
+	uint32_t border_col;
+	uint32_t tint_col;
+	uint32_t accent_col;
+	uint32_t title_col;
+	uint32_t sub_col;
+	short text_x0;
+	short em_sz;
+	short scrim_mid1, scrim_mid2;
+	short row_mid;
+
+	if (alpha <= 0.01f || card_w <= 20 || card_h <= 20)
+		return;
+
+	is_online = s_prof.signed_in ? 1 : 0;
+	bg_col = of_scale_argb(0xCC0B1626u, alpha);
+	border_col = of_scale_argb(hovered ? 0xFF66D8FFu : (is_online ? 0xCC4EA8DEu : 0x995B748Cu), alpha);
+	tint_col = of_scale_argb(0xFFFFFFFFu, alpha);
+	accent_col = of_scale_argb(is_online ? 0xFF3FD0FFu : 0xFF7A94AAu, alpha);
+	title_col = of_scale_argb(0xFFF4F9FFu, alpha);
+	sub_col = of_scale_argb(hovered ? 0xFFFFFFFFu : (is_online ? 0xFFA6E6FFu : 0xFFAABCCFu), alpha);
+
+	of_draw_rect(x0, y0, x1, y1, bg_col);
+	if (is_online && s_np_valid && s_np_bmp_init && s_np_bmp.hardware_format)
+	{
+		of_draw_bitmap_quad(&s_np_bmp, x0, y0, x1, y1, tint_col);
+		/* Graduated left-side readability scrim so right-hand nameplate hero art stays crisp */
+		scrim_mid1 = (short)(x0 + (card_w * 56) / 100);
+		scrim_mid2 = (short)(x0 + (card_w * 74) / 100);
+		of_draw_rect(x0, y0, scrim_mid1, y1, of_scale_argb(0x70060D18u, alpha));
+		of_draw_rect(scrim_mid1, y0, scrim_mid2, y1, of_scale_argb(0x30060D18u, alpha));
+	}
+	of_draw_border(x0, y0, x1, y1, 1, border_col);
+	if (is_online && of_visors_enabled())
+	{
+		const struct openforge_visor_style_desc *vs = of_visor_get(s_prof.visor_style);
+		short sx0 = (short)(x0 + 1);
+		short sx1 = (short)(x1 - 1);
+		short sw = (short)(sx1 - sx0);
+		if (sw >= 6)
+		{
+			short smid1 = (short)(sx0 + (sw * 42) / 100);
+			short smid2 = (short)(sx0 + (sw * 72) / 100);
+			of_draw_rect(sx0, (short)(y1 - 2), smid1, y1, of_scale_argb(of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b), alpha));
+			of_draw_rect(smid1, (short)(y1 - 2), smid2, y1, of_scale_argb(of_blend_rgb_argb(vs), alpha));
+			of_draw_rect(smid2, (short)(y1 - 2), sx1, y1, of_scale_argb(of_rgb_argb(vs->lo_r, vs->lo_g, vs->lo_b), alpha));
+		}
+	}
+	else if (!is_online)
+	{
+		of_draw_rect(x0, y0, (short)(x0 + 3), y1, accent_col);
+	}
+
+	em_sz = (short)(card_h - 14);
+	if (em_sz > 42)
+		em_sz = 42;
+	if (em_sz < 22)
+		em_sz = 22;
+
+	text_x0 = (short)(x0 + 10);
+	if (is_online && s_emblem_valid && s_emblem_bmp_init && s_emblem_bmp.hardware_format)
+	{
+		short ex0 = (short)(x0 + 8);
+		short ey0 = (short)(y0 + ((card_h - 2) - em_sz) / 2);
+		if (s_prof.bg == 0)
+			of_draw_rect((short)(ex0 - 1), (short)(ey0 - 1), (short)(ex0 + em_sz + 1), (short)(ey0 + em_sz + 1),
+				of_scale_argb(0x44060D18u, alpha));
+		of_draw_bitmap_quad(&s_emblem_bmp, ex0, ey0, (short)(ex0 + em_sz), (short)(ey0 + em_sz), tint_col);
+		text_x0 = (short)(ex0 + em_sz + 8);
+	}
+	else
+	{
+		short off_sz = (short)(em_sz - 4);
+		short ex0 = (short)(x0 + 9);
+		short ey0 = (short)(y0 + ((card_h - 2) - off_sz) / 2);
+		if (off_sz < 18) off_sz = 18;
+		of_draw_rect(ex0, ey0, (short)(ex0 + off_sz), (short)(ey0 + off_sz), of_scale_argb(0xAA17283Cu, alpha));
+		of_draw_border(ex0, ey0, (short)(ex0 + off_sz), (short)(ey0 + off_sz), 1, of_scale_argb(0xAA6A8AA8u, alpha));
+		text_x0 = (short)(ex0 + off_sz + 8);
+	}
+
+	if (is_online && s_prof.gamertag[0])
+	{
+		if (s_prof.clan_tag[0])
+			snprintf(name_line, sizeof(name_line), "[%s] %s", s_prof.clan_tag, s_prof.gamertag);
+		else
+			snprintf(name_line, sizeof(name_line), "%s", s_prof.gamertag);
+		if (sub_override && sub_override[0])
+			snprintf(sub_line, sizeof(sub_line), "%s", sub_override);
+		else if (s_prof.hub_managed && s_prof.country[0])
+			snprintf(sub_line, sizeof(sub_line), "FABERONLINE  %s", s_prof.country);
+		else
+			snprintf(sub_line, sizeof(sub_line), "FABERONLINE");
+	}
+	else
+	{
+		snprintf(name_line, sizeof(name_line), "LOCAL PLAYER");
+		if (sub_override && sub_override[0])
+			snprintf(sub_line, sizeof(sub_line), "%s", sub_override);
+		else
+			snprintf(sub_line, sizeof(sub_line), "OFFLINE PROFILE");
+	}
+
+	font_index = hud_get_font_index();
+	row_mid = (short)(y0 + (card_h * 52) / 100);
+	{
+		short name_x1 = (short)(x1 - 8);
+		int show_ws = (is_online && of_weapon_skins_enabled() && s_prof.weapon_skin > 0 && s_prof.weapon_skin < 16 && card_w >= 200) ? 1 : 0;
+		int show_as = (is_online && of_armor_skins_enabled() && s_prof.armor_skin > 0 && s_prof.armor_skin < 16 && card_w >= 200) ? 1 : 0;
+		if (show_ws || show_as)
+		{
+			short sx1 = (short)(x1 - 6);
+			short sy0 = (short)(y0 + 7);
+			short sy1 = (short)(sy0 + 13);
+			if (show_ws)
+			{
+				const struct openforge_skin_spec *ws = &k_weapon_skins[s_prof.weapon_skin];
+				short sx0 = (short)(sx1 - 18);
+				of_draw_rect(sx0, sy0, (short)(sx0 + 9), sy1, of_scale_argb(of_rgb_argb(ws->hi_r, ws->hi_g, ws->hi_b), alpha));
+				of_draw_rect((short)(sx0 + 9), sy0, sx1, sy1, of_scale_argb(of_rgb_argb(ws->lo_r, ws->lo_g, ws->lo_b), alpha));
+				of_draw_border(sx0, sy0, sx1, sy1, 1, of_scale_argb(of_rgb_argb(ws->sp_r, ws->sp_g, ws->sp_b), alpha));
+				of_draw_rect((short)(sx0 + 1), (short)(sy0 + 1), (short)(sx1 - 1), (short)(sy1 - 1), of_scale_argb(0x66060D18u, alpha));
+				of_draw_scaled_str(font_index, sx0, sy0, sx1, sy1, 0.50f, 2, "W", of_scale_argb(0xFFF8FAFCu, alpha), 0);
+				sx1 = (short)(sx0 - 4);
+			}
+			if (show_as)
+			{
+				const struct openforge_skin_spec *as = &k_armor_skins[s_prof.armor_skin];
+				short sx0 = (short)(sx1 - 18);
+				of_draw_rect(sx0, sy0, (short)(sx0 + 9), sy1, of_scale_argb(of_rgb_argb(as->hi_r, as->hi_g, as->hi_b), alpha));
+				of_draw_rect((short)(sx0 + 9), sy0, sx1, sy1, of_scale_argb(of_rgb_argb(as->lo_r, as->lo_g, as->lo_b), alpha));
+				of_draw_border(sx0, sy0, sx1, sy1, 1, of_scale_argb(of_rgb_argb(as->sp_r, as->sp_g, as->sp_b), alpha));
+				of_draw_rect((short)(sx0 + 1), (short)(sy0 + 1), (short)(sx1 - 1), (short)(sy1 - 1), of_scale_argb(0x66060D18u, alpha));
+				of_draw_scaled_str(font_index, sx0, sy0, sx1, sy1, 0.50f, 2, "A", of_scale_argb(0xFFF8FAFCu, alpha), 0);
+				sx1 = (short)(sx0 - 4);
+			}
+			if (sx1 < name_x1)
+				name_x1 = sx1;
+		}
+		of_draw_scaled_str(font_index, text_x0, (short)(y0 + 5), name_x1, row_mid, 0.78f, 0, name_line, title_col, 1);
+	}
+	{
+		short sub_x1 = (short)(x1 - 8);
+		if (is_online && of_armor_fx_enabled() && s_prof.armor_fx > 0 && s_prof.armor_fx < 16 && card_w >= 200)
+		{
+			const struct openforge_armor_fx_desc *fx = of_armor_fx_get(s_prof.armor_fx);
+			struct bitmap_data *glow = of_ensure_fx_glow_bitmap();
+			short badge_w = (short)(18 + (int)strlen(fx->badge_label) * 6);
+			short max_badge_w = (short)(x1 - text_x0 - 80);
+			if (badge_w > 86)
+				badge_w = 86;
+			if (badge_w > max_badge_w)
+				badge_w = max_badge_w;
+			if (badge_w >= 46)
+			{
+				short bx1 = (short)(x1 - 6);
+				short bx0 = (short)(bx1 - badge_w);
+				short by0 = (short)(row_mid + 2);
+				short by1 = (short)(y1 - 6);
+				if (by1 - by0 >= 12)
+				{
+					uint32_t hi_c = of_rgb_argb(fx->hi_r, fx->hi_g, fx->hi_b);
+					uint32_t lo_c = of_rgb_argb(fx->lo_r, fx->lo_g, fx->lo_b);
+					of_draw_rect(bx0, by0, bx1, by1, of_scale_argb((lo_c & 0x00FFFFFFu) | 0xA8000000u, alpha));
+					of_draw_border(bx0, by0, bx1, by1, 1, of_scale_argb((hi_c & 0x00FFFFFFu) | 0xB8000000u, alpha));
+					if (glow && glow->hardware_format)
+						of_draw_bitmap_quad_blend(glow, (float)bx0 + 1.0f, (float)by0 + 1.0f, (float)bx0 + 11.0f, (float)by1 - 1.0f, of_scale_argb(hi_c, alpha), 0);
+					of_draw_scaled_str(font_index, (short)(bx0 + 11), by0, (short)(bx1 - 3), by1, 0.50f, 0, fx->badge_label, of_scale_argb(0xFFF2F8FFu, alpha), 0);
+					sub_x1 = (short)(bx0 - 4);
+				}
+			}
+		}
+		of_draw_scaled_str(font_index, text_x0, row_mid, sub_x1, (short)(y1 - 4), 0.55f, 0, sub_line, sub_col, 1);
+	}
+}
+
 void openforge_main_menu_faberlive_draw(short vp_w, short vp_h, long font_index)
 {
 #ifdef HALO_WINDOWS
-	char gt[64];
-	char label[112];
-	int signed_in = 0;
-	short pill_w;
-	short pill_h = 24;
+	float aspect = 4.0f;
+	short card_w, card_h;
 	short x0, y0, x1, y1;
-	short text_x0;
-	uint32_t fill_col;
-	uint32_t accent_col;
-	uint32_t border_col;
-	uint32_t text_col;
-	int char_count;
+	int corner;
 
+	(void)font_index;
 	if (!openforge_main_menu_faberlive_pill_visible() || vp_w <= 200 || vp_h <= 100)
 		return;
 
 	openforge_cosmetics_sync();
-	gt[0] = '\0';
-	signed_in = openforge_faberlive_get_gamertag(gt, sizeof(gt));
-	if (signed_in && gt[0])
-		snprintf(label, sizeof(label), "[Alt+F1] FABERONLINE: %s", gt);
+	if (s_np_valid && s_np_w > 0 && s_np_h > 0)
+	{
+		aspect = (float)s_np_w / (float)s_np_h;
+		if (aspect < 3.0f)
+			aspect = 3.0f;
+		if (aspect > 4.5f)
+			aspect = 4.5f;
+	}
+
+	card_h = (vp_w < 700) ? 50 : 54;
+	card_w = (short)((float)card_h * aspect + 0.5f);
+	if (card_w > vp_w - 28)
+	{
+		card_w = (short)(vp_w - 28);
+		card_h = (short)((float)card_w / aspect + 0.5f);
+		if (card_h < 28)
+			card_h = 28;
+		card_w = (short)((float)card_h * aspect + 0.5f);
+		if (card_w > vp_w - 28)
+			card_w = (short)(vp_w - 28);
+	}
+
+	corner = s_prof.nameplate_corner;
+	if (corner == 1)
+	{
+		x0 = 12;
+		x1 = (short)(x0 + card_w);
+		y0 = 8;
+		y1 = (short)(y0 + card_h);
+	}
+	else if (corner == 2)
+	{
+		x0 = 12;
+		x1 = (short)(x0 + card_w);
+		y1 = (short)(vp_h - 10);
+		y0 = (short)(y1 - card_h);
+	}
+	else if (corner == 3)
+	{
+		x1 = (short)(vp_w - 12);
+		x0 = (short)(x1 - card_w);
+		y1 = (short)(vp_h - 30);
+		y0 = (short)(y1 - card_h);
+	}
 	else
-		snprintf(label, sizeof(label), "[Alt+F1] FABERONLINE: Sign In / Offline");
-
-	char_count = (int)strlen(label);
-	pill_w = (short)(28 + char_count * 7 + (s_emblem_valid && signed_in ? 24 : 4));
-	if (pill_w < 248)
-		pill_w = 248;
-	if (pill_w > vp_w - 28)
-		pill_w = (short)(vp_w - 28);
-
-	x1 = (short)(vp_w - 14);
-	y0 = 12;
-	x0 = (short)(x1 - pill_w);
-	y1 = (short)(y0 + pill_h);
+	{
+		x1 = (short)(vp_w - 12);
+		x0 = (short)(x1 - card_w);
+		y0 = 8;
+		y1 = (short)(y0 + card_h);
+	}
 
 	s_pill_x0 = x0;
 	s_pill_y0 = y0;
@@ -838,39 +1054,8 @@ void openforge_main_menu_faberlive_draw(short vp_w, short vp_h, long font_index)
 	s_pill_vp_w = vp_w;
 	s_pill_vp_h = vp_h;
 
-	{
-		const struct openforge_visor_style_desc *vs = of_visor_get(s_prof.visor_style);
-		int show_visor_sheen = (signed_in && of_visors_enabled()) ? 1 : 0;
-		fill_col = s_pill_hovered ? 0xE6142C48u : 0xCC0A1828u;
-		accent_col = show_visor_sheen ? of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b) : 0xFF7FA6C4u;
-		border_col = s_pill_hovered ? 0xFF66D8FFu : 0xAA4EA8DEu;
-		text_col = s_pill_hovered ? 0xFFFFFFFFu : 0xFFE6F4FFu;
-
-		of_draw_rect(x0, y0, x1, y1, fill_col);
-		of_draw_border(x0, y0, x1, y1, 1, border_col);
-		of_draw_rect(x0, y0, (short)(x0 + 3), y1, accent_col);
-		if (show_visor_sheen && (x1 - (x0 + 3)) >= 6)
-		{
-			short sx0 = (short)(x0 + 3);
-			short sw = (short)(x1 - sx0);
-			short smid1 = (short)(sx0 + (sw * 45) / 100);
-			short smid2 = (short)(sx0 + (sw * 72) / 100);
-			of_draw_rect(sx0, (short)(y1 - 2), smid1, y1, of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b));
-			of_draw_rect(smid1, (short)(y1 - 2), smid2, y1, of_blend_rgb_argb(vs));
-			of_draw_rect(smid2, (short)(y1 - 2), x1, y1, of_rgb_argb(vs->lo_r, vs->lo_g, vs->lo_b));
-		}
-	}
-
-	text_x0 = (short)(x0 + 9);
-	if (signed_in && s_emblem_valid && s_emblem_bmp_init && s_emblem_bmp.hardware_format)
-	{
-		short ex0 = (short)(x0 + 7);
-		short ey0 = (short)(y0 + 3);
-		of_draw_bitmap_quad(&s_emblem_bmp, ex0, ey0, (short)(ex0 + 18), (short)(ey0 + 18), 0xFFFFFFFFu);
-		text_x0 = (short)(ex0 + 23);
-	}
-
-	of_draw_scaled_str(font_index, text_x0, (short)(y0 + 2), (short)(x1 - 6), (short)(y1 - 3), 0.78f, 0, label, text_col, 1);
+	of_draw_nameplate_card(x0, y0, x1, y1, 1.0f, s_pill_hovered,
+		s_prof.signed_in ? "[Alt+F1] FABERONLINE" : "[Alt+F1] SIGN IN / OFFLINE");
 #else
 	(void)vp_w;
 	(void)vp_h;
@@ -944,20 +1129,6 @@ void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, sh
 	short card_w, card_h;
 	float aspect = 4.0f;
 	short x0, y0, x1, y1;
-	long font_index;
-	char name_line[80];
-	char sub_line[64];
-	int is_online = 0;
-	uint32_t bg_col;
-	uint32_t border_col;
-	uint32_t tint_col;
-	uint32_t accent_col;
-	uint32_t title_col;
-	uint32_t sub_col;
-	short text_x0;
-	short em_sz;
-	short scrim_mid1, scrim_mid2;
-	short row_mid;
 
 	if (alpha <= 0.01f || panel_x1 <= panel_x0)
 		return;
@@ -1000,7 +1171,7 @@ void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, sh
 			card_w = avail_w;
 	}
 
-	x0 = panel_x0;
+	x0 = (short)(panel_x0 + (avail_w - card_w) / 2);
 	x1 = (short)(x0 + card_w);
 	y1 = (short)(panel_y0 - 6);
 	y0 = (short)(y1 - card_h);
@@ -1010,188 +1181,19 @@ void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, sh
 		y1 = (short)(y0 + card_h);
 	}
 
-	is_online = s_prof.signed_in ? 1 : 0;
-	bg_col = of_scale_argb(0xCC0B1626u, alpha);
-	border_col = of_scale_argb(is_online ? 0xCC4EA8DEu : 0x995B748Cu, alpha);
-	tint_col = of_scale_argb(0xFFFFFFFFu, alpha);
-	accent_col = of_scale_argb(is_online ? 0xFF3FD0FFu : 0xFF7A94AAu, alpha);
-	title_col = of_scale_argb(0xFFF4F9FFu, alpha);
-	sub_col = of_scale_argb(is_online ? 0xFFA6E6FFu : 0xFFAABCCFu, alpha);
-
-	of_draw_rect(x0, y0, x1, y1, bg_col);
-	if (is_online && s_np_valid && s_np_bmp_init && s_np_bmp.hardware_format)
-	{
-		of_draw_bitmap_quad(&s_np_bmp, x0, y0, x1, y1, tint_col);
-		/* Graduated left-side readability scrim so right-hand nameplate hero art stays crisp */
-		scrim_mid1 = (short)(x0 + (card_w * 56) / 100);
-		scrim_mid2 = (short)(x0 + (card_w * 74) / 100);
-		of_draw_rect(x0, y0, scrim_mid1, y1, of_scale_argb(0x70060D18u, alpha));
-		of_draw_rect(scrim_mid1, y0, scrim_mid2, y1, of_scale_argb(0x30060D18u, alpha));
-	}
-	of_draw_border(x0, y0, x1, y1, 1, border_col);
-	if (is_online && of_visors_enabled())
-	{
-		const struct openforge_visor_style_desc *vs = of_visor_get(s_prof.visor_style);
-		short sx0 = (short)(x0 + 1);
-		short sx1 = (short)(x1 - 1);
-		short sw = (short)(sx1 - sx0);
-		if (sw >= 6)
-		{
-			short smid1 = (short)(sx0 + (sw * 42) / 100);
-			short smid2 = (short)(sx0 + (sw * 72) / 100);
-			of_draw_rect(sx0, (short)(y1 - 2), smid1, y1, of_scale_argb(of_rgb_argb(vs->hi_r, vs->hi_g, vs->hi_b), alpha));
-			of_draw_rect(smid1, (short)(y1 - 2), smid2, y1, of_scale_argb(of_blend_rgb_argb(vs), alpha));
-			of_draw_rect(smid2, (short)(y1 - 2), sx1, y1, of_scale_argb(of_rgb_argb(vs->lo_r, vs->lo_g, vs->lo_b), alpha));
-		}
-	}
-	else if (!is_online)
-	{
-		of_draw_rect(x0, y0, (short)(x0 + 3), y1, accent_col);
-	}
-
-	em_sz = (short)(card_h - 14);
-	if (em_sz > 44)
-		em_sz = 44;
-	if (em_sz < 22)
-		em_sz = 22;
-
-	text_x0 = (short)(x0 + 10);
-	if (is_online && s_emblem_valid && s_emblem_bmp_init && s_emblem_bmp.hardware_format)
-	{
-		short ex0 = (short)(x0 + 8);
-		short ey0 = (short)(y0 + ((card_h - 2) - em_sz) / 2);
-		of_draw_bitmap_quad(&s_emblem_bmp, ex0, ey0, (short)(ex0 + em_sz), (short)(ey0 + em_sz), tint_col);
-		text_x0 = (short)(ex0 + em_sz + 8);
-	}
-	else
-	{
-		short off_sz = (short)(em_sz - 4);
-		short ex0 = (short)(x0 + 9);
-		short ey0 = (short)(y0 + ((card_h - 2) - off_sz) / 2);
-		if (off_sz < 18) off_sz = 18;
-		of_draw_rect(ex0, ey0, (short)(ex0 + off_sz), (short)(ey0 + off_sz), of_scale_argb(0xAA17283Cu, alpha));
-		of_draw_border(ex0, ey0, (short)(ex0 + off_sz), (short)(ey0 + off_sz), 1, of_scale_argb(0xAA6A8AA8u, alpha));
-		text_x0 = (short)(ex0 + off_sz + 8);
-	}
-
-	if (is_online && s_prof.gamertag[0])
-	{
-		if (s_prof.clan_tag[0])
-			snprintf(name_line, sizeof(name_line), "[%s] %s", s_prof.clan_tag, s_prof.gamertag);
-		else
-			snprintf(name_line, sizeof(name_line), "%s", s_prof.gamertag);
-		if (s_prof.hub_managed && s_prof.country[0])
-			snprintf(sub_line, sizeof(sub_line), "FABERONLINE  %s", s_prof.country);
-		else
-			snprintf(sub_line, sizeof(sub_line), "FABERONLINE");
-	}
-	else
-	{
-		snprintf(name_line, sizeof(name_line), "LOCAL PLAYER");
-		snprintf(sub_line, sizeof(sub_line), "OFFLINE PROFILE");
-	}
-
-	font_index = hud_get_font_index();
-	row_mid = (short)(y0 + (card_h * 52) / 100);
-	{
-		short name_x1 = (short)(x1 - 8);
-		int show_ws = (is_online && of_weapon_skins_enabled() && s_prof.weapon_skin > 0 && s_prof.weapon_skin < 16 && card_w >= 200) ? 1 : 0;
-		int show_as = (is_online && of_armor_skins_enabled() && s_prof.armor_skin > 0 && s_prof.armor_skin < 16 && card_w >= 200) ? 1 : 0;
-		if (show_ws || show_as)
-		{
-			short sx1 = (short)(x1 - 6);
-			short sy0 = (short)(y0 + 7);
-			short sy1 = (short)(sy0 + 13);
-			if (show_ws)
-			{
-				const struct openforge_skin_spec *ws = &k_weapon_skins[s_prof.weapon_skin];
-				short sx0 = (short)(sx1 - 18);
-				of_draw_rect(sx0, sy0, (short)(sx0 + 9), sy1, of_scale_argb(of_rgb_argb(ws->hi_r, ws->hi_g, ws->hi_b), alpha));
-				of_draw_rect((short)(sx0 + 9), sy0, sx1, sy1, of_scale_argb(of_rgb_argb(ws->lo_r, ws->lo_g, ws->lo_b), alpha));
-				of_draw_border(sx0, sy0, sx1, sy1, 1, of_scale_argb(of_rgb_argb(ws->sp_r, ws->sp_g, ws->sp_b), alpha));
-				of_draw_rect((short)(sx0 + 1), (short)(sy0 + 1), (short)(sx1 - 1), (short)(sy1 - 1), of_scale_argb(0x66060D18u, alpha));
-				of_draw_scaled_str(font_index, sx0, sy0, sx1, sy1, 0.50f, 2, "W", of_scale_argb(0xFFF8FAFCu, alpha), 0);
-				sx1 = (short)(sx0 - 4);
-			}
-			if (show_as)
-			{
-				const struct openforge_skin_spec *as = &k_armor_skins[s_prof.armor_skin];
-				short sx0 = (short)(sx1 - 18);
-				of_draw_rect(sx0, sy0, (short)(sx0 + 9), sy1, of_scale_argb(of_rgb_argb(as->hi_r, as->hi_g, as->hi_b), alpha));
-				of_draw_rect((short)(sx0 + 9), sy0, sx1, sy1, of_scale_argb(of_rgb_argb(as->lo_r, as->lo_g, as->lo_b), alpha));
-				of_draw_border(sx0, sy0, sx1, sy1, 1, of_scale_argb(of_rgb_argb(as->sp_r, as->sp_g, as->sp_b), alpha));
-				of_draw_rect((short)(sx0 + 1), (short)(sy0 + 1), (short)(sx1 - 1), (short)(sy1 - 1), of_scale_argb(0x66060D18u, alpha));
-				of_draw_scaled_str(font_index, sx0, sy0, sx1, sy1, 0.50f, 2, "A", of_scale_argb(0xFFF8FAFCu, alpha), 0);
-				sx1 = (short)(sx0 - 4);
-			}
-			if (sx1 < name_x1)
-				name_x1 = sx1;
-		}
-		of_draw_scaled_str(font_index, text_x0, (short)(y0 + 5), name_x1, row_mid, 0.78f, 0, name_line, title_col, 1);
-	}
-	{
-		short sub_x1 = (short)(x1 - 8);
-		if (is_online && of_armor_fx_enabled() && s_prof.armor_fx > 0 && s_prof.armor_fx < 16 && card_w >= 200)
-		{
-			const struct openforge_armor_fx_desc *fx = of_armor_fx_get(s_prof.armor_fx);
-			struct bitmap_data *glow = of_ensure_fx_glow_bitmap();
-			short badge_w = (short)(18 + (int)strlen(fx->badge_label) * 6);
-			short max_badge_w = (short)(x1 - text_x0 - 80);
-			if (badge_w > 86)
-				badge_w = 86;
-			if (badge_w > max_badge_w)
-				badge_w = max_badge_w;
-			if (badge_w >= 46)
-			{
-				short bx1 = (short)(x1 - 6);
-				short bx0 = (short)(bx1 - badge_w);
-				short by0 = (short)(row_mid + 2);
-				short by1 = (short)(y1 - 6);
-				if (by1 - by0 >= 12)
-				{
-					uint32_t hi_c = of_rgb_argb(fx->hi_r, fx->hi_g, fx->hi_b);
-					uint32_t lo_c = of_rgb_argb(fx->lo_r, fx->lo_g, fx->lo_b);
-					of_draw_rect(bx0, by0, bx1, by1, of_scale_argb((lo_c & 0x00FFFFFFu) | 0xA8000000u, alpha));
-					of_draw_border(bx0, by0, bx1, by1, 1, of_scale_argb((hi_c & 0x00FFFFFFu) | 0xB8000000u, alpha));
-					if (glow && glow->hardware_format)
-						of_draw_bitmap_quad_blend(glow, (float)bx0 + 1.0f, (float)by0 + 1.0f, (float)bx0 + 11.0f, (float)by1 - 1.0f, of_scale_argb(hi_c, alpha), 0);
-					of_draw_scaled_str(font_index, (short)(bx0 + 11), by0, (short)(bx1 - 3), by1, 0.50f, 0, fx->badge_label, of_scale_argb(0xFFF2F8FFu, alpha), 0);
-					sub_x1 = (short)(bx0 - 4);
-				}
-			}
-		}
-		of_draw_scaled_str(font_index, text_x0, row_mid, sub_x1, (short)(y1 - 4), 0.56f, 0, sub_line, sub_col, 1);
-	}
+	of_draw_nameplate_card(x0, y0, x1, y1, alpha, 0, NULL);
 }
 
 void openforge_scoreboard_draw_local_row_badge(short row_x0, short row_y0, short row_x1, short row_y1, float alpha)
 {
-	short row_h;
-	short icon_sz;
-	short ex0, ey0;
-	uint32_t tint_col;
 	uint32_t row_hi;
 
 	if (alpha <= 0.01f || row_x1 <= row_x0 || row_y1 <= row_y0)
 		return;
 
-	row_h = (short)(row_y1 - row_y0);
-	tint_col = of_scale_argb(0xFFFFFFFFu, alpha);
 	row_hi = of_scale_argb(s_prof.signed_in ? 0x303FD0FFu : 0x2290A8C0u, alpha);
 	of_draw_rect(row_x0, row_y0, row_x1, row_y1, row_hi);
 	of_draw_rect(row_x0, row_y0, (short)(row_x0 + 2), row_y1, of_scale_argb(s_prof.signed_in ? 0xFF3FD0FFu : 0xFF8AA2B8u, alpha));
-
-	if (s_prof.signed_in && s_emblem_valid && s_emblem_bmp_init && s_emblem_bmp.hardware_format && row_h >= 6)
-	{
-		icon_sz = (short)(row_h - 2);
-		if (icon_sz < 8)
-			icon_sz = 8;
-		ex0 = (short)(row_x0 - icon_sz - 3);
-		if (ex0 < 2)
-			ex0 = 2;
-		ey0 = (short)(row_y0 + (row_h - icon_sz) / 2);
-		of_draw_bitmap_quad(&s_emblem_bmp, ex0, ey0, (short)(ex0 + icon_sz), (short)(ey0 + icon_sz), tint_col);
-	}
 }
 
 int openforge_cosmetics_force_scoreboard(void)

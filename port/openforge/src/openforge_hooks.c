@@ -2199,13 +2199,15 @@ static struct
 	int32_t pending_gp[FORGE_BIND_COUNT];
 	float pending_look_sens;
 	float pending_fly_speed;
+	int pending_monitor_avatar;
+	int pending_monitor_hud_mode;
 	int slot; /* 0 = Keyboard/Mouse, 1 = Controller */
 	int capturing_action; /* -1 when idle, 0..FORGE_BIND_COUNT-1 when waiting for input */
 	int capturing_slot;
 	unsigned long capture_start_ms;
 	int prev_vk_down[256];
 	int prev_gp_down[FORGE_GP_COUNT];
-} s_forge_controls_ui = { 0, { 0 }, { 0 }, 1.0f, 1.0f, 0, -1, 0, 0, { 0 }, { 0 } };
+} s_forge_controls_ui = { 0, { 0 }, { 0 }, 1.0f, 1.0f, 0, 0, 0, -1, 0, 0, { 0 }, { 0 } };
 
 static char const *const s_forge_bind_labels[FORGE_BIND_COUNT] = {
 	"FORGE / SPARTAN",
@@ -2262,6 +2264,8 @@ static void forge_controls_ui_ensure_loaded(void)
 		}
 		s_forge_controls_ui.pending_look_sens = (g_forge.controller_look_sens >= 0.25f) ? g_forge.controller_look_sens : 1.0f;
 		s_forge_controls_ui.pending_fly_speed = (g_forge.controller_fly_speed >= 0.25f) ? g_forge.controller_fly_speed : 1.0f;
+		s_forge_controls_ui.pending_monitor_avatar = (g_forge.monitor_avatar >= 0 && g_forge.monitor_avatar < NUMBER_OF_FORGE_MONITOR_AVATARS) ? g_forge.monitor_avatar : 0;
+		s_forge_controls_ui.pending_monitor_hud_mode = (g_forge.monitor_hud_mode >= 0 && g_forge.monitor_hud_mode < NUMBER_OF_FORGE_MONITOR_HUD_MODES) ? g_forge.monitor_hud_mode : 0;
 		s_forge_controls_ui.capturing_action = -1;
 		s_forge_controls_ui.initialized = 1;
 	}
@@ -2304,6 +2308,8 @@ boolean forge_controls_menu_event(
 			int32_t saved_gp[FORGE_BIND_COUNT];
 			float saved_ls = g_forge.controller_look_sens;
 			float saved_fs = g_forge.controller_fly_speed;
+			int saved_av = g_forge.monitor_avatar;
+			int saved_hud = g_forge.monitor_hud_mode;
 			for (i = 0; i < FORGE_BIND_COUNT; i++)
 			{
 				saved_vk[i] = g_forge.bind_vk[i];
@@ -2319,8 +2325,12 @@ boolean forge_controls_menu_event(
 			}
 			s_forge_controls_ui.pending_look_sens = 1.0f;
 			s_forge_controls_ui.pending_fly_speed = 1.0f;
+			s_forge_controls_ui.pending_monitor_avatar = 0;
+			s_forge_controls_ui.pending_monitor_hud_mode = 0;
 			g_forge.controller_look_sens = saved_ls;
 			g_forge.controller_fly_speed = saved_fs;
+			g_forge.monitor_avatar = saved_av;
+			g_forge.monitor_hud_mode = saved_hud;
 			s_forge_controls_ui.capturing_action = -1;
 			return TRUE;
 		}
@@ -2336,6 +2346,8 @@ boolean forge_controls_menu_event(
 		}
 		g_forge.controller_look_sens = s_forge_controls_ui.pending_look_sens;
 		g_forge.controller_fly_speed = s_forge_controls_ui.pending_fly_speed;
+		g_forge.monitor_avatar = s_forge_controls_ui.pending_monitor_avatar;
+		g_forge.monitor_hud_mode = s_forge_controls_ui.pending_monitor_hud_mode;
 		forge_controls_save();
 		return orig_pc_menu_event_function_invoke(widget, event_ptr, function_index, widget_deleted);
 	}
@@ -2377,6 +2389,18 @@ boolean forge_controls_menu_event(
 				if (s_forge_controls_ui.pending_fly_speed > 2.50f) s_forge_controls_ui.pending_fly_speed = 2.50f;
 				return TRUE;
 			}
+			if (row_idx == 2)
+			{
+				s_forge_controls_ui.pending_monitor_avatar =
+					(s_forge_controls_ui.pending_monitor_avatar + (dir < 0 ? NUMBER_OF_FORGE_MONITOR_AVATARS - 1 : 1)) % NUMBER_OF_FORGE_MONITOR_AVATARS;
+				return TRUE;
+			}
+			if (row_idx == 3)
+			{
+				s_forge_controls_ui.pending_monitor_hud_mode =
+					(s_forge_controls_ui.pending_monitor_hud_mode + (dir < 0 ? NUMBER_OF_FORGE_MONITOR_HUD_MODES - 1 : 1)) % NUMBER_OF_FORGE_MONITOR_HUD_MODES;
+				return TRUE;
+			}
 			s_forge_controls_ui.slot = 1;
 			return TRUE;
 		}
@@ -2415,6 +2439,18 @@ boolean forge_controls_menu_event(
 				s_forge_controls_ui.pending_fly_speed += 0.25f;
 				if (s_forge_controls_ui.pending_fly_speed > 2.50f)
 					s_forge_controls_ui.pending_fly_speed = 0.25f;
+				return TRUE;
+			}
+			if (row_idx == 2)
+			{
+				s_forge_controls_ui.pending_monitor_avatar =
+					(s_forge_controls_ui.pending_monitor_avatar + 1) % NUMBER_OF_FORGE_MONITOR_AVATARS;
+				return TRUE;
+			}
+			if (row_idx == 3)
+			{
+				s_forge_controls_ui.pending_monitor_hud_mode =
+					(s_forge_controls_ui.pending_monitor_hud_mode + 1) % NUMBER_OF_FORGE_MONITOR_HUD_MODES;
 				return TRUE;
 			}
 		}
@@ -2590,17 +2626,40 @@ static void forge_controls_menu_update(struct forge_widget_instance *list)
 		}
 		else if (group == 5)
 		{
-			if (idx == 0 || idx == 1)
+			if (idx >= 0 && idx <= 3)
 			{
-				int pct = (int)((idx == 0 ? s_forge_controls_ui.pending_look_sens : s_forge_controls_ui.pending_fly_speed) * 100.0f + 0.5f);
 				row->visible = TRUE;
 				row->vertical_offset = (short)(103 + idx * 30);
-				fw_text_set_ascii(lbl_w, (idx == 0) ? "PAD LOOK SENS" : "PAD FLY SPEED");
-				if (row == focused_row)
-					snprintf(col0, sizeof(col0), "< %d%% >", pct);
+				if (idx == 0 || idx == 1)
+				{
+					int pct = (int)((idx == 0 ? s_forge_controls_ui.pending_look_sens : s_forge_controls_ui.pending_fly_speed) * 100.0f + 0.5f);
+					fw_text_set_ascii(lbl_w, (idx == 0) ? "PAD LOOK SENS" : "PAD FLY SPEED");
+					if (row == focused_row)
+						snprintf(col0, sizeof(col0), "< %d%% >", pct);
+					else
+						snprintf(col0, sizeof(col0), "%d%%", pct);
+					snprintf(col1, sizeof(col1), "LEFT / RIGHT");
+				}
+				else if (idx == 2)
+				{
+					char const *av_nm = forge_monitor_avatar_name(s_forge_controls_ui.pending_monitor_avatar);
+					fw_text_set_ascii(lbl_w, "MONITOR AVATAR");
+					if (row == focused_row)
+						snprintf(col0, sizeof(col0), "< %s >", av_nm);
+					else
+						snprintf(col0, sizeof(col0), "%s", av_nm);
+					snprintf(col1, sizeof(col1), forge_monitor_avatar_is_available(s_forge_controls_ui.pending_monitor_avatar) ? "ENTER / L-R" : "NEEDS CAMPAIGN");
+				}
 				else
-					snprintf(col0, sizeof(col0), "%d%%", pct);
-				snprintf(col1, sizeof(col1), "LEFT / RIGHT");
+				{
+					char const *hud_nm = forge_monitor_hud_mode_name(s_forge_controls_ui.pending_monitor_hud_mode);
+					fw_text_set_ascii(lbl_w, "MONITOR VISOR HUD");
+					if (row == focused_row)
+						snprintf(col0, sizeof(col0), "< %s >", hud_nm);
+					else
+						snprintf(col0, sizeof(col0), "%s", hud_nm);
+					snprintf(col1, sizeof(col1), "ENTER / L-R");
+				}
 				fw_text_set_ascii(bind0_w, col0);
 				fw_text_set_ascii(bind1_w, col1);
 			}
@@ -3438,7 +3497,8 @@ void network_chat_update(void)
 					strcmp(vshot, "v150_lmap") == 0 || strcmp(vshot, "v150_mode") == 0 ||
 					strcmp(vshot, "v150_trg") == 0 || strcmp(vshot, "v150_snd") == 0 ||
 					strcmp(vshot, "v160_mod_profile") == 0 ||
-					strcmp(vshot, "v1210_gpu_lmap") == 0) && s_menu_shot_frames == 8)
+					strcmp(vshot, "v1210_gpu_lmap") == 0 ||
+					strncmp(vshot, "v123_", 5) == 0) && s_menu_shot_frames == 8)
 				{
 					extern void ui_widgets_close_all(void);
 					extern void main_set_map_name(char const *map_name);
@@ -3448,7 +3508,9 @@ void network_chat_update(void)
 					extern void main_menu_switch_to_single_player(void);
 					int is_bg = (strncmp(vshot, "v140_", 5) == 0 || strncmp(vshot, "v150_", 5) == 0 ||
 						strcmp(vshot, "v160_mod_profile") == 0 ||
-						strcmp(vshot, "v1210_gpu_lmap") == 0);
+						strcmp(vshot, "v1210_gpu_lmap") == 0 ||
+						strcmp(vshot, "v123_f3_spark") == 0 ||
+						strcmp(vshot, "v123_avatar_sentinel") == 0);
 					g_forge_session_enabled = 1;
 					ui_widgets_close_all();
 					forge_set_endless_slayer_variant();
@@ -3519,7 +3581,8 @@ void network_chat_update(void)
 	openforge_rtv_tick_ingame();
 	{
 		char const *vshot = getenv("OPENFORGE_VISUAL_SHOT");
-		if (vshot && (strcmp(vshot, "a30_inspector") == 0 || strcmp(vshot, "a30_timeline") == 0) &&
+		if (vshot && (strcmp(vshot, "a30_inspector") == 0 || strcmp(vshot, "a30_timeline") == 0 ||
+			strcmp(vshot, "v123_mission_a30") == 0) &&
 			g_forge.initialized && cur_map && strstr(cur_map, "a30"))
 		{
 			static int s_a30_shot_done = 0;
@@ -3527,6 +3590,15 @@ void network_chat_update(void)
 			{
 				struct openforge_mission_state *ms = openforge_mission_get_mut();
 				g_forge.mode = _forge_mode_3d_monitor;
+				if (strcmp(vshot, "v123_mission_a30") == 0)
+				{
+					g_forge.monitor_avatar = _forge_avatar_guilty_spark;
+					g_forge.monitor_hud_mode = _forge_monitor_hud_auto;
+					openforge_mission_menu_open();
+					openforge_mission_set_tab(OPENFORGE_MISSION_TAB_STOCK_MAP);
+				}
+				else
+				{
 				ms->volumes[0].active = 1;
 				snprintf(ms->volumes[0].name, sizeof(ms->volumes[0].name), "tv_breach");
 				ms->volumes[0].pos[0] = g_forge.cam_x; ms->volumes[0].pos[1] = g_forge.cam_y; ms->volumes[0].pos[2] = g_forge.cam_z;
@@ -3552,14 +3624,16 @@ void network_chat_update(void)
 					openforge_mission_menu_open();
 					openforge_mission_debug_toggle();
 				}
-				else if (!openforge_mission_timeline_active())
-				{
-					openforge_mission_timeline_toggle();
+					else if (!openforge_mission_timeline_active())
+					{
+						openforge_mission_timeline_toggle();
+					}
 				}
 			}
 		}
 		else if (vshot && (strncmp(vshot, "v140_", 5) == 0 || strncmp(vshot, "v150_", 5) == 0 ||
-			strcmp(vshot, "v160_mod_profile") == 0 || strcmp(vshot, "v1210_gpu_lmap") == 0) &&
+			strcmp(vshot, "v160_mod_profile") == 0 || strcmp(vshot, "v1210_gpu_lmap") == 0 ||
+			strcmp(vshot, "v123_f3_spark") == 0 || strcmp(vshot, "v123_avatar_sentinel") == 0) &&
 			strcmp(vshot, "v140_menu") != 0 && strcmp(vshot, "v150_menu") != 0 &&
 			g_forge.initialized && cur_map && strstr(cur_map, "bloodgulch"))
 		{
@@ -3567,7 +3641,22 @@ void network_chat_update(void)
 			if (++s_v140_shot_done == 5)
 			{
 				g_forge.mode = _forge_mode_3d_monitor;
-				if (strcmp(vshot, "v1210_gpu_lmap") == 0)
+				if (strcmp(vshot, "v123_f3_spark") == 0)
+				{
+					g_forge.monitor_avatar = _forge_avatar_guilty_spark;
+					g_forge.monitor_hud_mode = _forge_monitor_hud_auto;
+					g_forge.active_modal = _forge_modal_map_options;
+					g_forge.map_options_cursor = 4;
+				}
+				else if (strcmp(vshot, "v123_avatar_sentinel") == 0)
+				{
+					g_forge.monitor_avatar = _forge_avatar_sentinel;
+					g_forge.monitor_hud_mode = _forge_monitor_hud_auto;
+					g_forge.avatar_modal_return_modal = _forge_modal_none;
+					g_forge.avatar_modal_cursor = _forge_avatar_sentinel;
+					g_forge.active_modal = _forge_modal_monitor_avatar;
+				}
+				else if (strcmp(vshot, "v1210_gpu_lmap") == 0)
 				{
 					openforge_env_menu_open_tab(OPENFORGE_ENV_TAB_LIGHTMAPS);
 					openforge_env_rebake_from_active_sky();
@@ -4119,6 +4208,42 @@ boolean hs_compile_and_evaluate(char const *source)
 				FALSE,
 				"Mode: %s",
 				g_forge.mode == _forge_mode_3d_monitor ? "Forge Mode" : "Spartan Play");
+			return TRUE;
+		}
+		if (_strnicmp(s, "monitor_model", 13) == 0 && (s[13] == '\0' || s[13] == ' ' || s[13] == '\t'))
+		{
+			char const *arg = s + 13;
+			while (*arg == ' ' || *arg == '\t') arg++;
+			if (!*arg)
+				g_forge.monitor_avatar = (g_forge.monitor_avatar + 1) % NUMBER_OF_FORGE_MONITOR_AVATARS;
+			else if (_stricmp(arg, "0") == 0 || _stricmp(arg, "spark") == 0 || _stricmp(arg, "guilty_spark") == 0)
+				g_forge.monitor_avatar = _forge_avatar_guilty_spark;
+			else if (_stricmp(arg, "1") == 0 || _stricmp(arg, "sentinel") == 0)
+				g_forge.monitor_avatar = _forge_avatar_sentinel;
+			else if (_stricmp(arg, "2") == 0 || _stricmp(arg, "major") == 0 || _stricmp(arg, "sentinel_major") == 0 || _stricmp(arg, "gold") == 0)
+				g_forge.monitor_avatar = _forge_avatar_sentinel_major;
+			forge_controls_save();
+			console_printf(FALSE, "Monitor Avatar: %s", forge_monitor_avatar_name(g_forge.monitor_avatar));
+			forge_set_status("Monitor Avatar: %s", forge_monitor_avatar_name(g_forge.monitor_avatar));
+			return TRUE;
+		}
+		if (_strnicmp(s, "monitor_hud", 11) == 0 && (s[11] == '\0' || s[11] == ' ' || s[11] == '\t'))
+		{
+			char const *arg = s + 11;
+			while (*arg == ' ' || *arg == '\t') arg++;
+			if (!*arg)
+				g_forge.monitor_hud_mode = (g_forge.monitor_hud_mode + 1) % NUMBER_OF_FORGE_MONITOR_HUD_MODES;
+			else if (_stricmp(arg, "0") == 0 || _stricmp(arg, "auto") == 0)
+				g_forge.monitor_hud_mode = _forge_monitor_hud_auto;
+			else if (_stricmp(arg, "1") == 0 || _stricmp(arg, "blue") == 0)
+				g_forge.monitor_hud_mode = _forge_monitor_hud_blue;
+			else if (_stricmp(arg, "2") == 0 || _stricmp(arg, "yellow") == 0 || _stricmp(arg, "amber") == 0)
+				g_forge.monitor_hud_mode = _forge_monitor_hud_yellow;
+			else if (_stricmp(arg, "3") == 0 || _stricmp(arg, "off") == 0)
+				g_forge.monitor_hud_mode = _forge_monitor_hud_off;
+			forge_controls_save();
+			console_printf(FALSE, "Monitor Visor HUD: %s", forge_monitor_hud_mode_name(g_forge.monitor_hud_mode));
+			forge_set_status("Monitor Visor HUD: %s", forge_monitor_hud_mode_name(g_forge.monitor_hud_mode));
 			return TRUE;
 		}
 	}

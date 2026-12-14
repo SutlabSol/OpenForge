@@ -22,6 +22,8 @@
 static HMODULE s_dll = NULL;
 static const struct fl_api_v1 *s_api = NULL;
 static fl_get_extra_cosmetic_fn s_get_extra_fn = NULL;
+static fl_fetch_lobby_armor_fn s_fetch_lobby_armor_fn = NULL;
+static fl_set_local_armor_fn s_set_local_armor_fn = NULL;
 static int s_hub_managed = 0;
 
 static int fl_env_is_one(const char *name)
@@ -98,6 +100,8 @@ static void fl_load_runtime_dll(void)
 			s_dll = mod;
 			s_api = api;
 			s_get_extra_fn = (fl_get_extra_cosmetic_fn)(void *)GetProcAddress(mod, "faber_lite_get_extra_cosmetic");
+			s_fetch_lobby_armor_fn = (fl_fetch_lobby_armor_fn)(void *)GetProcAddress(mod, "faber_lite_fetch_lobby_armor");
+			s_set_local_armor_fn = (fl_set_local_armor_fn)(void *)GetProcAddress(mod, "faber_lite_set_local_armor");
 			return;
 		}
 		FreeLibrary(mod);
@@ -128,6 +132,8 @@ void fl_loader_shutdown(void)
 		s_api->shutdown();
 	s_api = NULL;
 	s_get_extra_fn = NULL;
+	s_fetch_lobby_armor_fn = NULL;
+	s_set_local_armor_fn = NULL;
 	if (s_dll)
 	{
 		FreeLibrary(s_dll);
@@ -270,6 +276,30 @@ int fl_loader_get_extra_cosmetic(const char *key, char *out_val, size_t cap)
 		return s_get_extra_fn(key, out_val, cap);
 #else
 	(void)key;
+#endif
+	return 0;
+}
+
+int fl_loader_fetch_lobby_armor(const char *gamertags_csv, char *out_buf, size_t cap)
+{
+	if (out_buf && cap > 0)
+		out_buf[0] = '\0';
+#ifdef _WIN32
+	if (s_fetch_lobby_armor_fn && gamertags_csv && gamertags_csv[0] && out_buf && cap > 0)
+		return s_fetch_lobby_armor_fn(gamertags_csv, out_buf, cap);
+#else
+	(void)gamertags_csv;
+#endif
+	return 0;
+}
+
+int fl_loader_set_local_armor(const char *armor_line)
+{
+#ifdef _WIN32
+	if (!s_hub_managed && s_set_local_armor_fn && armor_line && armor_line[0])
+		return s_set_local_armor_fn(armor_line);
+#else
+	(void)armor_line;
 #endif
 	return 0;
 }
