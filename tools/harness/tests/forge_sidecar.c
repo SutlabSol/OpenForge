@@ -2,7 +2,6 @@
 FORGE_SIDECAR.C (test)
 
 Tests custom_edition_map_format_forge_summary from port/linux/game/custom_edition_maps.c
-and sidecar integrity/prespawn/round lifecycle from port/linux/game/forge_sidecar.c
 against synthetic `.txt` Forge sidecar files in a temporary directory.
 */
 
@@ -98,7 +97,7 @@ static void build_tmp_prefix(char *dir_out, size_t dir_sz, char *full_out, size_
 	if (!tmp || !tmp[0]) tmp = ".";
 	snprintf(dir_out, dir_sz, "%s\\", tmp);
 #else
-	snprintf(dir_out, sizeof(dir_out), "/tmp/");
+	snprintf(dir_out, dir_sz, "/tmp/");
 #endif
 	snprintf(full_out, full_sz, "%s%s.txt", dir_out, leaf);
 }
@@ -118,7 +117,7 @@ static struct tag_block s_original_spawns, s_original_flags, s_original_equipmen
 static struct scenario_netgame_equipment *s_round_equipment;
 static char s_selected_base[256], s_selected_sidecar_leaf[128], *s_round_text;
 static int s_prespawn_active, s_prespawn_clear_stock, s_parsed_def_count;
-static struct forge_sidecar_default_edit s_parsed_defs[FORGE_SIDECAR_MAX_DEFAULT_EDITS];
+static struct forge_default_object_edit s_parsed_defs[FORGE_MAX_DEFAULT_OBJECT_EDITS];
 static int connection, server, split, selected_level, errors;
 static struct { int game_engine_index; } variant = { game_engine_ctf };
 static char const *const maps[] = { "levels\\test\\arena", "custom_maps\\arena", "custom_maps\\variant" };
@@ -144,10 +143,11 @@ static void reset_sidecar_runtime(void)
 	s_spawn_count = s_flag_count = s_prespawn_active = s_prespawn_clear_stock = s_parsed_def_count = 0;
 }
 
+/* Browser listing names are independent of the wire version and game kind. */
 #define P2P_LISTING_NAME_SIZE 31
 struct p2p_listing { int network_version, kind; char name[32], gametype[32]; };
 static void text_to_wide(char const *s, wchar_t *out, size_t cap) { mbstowcs(out, s, cap); }
-static int player_name_clean(wchar_t *s, size_t cap) { (void)cap; return !!*s && *s != L' '; }
+static int player_name_clean(wchar_t *s, size_t cap) { return !!*s; }
 static struct forge_sidecar_tag_instance tags[2];
 static void *cache_files_tag_instances(long *count) { *count = NUMBEROF(tags); return tags; }
 static unsigned long tag_get_group_tag(long index) { return tags[index].group_tag; }
@@ -158,20 +158,14 @@ struct particle_system_datum { int flags; long object_index; };
 static struct particle_system_datum particles;
 #define particle_system_get(index) (&particles)
 #define SET_FLAG(flags, bit, value) ((flags) = ((flags) & ~(1 << (bit))) | ((!!(value)) << (bit)))
-static int forge_sidecar_editor_enabled(void) { return 0; }
-static void forge_sidecar_notify_pending_leaf(char const *leaf) { (void)leaf; }
-static int forge_runtime_owns_sidecar(void) { return 0; }
-static int forge_runtime_uses_team_starts(void) { return 0; }
-static void forge_prespawn_load_for_map(char const *map_name) { (void)map_name; }
-static int forge_should_skip_netgame_equipment_index(long idx) { (void)idx; return 0; }
-static int forge_prespawn_should_skip_netgame_equipment_index(long idx) { (void)idx; return 0; }
 #include "round.inc"
 
 static void check_round(void)
 {
 	struct scenario_netgame_flag flags[2] = {0};
 	struct player_starting_location original = {0}, *starts;
-	struct p2p_listing games[] = {{44, 0, "Ordinary", "Forge"}, {44, 0, "   ", ""}};
+	struct p2p_listing games[] = {{44, 0, "Ordinary", "Forge"}, {44, 0xc6, "Editor", ""},
+		{0x4635, 0, "Old", ""}, {0x4636, 0, "New", ""}};
 	char dir[256], path[512], folder[512];
 	struct scenario_netgame_equipment stock_items[2] = {{{10, 20, 1}, 0}, {{10, 20, 1}, 0}};
 	char const *variant_text = "Base Map: mcc_maps/arena\n[ForgeState]\n"
@@ -231,7 +225,7 @@ static void check_round(void)
 	CHECK(find_mp_level_index(maps, 3, "arena") == 0 &&
 		find_mp_level_index(maps, 3, "custom_maps\\arena") == 1 &&
 		find_mp_level_index(maps, 3, "custom_maps\\variant") == NONE, "base map identity");
-	CHECK(lobby_browser_valid_games(games, 2) == 1 && !strcmp(games[0].name, "Ordinary"), "browser identity");
+	CHECK(lobby_browser_valid_games(games, 4) == 1 && !strcmp(games[0].name, "Ordinary"), "browser identity");
 	remove(path);
 }
 
@@ -323,7 +317,7 @@ int main(int argc, char **argv)
 		float x, y, z, yaw, pitch, roll;
 		int team = 0;
 		char tpath[256];
-		struct forge_sidecar_default_edit def_ed;
+		struct forge_default_object_edit def_ed;
 		struct forge_sidecar_spawn sp;
 		struct forge_sidecar_netgame_flag nf;
 
@@ -368,7 +362,7 @@ int main(int argc, char **argv)
 		uint32_t crc_lf = forge_crc32_skip_cr(body_lf, strlen(body_lf));
 		uint32_t crc_crlf = forge_crc32_skip_cr(body_crlf, strlen(body_crlf));
 		char valid_v2[256], bad_v2[256];
-		static char const legacy_v1[] = "[OpenCE Forge Map]\nBase Map: bloodgulch\n\n[ForgeState]\nEND\n";
+		static char const legacy_v1[] = "[OpenCEForge]\nBaseMap=bloodgulch\n\n[ForgeState]\nEND\n";
 		char sub_cm[320], primary_p[360], prev_p[360];
 		size_t out_sz = 0;
 		int used_prev = 0;
@@ -376,10 +370,10 @@ int main(int argc, char **argv)
 
 		CHECK(crc_lf == crc_crlf && crc_lf != 0u, "CRC32 must be CRLF-invariant and non-zero");
 		snprintf(valid_v2, sizeof(valid_v2),
-			"[OpenCE Forge Map]\nFormatVersion=2\nChecksum=%08x\n\n%s",
+			"[OpenCEForge]\nFormatVersion=2\nChecksum=%08x\n\n%s",
 			(unsigned)crc_lf, body_lf);
 		snprintf(bad_v2, sizeof(bad_v2),
-			"[OpenCE Forge Map]\nFormatVersion=2\nChecksum=%08x\n\n[ForgeState]\nTAMPERED\nEND\n",
+			"[OpenCEForge]\nFormatVersion=2\nChecksum=%08x\n\n[ForgeState]\nTAMPERED\nEND\n",
 			(unsigned)crc_lf);
 		CHECK(forge_sidecar_verify_checksum(valid_v2, strlen(valid_v2)), "matching v2 checksum must pass");
 		CHECK(!forge_sidecar_verify_checksum(bad_v2, strlen(bad_v2)), "tampered v2 body must fail checksum");
@@ -435,20 +429,20 @@ int main(int argc, char **argv)
 	}
 	else CASE("tag_identity")
 	{
-		char const *tagp = "objects\\shared";
+		char const *path = "objects\\\\shared";
 		tags[0].group_tag = 'scen';
-		tags[0].name = tagp;
+		tags[0].name = path;
 		tags[0].tag_index = 0;
 		tags[0].base_address = &tags[0];
-		CHECK(resolve_active_map_object_tag('weap', tagp) == NONE, "scenery substituted for a missing weapon");
-		CHECK(!forge_edit_matches_tag(0, 'weap', tagp), "weapon edit accepted a scenery definition");
+		CHECK(resolve_active_map_object_tag('weap', path) == NONE, "scenery substituted for a missing weapon");
+		CHECK(!forge_edit_matches_tag(0, 'weap', path), "weapon edit accepted a scenery definition");
 		tags[1] = tags[0];
 		tags[1].group_tag = 'weap';
 		tags[1].tag_index = 1;
-		CHECK(resolve_active_map_object_tag('weap', tagp) == 1 && forge_edit_matches_tag(1, 'weap', tagp),
+		CHECK(resolve_active_map_object_tag('weap', path) == 1 && forge_edit_matches_tag(1, 'weap', path),
 			"same-path scenery hid a loaded weapon");
 		tags[1].name = NULL;
-		CHECK(resolve_active_map_object_tag('weap', tagp) == NONE, "unnamed tag accepted");
+		CHECK(resolve_active_map_object_tag('weap', path) == NONE, "unnamed tag accepted");
 	}
 	else CASE("orphan_particles")
 	{
@@ -461,10 +455,10 @@ int main(int argc, char **argv)
 		check_round();
 	else CASE("prespawn_index_and_clear")
 	{
-		static struct forge_sidecar_default_edit defs[8];
+		static struct forge_default_object_edit defs[8];
 		int clear_stock = 0, def_count = 0;
 		static char const txt[] =
-			"[OpenCE Forge Map]\n"
+			"[OpenCEForge]\n"
 			"FormatVersion=2\n"
 			"ClearStockObjects=1\n\n"
 			"[ForgeState]\n"

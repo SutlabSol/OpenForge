@@ -75,14 +75,17 @@ def test_environmental_model_gpu_resource_lifecycle():
     code = enum_with(read('port/linux/include/modern_shadows.h'), 'SUN_TILE_NEAR') + '\n'
     code += function(read('port/linux/include/modern_shadows.h'), 'modern_sun_detail_extent')
     code += source[source.index('struct environment_receiver_uniforms'):source.index('static GLuint environment_program')]
+    code += enum_with(source, 'POSED_WIDE') + '\n'
+    code += function(read('port/linux/src/modern_shadows_gl.c'), 'shadow_draw_order')
+    code += source[source.index('struct sun_caster_pose'):source.index('static unsigned int sun_unchanged_object_tiles')]
     code += '\n'.join(function(source, n) for n in (
         'modern_environment_window', 'sun_release_far', 'modern_environment_dispose',
         'environment_resize_texture', 'sun_prepare_static_detail', 'sun_prepare_detail_range', 'sun_depth_resources', 'sun_prepare_far', 'modern_environment_sun_outer_radius', 'modern_environment_sun_detail_radius', 'modern_environment_sun_interior',
         'modern_environment_model_clear', 'modern_environment_model_active',
         'modern_environment_model_reuse', 'environment_model_resources', 'modern_environment_model_begin',
         'modern_environment_model_end', 'sun_fit_tile', 'sun_prepare_contact', 'modern_environment_sun_contact_extent', 'modern_environment_sun_begin',
-        'sun_draw_batch', 'modern_environment_sun_static',
-        'modern_environment_sun_finish', 'modern_environment_sun_model'))
+        'sun_detail_covers_near', 'sun_draw_batch', 'modern_environment_sun_static',
+        'sun_unchanged_object_tiles', 'modern_environment_sun_finish', 'modern_environment_sun_model'))
     spots = read('port/linux/src/modern_spots_gl.inl')
     code += function(spots, 'flush_spot_batch') + function(spots, 'modern_spot_end')
     status, output = run(build('environment_model_maps', (('under_test.inc', code),)), 'all')
@@ -110,3 +113,25 @@ def test_world_stencil_state_and_stock_transitions():
     for platform in ('', '#define HALO_GLES 1\n'):
         status, output = run(build('environment_stencil', (('under_test.inc', platform + code),)), 'all')
         assert status == 0, output
+
+
+def test_bsp_shader_radiosity():
+    from tools.harness import structure
+    source = read('port/linux/game/modern_spots.inl')
+    code = structure(source, 'spot_source')
+    code += function(read('port/linux/game/shader_emission.h'), 'shader_emission')
+    code += source[source.index('enum { PATCH_TRIANGLES'):source.index('static void append_patch')]
+    code += ''.join(function(source, name) for name in
+                    ('append_patch', 'store_patch', 'split_patch', 'patch_connected', 'patch_triangle', 'material_patch_batch', 'material_patches', 'legacy_material_patches'))
+    status, output = run(build('emissive_surface', (('under_test.inc', code),)), 'all')
+    assert status == 0, output
+
+def test_empty_fixture_cannot_displace_a_contributing_source():
+    from tools.harness import structure
+    source = read('port/linux/game/modern_spots.inl')
+    code = structure(source, 'spot_source') + structure(source, 'fixture_family')
+    code += 'static struct fixture_family fixture_families[4];\n'
+    code += 'static int fixture_family_count, expanded_fixtures;\n'
+    code += function(source, 'fixture_casters') + function(source, 'admit_fixture')
+    status, output = run(build('fixture_selection', (('under_test.inc', code),)), 'all')
+    assert status == 0, output

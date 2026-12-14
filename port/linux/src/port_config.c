@@ -270,6 +270,15 @@ static const struct config_setting config_settings[] =
 		"from the game's first tick, which the items' respawn periods count from\n"
 		"too: a weapon is back on the map at every multiple of its period on the\n"
 		"clock." },
+	/* port: Halo PC's countdown of a time limit's end, which the Xbox game
+	had not (it had no time limit): game_engine.c's
+	game_engine_update_time_remaining. On by default: the project's choice */
+	{ "display.time_remaining", _config_boolean, "true", "HALO_TIME_REMAINING", _environment_value, _platform_all,
+		"In a multiplayer game with a time limit, count down its end in the HUD's\n"
+		"messages, as Halo PC does: \"20:00 Remaining\", \"15:00\", \"10:00\", each\n"
+		"minute from \"5:00\" to \"1:00\", \" :30\", then \" :05 Remaining\" to \" :01\n"
+		"Remaining\", a line each second. Each player's own, in a network game\n"
+		"too." },
 	{ "display.scoreboard_team_layout", _config_string, "\"teams\"", "HALO_SCOREBOARD_TEAM_LAYOUT", _environment_value,
 		_platform_all,
 		"How the scoreboard lists a team game's players: \"teams\" in a column for\n"
@@ -336,12 +345,20 @@ static const struct config_setting config_settings[] =
 		"size on the display's, so that more detail is kept at a distance at high\n"
 		"resolutions; \"highest\" draws the models \"native\" does, each at its most\n"
 		"detailed level." },
+	{ "display.draw_distance", _config_integer, "1024", "HALO_DRAW_DISTANCE", _environment_value, _platform_all,
+		"How far the camera draws the level, objects and effects, in world units\n"
+		"(one is ten feet), from 256 to 4096: 1024 as the Xbox; 2048 or 4096 to\n"
+		"see across the largest Custom Edition maps. A map's fog that turns\n"
+		"opaque nearer still ends the view there. The console's and a map's\n"
+		"scripts' rasterizer_far_clip_distance change it until the next map." },
 	{ "display.reversed_depth", _config_boolean, "true", "HALO_REVERSED_DEPTH", _environment_value, _platform_desktop,
 		"Keep depth in 32-bit floats, reversed (1 near, 0 far), as precise far\n"
 		"away as near: surfaces a few millimetres apart (the lights on Blood\n"
 		"Gulch's base) stay apart at any distance in place of flickering\n"
 		"through each other. false: 24 bits, as the Xbox's. Taken up when the\n"
 		"game starts." },
+	{ "display.bloom", _config_string, "\"off\"", "HALO_BLOOM", _environment_value, _platform_all,
+		"Glow around bright highlights in SDR and HDR: off, default, strong or stronger." },
 	{ "display.hdr", _config_boolean, "false", "HALO_HDR", _environment_value, _platform_all,
 		"Draw the 3D view into a floating-point back buffer, which keeps what\n"
 		"the game's additive effects (explosions, plasma, lights, the sun's\n"
@@ -616,15 +633,20 @@ static const struct config_setting config_settings[] =
 		"Your own legs in first person, seen looking down: your body as others\n"
 		"see it, drawn from the waist down, moving as it moves." },
 	{ "display.environment_fixtures", _config_boolean, "false", "HALO_ENVIRONMENT_FIXTURES", _environment_value, _platform_desktop,
-		"Independent Modern shadows from up to two nearby baked indoor emitters." },
+		"Fixture Shadows enables nearby fixtures and the flashlight beam." },
+	{ "display.emissive_shader_shadows", _config_boolean, "false", "HALO_EMISSIVE_SHADER_SHADOWS", _environment_value, _platform_desktop,
+		"With Modern Fixture Shadows, use the expanded set of emissive map surfaces and models.\n"
+		"False keeps the original limited map-surface projectors. Applies on the next map load." },
 	{ "display.flashlight_shadows", _config_boolean, "false", "HALO_FLASHLIGHT_SHADOWS", _environment_value, _platform_desktop,
-		"Shadow the direct beam of the active flashlight with its own depth map." },
+		"Earlier flashlight preference. Either this or environment_fixtures enables Fixture Shadows." },
 	{ "display.flashlight_extra_slot", _config_boolean, "false", "HALO_FLASHLIGHT_EXTRA_SLOT", _environment_value, _platform_desktop,
 		"Give an active shadowed flashlight an extra slot alongside all eight other local lights." },
 	{ "display.environment_sun", _config_boolean, "false", "HALO_ENVIRONMENT_SUN", _environment_value, _platform_desktop,
 		"Directional sun shadows on eligible nearby map geometry and objects in Modern Hard and Soft." },
 	{ "display.environment_distant_sun", _config_boolean, "false", "HALO_ENVIRONMENT_DISTANT_SUN", _environment_value, _platform_desktop,
 		"Extend Sun Shadows into the distance and toward scoped targets. Applies on the next map load." },
+	{ "display.sun_colour_tint", _config_boolean, "true", "HALO_SUN_COLOUR_TINT", _environment_value, _platform_desktop,
+		"Add the sky's sunlight colour with Modern Sun Shadows. Turn off to preserve exposed lightmaps." },
 	{ "display.near_shadow_filter", _config_string, "\"default\"", "HALO_NEAR_SHADOW_FILTER", _environment_value, _platform_desktop,
 		"Nearby sun shadows: default blends detail gradually. Cheaper skips the intermediate shadow map. Applies on the next map load." },
 	{ "display.sun_shadow_detail_range", _config_integer, "12", "HALO_SUN_SHADOW_DETAIL_RANGE", _environment_value, _platform_desktop,
@@ -632,6 +654,8 @@ static const struct config_setting config_settings[] =
 	{ "display.modern_shadows", _config_string, "\"off\"", "HALO_MODERN_SHADOWS", _environment_value, _platform_desktop,
 		"Rendered shadows for up to eight enabled dynamic lights: \"off\",\n"
 		"\"hard\" or \"soft\". Changes apply on the next map load. Desktop only." },
+	{ "display.soft_shadow_filter", _config_string, "\"pcss\"", "HALO_SOFT_SHADOW_FILTER", _environment_value, _platform_desktop,
+		"Soft shadows use a full blocker search (\"pcss\") or fewer samples (\"fast\"). Applies on map load." },
 	{ "display.plasma_occlusion", _config_boolean, "false", "HALO_PLASMA_OCCLUSION", _environment_value, _platform_desktop,
 		"Collision-filtered projectile, Covenant emitter and Shield Glow visibility.\n"
 		"Off preserves unoccluded plasma lighting. At most eight occluded lights." },
@@ -711,7 +735,7 @@ static const struct config_setting config_settings[] =
 		"custom_maps folder for Custom Edition maps and their bitmaps.map,\n"
 		"sounds.map and loc.map (game.custom_edition); empty for none." },
 	{ "paths.logs", _config_string, "\"\"", "HALO_LOG_ROOT", _environment_value, _platform_desktop,
-		"Where debug.txt, bans.txt and cheaters.txt go; empty for the data\n"
+		"Where debug.txt, bans.txt, cheaters.txt and ops.txt go; empty for the data\n"
 		"folder. Lets the data folder be read-only (a dedicated server's maps\n"
 		"mounted so)." },
 	{ "paths.custom_maps", _config_string, "\"\"", "HALO_CUSTOM_MAPS_ROOT", _environment_value, _platform_desktop,
@@ -772,11 +796,9 @@ static const struct config_setting config_settings[] =
 		"game of this machine's and shows none." },
 	{ "network.advertise_version", _config_integer, "0", "HALO_NET_ADVERTISE_VERSION", _environment_value,
 		_platform_all,
-		"When you host: the network version your game says it is of. 0: this\n"
-		"build's. Builds from before this setting join only a host of their own\n"
-		"version: an older one this build plays with (43) lets that version's\n"
-		"players join, and turns away those of this version; this build and\n"
-		"later ones join either. An MCC map's game says 44 at least." },
+		"Advertise this build's network version (0), or choose 43 or 44 for\n"
+		"older browsers that require a matching version. Version 45 players\n"
+		"can join either. MCC maps require at least 44." },
 	{ "network.host_public", _config_boolean, "true", "HALO_NET_HOST_PUBLIC", _environment_value, _platform_all,
 		"Whether a new game of Create Game > Internet starts as PUBLIC (listed\n"
 		"in everyone's server browser: anyone can see and join it) or, false,\n"
@@ -1007,6 +1029,11 @@ static const struct config_setting config_settings[] =
 		_environment_value, _platform_desktop,
 		"The Discord application internet play invites go through while the\n"
 		"Discord desktop client runs; empty for none." },
+	{ "discord.show_server", _config_boolean, "true", "HALO_DISCORD_SHOW_SERVER", _environment_value,
+		_platform_desktop,
+		"Show in Discord the server you play on: the game's name, its players\n"
+		"and a hosted game's invite; false shows only what is played\n"
+		"(\"Multiplayer\", \"Co-op\")." },
 
 	{ "update.auto", _config_boolean, "true", "HALO_UPDATE_AUTO", _environment_value, _platform_all,
 		"Look for a new version when the game starts, and offer to update to it;\n"
@@ -1261,6 +1288,14 @@ static const struct config_setting config_settings[] =
 		"True: on a dedicated server, turns the gametype's riding override\n"
 		"off, so multiplayer uses network.vehicle_riding. A map's own choice\n"
 		"still wins. Changes count from the next map." },
+	{ "server.enemy_vehicle_entry", _config_boolean, "false", "HALO_SERVER_ENEMY_VEHICLE_ENTRY",
+		_environment_value, _platform_server,
+		"Allow players to enter empty seats in vehicles occupied by opponents\n"
+		"when server.enemy_vehicle_entry_override_gametype is true." },
+	{ "server.enemy_vehicle_entry_override_gametype", _config_boolean, "false",
+		"HALO_SERVER_ENEMY_VEHICLE_ENTRY_OVERRIDE_GAMETYPE", _environment_value, _platform_server,
+		"Use server.enemy_vehicle_entry in place of the gametype's ENEMY\n"
+		"VEHICLE ENTRY rule in multiplayer. Changes count from the next map." },
 	{ "server.map_vote", _config_boolean, "false", "HALO_SERVER_MAP_VOTE", _environment_value, _platform_server,
 		"As the lobby opens after a game, the players vote for the next among\n"
 		"server.map_vote_choices entries of the rotation picked at random (not\n"
@@ -2066,7 +2101,13 @@ static void config_set_from_file(struct config_value *value, const struct config
 			wrong_type = 1;
 		break;
 	case _config_string:
-		if (datum.type == TOML_STRING)
+		if (datum.type == TOML_BOOLEAN && !strcmp(setting->name, "display.bloom"))
+		{
+			/* Older playtests stored Bloom as an on/off switch. */
+			free(value->string);
+			value->string = strdup(datum.u.boolean ? "default" : "off");
+		}
+		else if (datum.type == TOML_STRING)
 		{
 			free(value->string);
 			value->string = strdup(datum.u.s);
@@ -2301,6 +2342,7 @@ static const struct
 {
 	{ "display.mode", { "", "fullscreen", "borderless", "windowed", NULL }, "display.fullscreen's" },
 	{ "display.resolution_scaling", { "native", "75%", "50%", "25%", "original", NULL }, NULL },
+	{ "display.soft_shadow_filter", { "pcss", "fast", NULL }, NULL },
 	{ "display.anti_aliasing", { "off", "fxaa", "smaa", "ssaa2x", "msaa2x", "msaa4x", "msaa8x", NULL }, NULL },
 	{ "display.hud_button_style", { "classic", "gems", "menu_gems", "dark_gems", "xbox_modern",
 		"ps_classic", "ps_gems", "ps_dark_gems", "ps_modern", "switch_classic", "switch_gems", "switch_modern", "keyboard", NULL }, NULL },
@@ -2469,6 +2511,13 @@ static const char *config_environment(const struct config_setting *setting)
 	}
 	if (!environment)
 		environment = config_environment_file(setting);
+	if (environment && !strcmp(setting->name, "display.bloom"))
+	{
+		if (!strcmp(environment, "strong") || !strcmp(environment, "stronger"))
+			return environment;
+		/* HALO_BLOOM also accepts the previous boolean spellings. */
+		return config_text_is_false(environment) ? "off" : "default";
+	}
 	return environment;
 }
 

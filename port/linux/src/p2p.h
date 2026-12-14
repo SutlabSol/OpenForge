@@ -92,6 +92,24 @@ are shown). The game's server calls it as they change (calling it with the
 same counts again costs little) */
 void p2p_set_game_player_counts(int count, int maximum);
 
+/* The public session identifier shared by the host and guests, registered
+by XNet. NULL when the session ends. */
+struct XNKID;
+void p2p_discord_set_session(const struct XNKID *id);
+
+/* what Discord shows of the game played (port/linux/game/discord_presence.c):
+its two lines (UTF-8 of whole characters, shorter than P2P_PRESENCE_TEXT_SIZE;
+empty: none), its players and the most it takes (0, 0: none), and its timer:
+the seconds it has run, or with counting_down the seconds left (-1: none).
+Called about once a second; a timer a few seconds from the one shown is not
+sent again */
+enum
+{
+	P2P_PRESENCE_TEXT_SIZE = 128,
+};
+void p2p_set_presence(const char *details, const char *state, int show_server, int player_count,
+	int maximum_player_count, long timer_seconds, int counting_down);
+
 /* ---- the server browser's public games (p2p_lobby.c) */
 
 /* whether the game this machine hosts for the internet (not LAN) is listed
@@ -117,7 +135,7 @@ void p2p_set_hosting_password(const char *password);
 one as it was): the game's server calls it as they change (calling it with
 the same again costs little) */
 void p2p_set_game_listing(const char *name, const char *map, const char *gametype, int engine_type, int kind,
-	int open, int in_progress, int has_teams);
+	int open, int in_progress, int has_teams, unsigned int version);
 /* the server browser: while on, the public games are gathered (asked for
 when turned on, and by p2p_lobby_refresh) */
 void p2p_lobby_browse(int on);

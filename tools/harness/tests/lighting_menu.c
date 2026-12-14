@@ -1,22 +1,23 @@
 #include "harness.h"
 #include <string.h>
-static int values[7], writes;
+static int values[9], writes;
 static char shadow_mode[16]="off";
 static const char *keys[] = {"display.weapon_glow", "display.fuel_rod_lighting",
 	"display.ammo_counter_lighting", "display.needler_lighting",
-	"display.jackal_shield_lighting", "display.covenant_shield_lighting", "display.vehicle_lighting"};
+	"display.jackal_shield_lighting", "display.covenant_shield_lighting", "display.vehicle_lighting",
+	"display.environment_fixtures", "display.flashlight_shadows"};
 static long config_integer(const char *name) { return !strcmp(name, "display.shadow_resolution") ? 8192 : 0; }
 int config_boolean(const char *name)
 {
 	int i;
-	for (i = 0; i < 7; i++) if (!strcmp(keys[i], name)) return values[i];
+	for (i = 0; i < 9; i++) if (!strcmp(keys[i], name)) return values[i];
 	return 0;
 }
 int config_write(const char *name, const char *value)
 {
 	int i;
 	if (!strcmp(name,"display.modern_shadows")) { snprintf(shadow_mode,sizeof(shadow_mode),"%s",value);writes++;return 1; }
-	for (i = 0; i < 7; i++) if (!strcmp(keys[i], name))
+	for (i = 0; i < 9; i++) if (!strcmp(keys[i], name))
 	{
 		values[i] = !strcmp(value, "true"); writes++; return 1;
 	}
@@ -32,7 +33,7 @@ int config_write(const char *name, const char *value)
 enum {_third_person_player_choice};
 static int third_person_policy(void) { return _third_person_player_choice; }
 struct widget_instance {
- long definition_tag_index; short type;
+ long definition_tag_index; short type, vertical_offset;
  struct widget_instance *parent,*child,*next,*focused_child;
  const char *name;
  boolean visible;
@@ -53,38 +54,77 @@ static void player_link_unlink(void) {}
 static struct pc_menu_setting group_setting={7,"lighting.weapon_glow",2,{"false","true"},NONE};
 static struct pc_menu_setting vehicle_setting={8,"display.vehicle_lighting",2,{"false","true"},NONE};
 static struct pc_menu_setting shadow_setting={9,"display.modern_shadows",3,{"off","hard","soft"},NONE};
-static struct pc_menu_setting *pc_menu_setting_get(long i) { return i==7?&group_setting:i==8?&vehicle_setting:i==9?&shadow_setting:NULL; }
+static struct pc_menu_setting sun_setting={10,"display.environment_sun",2,{"true","false"},NONE};
+static struct pc_menu_setting resolution_setting={11,"display.shadow_resolution",5,{"128","256","512","1024","2048"},NONE};
+static struct pc_menu_setting *pc_menu_setting_get(long i)
+{
+	switch (i)
+	{
+	case 7: return &group_setting;
+	case 8: return &vehicle_setting;
+	case 9: return &shadow_setting;
+	case 10: return &sun_setting;
+	case 11: return &resolution_setting;
+	default: return NULL;
+	}
+}
 static boolean main_menu_is_active(void) { return FALSE; }
+#define ui_widget_port_going_back() FALSE
 static boolean network_game_is_active(void) { return FALSE; }
 static void main_goto_main_menu(void) { CHECK(0,"lighting must not reload the frontend"); }
 #include "under_test.inc"
 static void check_shadow_rows(void)
 {
-	struct widget_instance list = {0}, mode = {0}, resolution = {0}, filter = {0}, buttons = {0}, spinner = {0};
-	int index, writes_before = writes;
-	list.child = &mode;
-	mode.next = &resolution;
-	resolution.next = &filter;
-	filter.next = &buttons;
-	mode.name = "op_modern_shadows";
-	resolution.name = "op_shadow_resolution";
-	filter.name = "op_near_shadow_filter";
-	buttons.name = "button_bar";
-	mode.visible = resolution.visible = buttons.visible = TRUE;
-	mode.child = &spinner;
-	spinner.name = "modern_shadows_spinner";
-	spinner.parent = &mode;
-	spinner.definition_tag_index = 9;
-	for (index = 2; index >= 0; index--)
+	static const char *names[] = {"op_modern_shadows", "op_shadow_resolution", "op_soft_shadow_filter", "op_environment_sun",
+		"op_environment_distant_sun", "op_sun_colour_tint", "op_sun_shadow_detail_range",
+		"op_near_shadow_filter", "op_fixture_shadows", "op_flashlight_extra_slot", "button_bar"};
+	struct widget_instance list = {0}, rows[NUMBEROF(names)] = {0}, mode = {0}, sun = {0};
+	int i, m, toggle, writes_before = writes;
+	list.child = rows;
+	for (i = 0; i < NUMBEROF(names); i++)
 	{
-		spinner.parameters.list.selected_index = index;
-		list.focused_child = &filter;
-		list.parameters.list.selected_index = 2;
-		shadow_rows_show(&list);
-		CHECK(filter.visible == (index != 0), "Hard and Soft expose modern rows, Classic hides them");
-		CHECK(mode.visible && resolution.visible && buttons.visible, "shared rows and buttons stay accessible");
-		CHECK(list.focused_child == (index ? &filter : &mode), "focus stays on a visible row");
-		CHECK(list.parameters.list.selected_index == (index ? 2 : 0), "navigation follows focus");
+		rows[i].name = names[i];
+		rows[i].visible = TRUE;
+		rows[i].vertical_offset = i == NUMBEROF(names)-1 ? 414 : 73 + 29*i;
+		if (i+1 < NUMBEROF(names)) rows[i].next = &rows[i+1];
+	}
+	rows[0].child = &mode;
+	mode.name = "modern_shadows_spinner";
+	mode.parent = &rows[0];
+	mode.definition_tag_index = 9;
+	rows[3].child = &sun;
+	sun.name = "environment_sun_spinner";
+	sun.parent = &rows[3];
+	sun.definition_tag_index = 10;
+	for (m = 0; m < 3; m++)
+	{
+		mode.parameters.list.selected_index = m;
+		for (toggle = 0; toggle < 3; toggle++)
+		{
+			int off = toggle == 1, top = 73;
+			sun.parameters.list.selected_index = off;
+			list.focused_child = &rows[5];
+			list.parameters.list.selected_index = 5;
+			shadow_rows_show(&list);
+			for (i = 0; i < NUMBEROF(names)-1; i++)
+			{
+				int visible = i == 2 ? m == 2 : i < 2 || (m && (i == 3 || i > 6 || !off));
+				CHECK(rows[i].visible == visible, "rows follow pending shadow mode and sun choices");
+				if (visible)
+				{
+					CHECK(rows[i].vertical_offset == top, "visible rows use their normal spacing");
+					top += 29;
+				}
+			}
+			i = !m ? 0 : off ? 3 : 5;
+			CHECK(list.focused_child == &rows[i] && list.parameters.list.selected_index == i,
+				"hiding the focused option selects its visible parent setting");
+			CHECK(rows[10].visible && rows[10].vertical_offset == 414, "buttons keep their position");
+			list.focused_child = &rows[2];
+			list.parameters.list.selected_index = 2;
+			shadow_rows_show(&list);
+			CHECK(list.focused_child == &rows[m == 2 ? 2 : 0], "a hidden filter returns focus to Shadow Mode");
+		}
 	}
 	CHECK(writes == writes_before, "switching visible settings preserves saved values");
 }
@@ -95,8 +135,24 @@ int main(int argc, char **argv)
 	struct widget_instance spinner;
 	(void)argc; (void)argv;
 	check_shadow_rows();
+	for (i=0;i<4;i++) {
+		values[7]=i&1; values[8]=(i&2)!=0;
+		CHECK(lighting_menu_text("lighting.fixture_shadows", text, sizeof(text), 0) &&
+			!strcmp(text,i?"true":"false"),"load both legacy fixture and beam preferences");
+	}
+	CHECK(lighting_menu_write("lighting.fixture_shadows","false") && !values[7] && !values[8],"Off disables fixtures and beam");
+	CHECK(lighting_menu_write("lighting.fixture_shadows","true") && values[7] && values[8],"On enables fixtures and beam");
+	writes=0;
 	CHECK(setting_text("display.shadow_resolution", text, sizeof(text), FALSE) && !strcmp(text, "4096"),
-		"menu shows the effective resolution for an oversized saved setting");
+		"an oversized config value reads back as the supported maximum");
+	memset(&spinner, 0, sizeof(spinner));
+	spinner.definition_tag_index = 11;
+	spinner.type = 2;
+	spinner.parameters.list.number_of_items = resolution_setting.value_count;
+	CHECK(setting_load(&spinner) && spinner.parameters.list.selected_index == 4,
+		"the last available shadow resolution is 2048");
+	CHECK(setting_changed_save(&spinner, &resolution_setting) && !writes,
+		"OK without changing the resolution preserves a higher configured value");
 	CHECK(lighting_menu_text("display.unknown", text, sizeof(text), 0) == -1,
 		"unrelated controls keep their normal route");
 	values[2] = 1;

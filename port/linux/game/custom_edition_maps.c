@@ -50,6 +50,7 @@ Each map can have, beside it in its folder:
 #include "map_share.h"
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <xtl.h>
@@ -100,7 +101,7 @@ the lobby's is 139x113), and the unknown level's frame
 #define DESCRIPTION_EXTENSION ".txt"
 /* descriptions are a few short lines */
 #define MAXIMUM_DESCRIPTION_FILE_BYTES 1024
-#define MAXIMUM_DESCRIPTION_LENGTH 127
+#define MAXIMUM_DESCRIPTION_LENGTH 255
 
 /* bitmaps.c's format of 32-bit color with alpha */
 enum
@@ -119,18 +120,18 @@ typedef char verify_campaign_display_indices[
 
 struct custom_edition_map
 {
+	boolean sidecar_only;
 	/* file name without extension, and the folder it was found in */
 	char name[MAXIMUM_MAP_NAME_LENGTH + 1];
 	char folder[32];
 	/* saved_game_file_remember_last_used_multiplayer_map writes
 	MAXIMUM_FILENAME_LENGTH+1 characters of a level name */
 	char level_name[MAXIMUM_FILENAME_LENGTH + 1];
-	/* (and room for a version's number, " (2)") */
-	wchar_t display_name[MAXIMUM_MAP_NAME_LENGTH + 8];
+	/* (and room for "[MCC] " and a version's number, " (2)") */
+	wchar_t display_name[MAXIMUM_MAP_NAME_LENGTH + 16];
 	wchar_t description[MAXIMUM_DESCRIPTION_LENGTH + 1];
 	boolean picture_read;
 	struct bitmap_data *picture;
-	boolean sidecar_only;
 };
 
 struct custom_edition_maps_globals
@@ -241,7 +242,7 @@ static void display_name_make(
 	return;
 }
 
-static boolean custom_edition_map_format_forge_summary(
+boolean custom_edition_map_format_forge_summary(
 	char const *folder,
 	char const *name,
 	char *out_summary,
@@ -373,6 +374,7 @@ static boolean custom_edition_map_format_forge_summary(
 			char const *p = ln + 7;
 			int pipes = 0;
 			placed_obj_cnt++;
+			/* Support legacy inline 9th-pipe gametype_flags if present */
 			while (p < eol && pipes < 8)
 			{
 				if (*p == '|')
@@ -511,6 +513,7 @@ static void custom_edition_map_description_read(
 	long text_index = 0;
 	short length = 0;
 
+	/* Format rich metadata & gametype compatibility badges for OpenCE Forge maps (.txt sidecar OR embedded .map trailer) */
 	if (custom_edition_map_format_forge_summary(map->folder, map->name, forge_summary, sizeof(forge_summary)))
 	{
 		int s_i;
@@ -531,9 +534,10 @@ static void custom_edition_map_description_read(
 	}
 	if (stream)
 	{
-		text_size = (long)fread(text, 1, sizeof(text), stream);
+		text_size = (long)fread(text, 1, sizeof(text) - 1, stream);
 		fclose(stream);
 	}
+	text[text_size] = 0;
 	/* the byte order mark of UTF-8 text */
 	if (text_size >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF)
 	{
@@ -848,7 +852,7 @@ static void custom_edition_maps_look_for(
 		HANDLE find;
 
 		/* (the install's only when there is one) */
-		if (folder_index && !custom_edition_install_present())
+		if (folder_index && (!custom_edition_install_present() || !halo_custom_edition_tag_cache()))
 			continue;
 		/* A folder is listed through a handle of its own, never with
 		find_files_start and find_files_next: those keep their place in one

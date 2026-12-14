@@ -5308,6 +5308,9 @@ static void attachments_delete(
 		}
 	}
 
+	/* port: also delete any unattached lights owned by this object */
+	light_delete_all_for_object(object_index);
+
 	return;
 }
 

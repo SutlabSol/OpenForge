@@ -3303,7 +3303,8 @@ int openforge_validate_ce_map_buffer_ex(
 		tag_cache,
 		load_rep.tag_data_bytes + load_rep.resource_tag_bytes,
 		id.name,
-		&conv_rep);
+		&conv_rep,
+		NULL);
 	if (st != _cache_file_status_ok)
 	{
 		snprintf(err_buf, err_buf_sz, "custom_edition_cache_convert failed: %s", cache_file_status_describe(st));

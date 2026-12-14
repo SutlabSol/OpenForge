@@ -268,6 +268,20 @@ A client does not join a host of a version outside it: it shows a message
 box that says which of the two is newer, with both versions ("update the
 game" or "ask the host to update"), and stays in the list of games.
 
+Hosts default to version 45. They set bit 3 of the advertisement flags
+even when advertising 43 or 44 for older browsers. Only to such a host
+does a client send 45 with optional feature bits in the join version word
+(bit 14 for UTF-8 chat, bit 15 for enemy vehicle entry). A plain version
+offers neither. A host checks the version before recording the features
+for that connection. Older hosts still receive their advertised version.
+The message sizes and the MCC minimum of 44 stay the same.
+
+Enemy vehicle entry requires bit 15. While enabled, the host advertises
+45 and refuses machines without the bit. Each round starts by applying
+the dedicated server override and removing incompatible machines before
+sending settings. Late joiners are checked against those same settings.
+Disabling the rule restores the configured advertisement for the next game.
+
 A version raised for a change that the version before it still plays with
 (the wire format recorded in `network_format.txt` the same, and nothing
 either side does that the other's game needs to know) keeps
@@ -513,6 +527,11 @@ Version 44 unifies MCC offers under Map Sharing and lets a receiver satisfy
 omitted base resources with its own validated local files. Message layouts
 are unchanged; the changed sharing agreement requires matching peers.
 
+Chat lines use UTF-8 in their existing 64-byte field starting with version 45.
+The host sets bit 3 in its chat settings when it accepts UTF-8. Until
+then a client sends ASCII. A host sends UTF-8 only to machines that
+offered it on joining. Others receive ASCII for the same channels.
+
 `port/linux/network_format.txt` records the wire format of the current
 version (`tools/network_format.py`): `test_linux_port.py` fails when the
 sources' messages, kinds, bits, structs sent whole or the sizes of their
@@ -527,7 +546,17 @@ rider ejection are put back to the host's, and what it draws of the world
 to what everyone's draws (no wireframe, debug drawing mode, environment
 left out, fog, grass or water off), as set before joining too
 (`cheats_network_client_enforce`); its camera stays the player's own
-(no flying or following camera). The host keeps its own.
+(no flying or following camera). The host keeps its own. What the map's
+scripts set of the cheats, autoaim, magnetism and rider ejection (as
+Extinction's turn rider ejection off each tick) is the host's rules, as its
+scripts set the same: a client keeps it until the next map
+(`cheats_network_client_scripts_ran`). A map downloaded from its host may
+set rider ejection too, so that a client keeps its riders in a flipped
+vehicle as the host does (Extinction's and Hugeass's set it). What any
+map's scripts leave of rider ejection, the host's too, is put back once the
+map is gone (`hs_dispose_from_old_map`): a host that kept Extinction's off
+into the maps after it kept its riders in flipped vehicles that its clients
+threw themselves out of, again each round trip.
 
 The host also finds a client whose game runs faster than time (a speed
 hack, which speeds up the machine's own clock, so that nothing on it can
@@ -615,9 +644,9 @@ host (`_distributed_message_chat_up`, reliably), which takes it only from
 the client's own stream and from one of that machine's players, at most 5
 lines at once and one each 1.5 seconds after (more are dropped; a machine
 gone from the game has its count let go, so one new to its slot starts
-afresh), its text cut to 63 characters of printable ASCII but `|` (which
-the game's text drawing takes for the start of a code; it becomes `?`, on
-the host and again on each client). The host alone sends the line on
+afresh), its text checked as UTF-8 and cut to at most 63 bytes at a character
+boundary. Invalid bytes, controls and `|` (which starts a text drawing code)
+become `?`, on the host and again on each client. The host alone sends the line on
 (`_distributed_message_chat_down`, reliably, with the sender's absolute
 index and its channel, the line's flags): to every client, a team's line
 only to the machines with a player of the sender's team (to every one in a
@@ -927,9 +956,12 @@ header is 12 bytes, including its checkpoint epoch.
   download prompt, then the transfer) does not hold the game's start, as a
   Custom Edition map's downloader does not: the host leaves it and its players
   out of the start (`network_game_server_hold_map_fetcher_players`) and it
-  joins the game in progress once it has the package. A machine still checking
-  its own copy does hold the start, until its admission ends: told to load
-  before then, it could not.
+  joins the game in progress once it has the package. With the gametype's auto
+  team balance on, the players who start are evened as the lobby's are, so
+  that the held, most of one team, do not leave it almost empty; the held join
+  the smaller team when they come. A machine still checking its own copy does
+  hold the start, until its admission ends: told to load before then, it could
+  not.
 - **Messages and bounds.** `MANIFEST` responses carry up to 16 file entries per
   page. The full offer has at most 168 entries, each with kind, a 128-byte path
   buffer, size and SHA-256. Exactly one map is required. `CHUNK` requests up to

@@ -48,12 +48,32 @@ static int glGetError(void) { int error=next_error; next_error=GL_NO_ERROR; erro
 static void glClipControl(GLenum a,GLenum b) {}
 static int environment_resources(void);
 static int environment_draw_depth(GLuint target) { targets[depth_calls++%2]=target;return !fail_draw; }
-static struct { unsigned alpha; } draws[256];
+#define SHADOW_NODES 64
+static unsigned long xgpu_texture_lookup_serial(void) { return 5; }
+static struct { unsigned alpha; int mesh,nodes,sun_detail; unsigned long opacity_serial;
+    float matrices[SHADOW_NODES*16]; } draws[SHADOW_DRAWS];
+static void order_sun_casters(int *order,int count,const float *frame) {
+ CHECK(count>1 && count<=draw_count,"order only the posed solid prefix");
+}
 #include "under_test.inc"
 static int environment_resources(void) { environment.caster=1;environment.size=128*scale;return 1; }
 int main(int argc,char **argv)
 {
  float frames[32]={0};int allocated,checked;
+ draw_count=1;draws[0].nodes=1;draws[0].sun_detail=sun_detail_in_batch=1;
+ CHECK(!sun_unchanged_object_tiles(),"first pose initializes every map");
+ sun.valid_pose_tiles=POSED_ALL;
+ CHECK(sun_unchanged_object_tiles()==POSED_ALL,"same projection and opaque pose retains depth");
+ draws[0].matrices[12]=1;
+ CHECK(sun_unchanged_object_tiles()==(POSED_CLOSE|POSED_CONTACT),"moving caster invalidates every occupied tile");
+ sun.close_frame[12]=1;
+ CHECK(!(sun_unchanged_object_tiles() & POSED_CLOSE),"changed projection invalidates its own tile");
+ draws[0].alpha=12;
+ CHECK(!(sun_unchanged_object_tiles() & POSED_WIDE) && !(sun_unchanged_object_tiles() & POSED_WIDE),
+       "animated cutouts always redraw");
+ draw_count=sun_detail_in_batch=0;
+ CHECK(!sun_unchanged_object_tiles(),"the final detail caster leaves its old atlas region clear");
+ draws[0].alpha=0;
  modern_environment_dispose();modern_environment_dispose();
  CHECK(!deletion_calls && !handoffs,"unused feature cleanup never calls the driver");
  ready=0;CHECK(!modern_environment_model_begin(frames,2,0) && !allocations,"unready GPU stays idle");ready=1;
@@ -73,7 +93,7 @@ int main(int argc,char **argv)
  fail_fbo=0;scale=8;CHECK(modern_environment_model_begin(frames,2,0),"new resolution can recover");draw_count=1;modern_environment_model_end(1,3);
  modern_environment_dispose();CHECK(!environment_model.depth[0] && !environment_model.framebuffer[1] && !modern_environment_model_active(),"dispose clears maps and receiver state");
  CHECK(deletions>=8,"old and final depth/framebuffer resources released");
- float tint[3]={.5f,.4f,.3f};
+ float tint[3]={.5f,.4f,.3f}, no_tint[3]={0};
  sun.projecting=sun.writing=drawing=environment_drawing=1;
  draw_count=SHADOW_DRAWS;environment.depth_fbo=43;sun.object_fbo=44;
  CHECK(sun_draw_batch() && sun.partial && !draw_count && targets[(depth_calls-1)%2]==43,"full BSP batch flushed into static depth");
@@ -81,20 +101,41 @@ int main(int argc,char **argv)
  CHECK(modern_environment_sun_static(1) && !sun.partial && !sun.writing,"last BSP batch keeps depth; object map starts clear");
  draw_count=0;
  next_error=GL_NO_ERROR+1;
- CHECK(!modern_environment_sun_finish(1,tint) && !sun.object_checked,"first draw failure leaves the target retryable");
+ CHECK(!modern_environment_sun_finish(1,tint,0.f) && !sun.object_checked,"first draw failure leaves the target retryable");
  sun.projecting=drawing=environment_drawing=1;
- CHECK(modern_environment_sun_finish(1,tint) && targets[(depth_calls-1)%2]==44 && !drawing,"empty object map still publishes static-only sunlight");
- int queries=error_queries;
+ CHECK(modern_environment_sun_finish(1,tint,0.f) && targets[(depth_calls-1)%2]==44 && !drawing,"empty object map still publishes static-only sunlight");
+ int queries=error_queries, before=depth_calls;
  sun.projecting=drawing=environment_drawing=1;
- CHECK(modern_environment_sun_finish(1,tint) && error_queries==queries,"validated posed target draws without a driver round trip");
+ CHECK(modern_environment_sun_finish(1,no_tint,.4f) && error_queries==queries,"validated posed target draws without a driver round trip");
+ CHECK(depth_calls==before,"consecutive empty views reuse the cleared object atlas");
+ CHECK(sun.untinted_strength==.4f && !memcmp(sun.tint,no_tint,sizeof(no_tint)),"untinted view publishes shadow strength and zero added light");
  sun_detail_caster=1;
  sun.projecting=drawing=environment_drawing=sun_detail_in_batch=1;sun.atlas_tiles=2;
- int before=depth_calls;
- CHECK(modern_environment_sun_finish(1,tint) && depth_calls==before+2 && sun.detail_drawn && !sun.drawing_detail,"overlapping families draw into both sun tiles");
+ draw_count=1;before=depth_calls;
+ CHECK(modern_environment_sun_finish(1,tint,0.f) && depth_calls==before+2 && sun.detail_drawn && !sun.drawing_detail,"overlapping families draw into both sun tiles");
+ CHECK(sun.untinted_strength==0.f && !memcmp(sun.tint,tint,sizeof(tint)),"tinted view replaces neutral strength and publishes its sky colour");
  CHECK(!sun_detail_caster,"finishing sunlight clears detail eligibility");
  sun.projecting=drawing=environment_drawing=1;sun_detail_in_batch=3;sun.atlas_tiles=3;sun.close_radius=.5f;
+ environment.opaque_caster=2;
+ draw_count=2;before=depth_calls;
+ draws[0].opacity_serial=0;draws[1].opacity_serial=5;
+ CHECK(modern_environment_sun_finish(1,tint,0.f) && depth_calls==before+3 && sun.detail_drawn==3 && !sun.drawing_detail,"close player and radial tiles share the posed batch");
+ CHECK(sun.opaque_count==1 && sun.order[0]==1 && sun.order[1]==0,"posed sun tiles share the ordered batch");
+ draws[1].opacity_serial=0;
+ sun.projecting=drawing=environment_drawing=1;
  before=depth_calls;
- CHECK(modern_environment_sun_finish(1,tint) && depth_calls==before+3 && sun.detail_drawn==3 && !sun.drawing_detail,"close player and radial tiles share the posed batch");
+ CHECK(modern_environment_sun_finish(1,tint,0.f) && depth_calls==before+1,"the last caster leaving clears its old depth");
+ sun.projecting=drawing=environment_drawing=1;
+ draw_count=SHADOW_DRAWS;
+ CHECK(sun_draw_batch() && !draw_count && sun.partial,"flush a full posed batch");
+ CHECK(modern_environment_sun_finish(1,tint,0.f),"publish the flush with an empty tail");
+ sun.projecting=drawing=environment_drawing=1;
+ before=depth_calls;
+ CHECK(modern_environment_sun_finish(1,tint,0.f) && depth_calls==before+1,"a flushed caster still needs clearing next view");
+ CHECK(environment_resize_texture(&sun.object_depth,&sun.object_fbo,512,512,0),"replace the empty atlas");
+ sun.projecting=drawing=environment_drawing=1;
+ before=depth_calls;
+ CHECK(modern_environment_sun_finish(1,tint,0.f) && depth_calls==before+1,"new depth storage must be cleared before sampling");
  modern_environment_sun_model(1);CHECK(modern_environment_model_active(),"prepared sun reaches models independently");
  modern_environment_window();modern_environment_sun_model(1);
  CHECK(!modern_environment_model_active(),"next view cannot sample stale sun");
@@ -133,7 +174,10 @@ int main(int argc,char **argv)
     }
     fail_draw=0;
    }
-   CHECK(modern_environment_sun_finish(phase!=5,tint)==(phase!=5),"incomplete sunlight sampled");
+   before=depth_calls;
+   CHECK(modern_environment_sun_finish(phase!=5,tint,0.f)==(phase!=5),"incomplete sunlight sampled");
+   if(dirty!=SUN_TILES_CACHED && phase!=5)
+    CHECK(depth_calls==before+2,"rewriting BSP depth invalidates the clear state of the posed maps");
   }
  }
  modern_environment_dispose();
@@ -209,16 +253,37 @@ int main(int argc,char **argv)
         CHECK(sun.region[14]==resident && sun.detail_radius==modern_sun_detail_extent(radius) && sun.close_radius==1,
               "radial projection covers the selected radius independently of the player tile");
         CHECK(sun.detail[3]==1.f/(resident==1?sun.atlas_tiles:resident+1),"receiver addresses the resident atlas");
-        CHECK(modern_environment_sun_static(1) && modern_environment_sun_finish(1,tint),"publish both static and posed details");
+        CHECK(modern_environment_sun_static(1) && modern_environment_sun_finish(1,tint,0.f),"publish both static and posed details");
+        CHECK(!!(sun.valid_pose_tiles & POSED_WIDE)==!sun.static_detail,
+            "only a joint detail projection can replace wide posed depth");
+        if(sun.static_detail){
+            float step=sun.detail_radius/128.f;
+            sun.eye[0]=step; sun.eye[1]=-step;
+            CHECK(sun_detail_covers_near(),"half a grid step still fits the entire near fade");
+            sun.eye[1]=-2*step;
+            CHECK(!sun_detail_covers_near(),"crossing the detail rim on one axis needs wide depth");
+            CHECK(!(sun_unchanged_object_tiles() & POSED_WIDE),"a wider view cannot reuse missing depth");
+            sun.eye[1]=0;
+            sun.frame[0]=1.02f;
+            CHECK(!sun_detail_covers_near(),"account for the actual light axis length");
+            sun.frame[0]=1;
+            sun.eye[0]=0;
+            sun.projecting=drawing=environment_drawing=1;
+            draw_count=SHADOW_DRAWS;
+            CHECK(sun_draw_batch() && sun.detail_covers_near,"first full batch sees the fine projection");
+            draw_count=1;
+            CHECK(modern_environment_sun_finish(1,tint,0.f) && !sun.detail_covers_near && !sun.valid_pose_tiles,
+                "the tail of a split batch cannot publish reusable or missing depth");
+        }
         close[0]=.125f;
         CHECK(modern_environment_sun_begin(frame,origin,near_radius,region,close,&radius,origin,close,close,near_tiles,0,1)==
             (sun.static_detail?SUN_TILE_DETAIL:SUN_TILES_CACHED),"moving the fine projection preserves the wide cache");
         if(sun.static_detail){
-            CHECK(modern_environment_sun_static(1) && modern_environment_sun_finish(1,tint),"cache the moved fine tile");
+            CHECK(modern_environment_sun_static(1) && modern_environment_sun_finish(1,tint,0.f),"cache the moved fine tile");
             CHECK(modern_environment_sun_begin(frame,origin,near_radius,region,close,&radius,origin,close,close,SUN_TILE_NEAR,0,1)==SUN_TILE_DETAIL,
                   "animated cutout invalidates fine BSP depth with both projections stationary");
         }
-        modern_environment_sun_finish(0,tint);
+        modern_environment_sun_finish(0,tint,0.f);
     }
  }
  /* The intermediate tile is useful on its own and beside a distant map.
@@ -244,7 +309,7 @@ int main(int argc,char **argv)
     fail_fbo=1;sun.contact_side=0;sun_prepare_contact(0);fail_fbo=0;
     CHECK(!sun.contact_side && sun.far_objects==saved,"failed contact allocation keeps distant sunlight");
     sun.projecting=drawing=environment_drawing=1;sun.partial=sun.writing=0;
-    sun.far_available=0;sun.contact[2]=1;sun_detail_in_batch=8;
+    sun.far_available=0;sun.contact[2]=1;sun_detail_in_batch=8;draw_count=1;
     before=depth_calls;
     CHECK(sun_draw_batch() && depth_calls==before+2 && (sun.detail_drawn&8) &&
           targets[(depth_calls-1)%2]==sun.far_fbo,"a near-only view renders casters overlapping only the outer contact map");

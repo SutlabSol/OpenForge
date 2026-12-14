@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.23.0"
+    return "1.24.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,9 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.24.0:\n"
+        "- Synced Engine Base to OpenCE 1.0.9 (eb443518, build-567): added network version 45 feature negotiation (maintaining v43/v44 crossplay), PCSS Modern Soft shadows & faster shadow precache/loading progress, NVIDIA flashlight shadow fix, optional SDR/HDR Bloom, configurable Draw Distance, expanded energy sword glow pools, Enemy Vehicle Entry, LAN Connect via IP, Kill/Killing Spree/Join-Leave chat notices, Restart Game CE gametype fix, and upstream #793 sidecar bugfixes\n"
+        "- OpenForge Integration Guards: kept static C89 compatibility in network_client_manager.c under runtime network versioning, protected Co-Op Forge network versions from vanilla join-feature masks, ordered world Bloom cleanly before the optical visor HUD overlay, and preserved all OpenForge v1.23.0 & FaberOnline v5.1.0 features\n\n"
         "New in v1.23.0:\n"
         "- Compact Mission Studio ([F8]): matched the left-docked small-font scale and readable full-word tabs/sub-tabs/rows of [F7], added mouse clicks on all tabs/sub-tabs/rows, direct [1-4] sub-tab keys, and fixed [J] 3D layer cycling while Mission Studio is open\n"
         "- Selectable Monitor Avatars & Stock Sentinel Extraction: added 343 Guilty Spark, Forerunner Sentinel, and Sentinel Major (Gold) avatars extracted from player-owned campaign maps, with a docked 3D preview card in [F3], a dedicated two-column FORGE MONITOR AVATAR gallery, Settings -> Forge Pad controls, and console commands\n"

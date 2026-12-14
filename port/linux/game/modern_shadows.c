@@ -27,6 +27,7 @@
 #include "bitmaps/bitmap_group_lookup.h"
 #include "cache/texture_cache.h"
 #include "model_detail.h"
+#include "lighting_config.h"
 #include "plasma_lighting.h"
 #include "plasma_occlusion.h"
 #include "muzzle_lighting.h"
@@ -36,7 +37,7 @@
 #include "camera/director.h"
 #include "game/game_engine.h"
 #include "game/players.h"
-#include "interface/progress_bar.h"
+#include "map_loading.h"
 #include "rasterizer/rasterizer_console_vars.h"
 
 extern char const *config_string(char const *name);
@@ -90,7 +91,8 @@ static struct
 /* Zero means empty. The map-lifetime cache holds at most half the buckets. */
 enum { MESH_BUCKETS = 2 * SHADOW_PARTS };
 static unsigned short mesh_index[MESH_BUCKETS];
-static int patches_ready;
+static int patches_ready, patch_count, patch_capacity;
+static struct spot_source *patches;
 static unsigned char *sun_surface_sky;
 struct sun_scope_view { long unit, tick; float previous, distance; };
 static struct sun_scope_view sun_scope_views[MAXIMUM_LOCAL_PLAYERS];
@@ -110,6 +112,8 @@ static struct sun_cutout_list
 } sun_cutouts[3];
 static int part_count;
 static int map_mode, prepare_pending;
+/* Receiver filters: 0 bilinear, 1 short blocker search, 2 PCSS. */
+static int map_soft_filter;
 static struct structure_bsp const *cached_bsp;
 static long identities[SHADOW_LIGHTS];
 static struct shadow_selection
@@ -134,15 +138,24 @@ static int setting(void)
 	return map_mode;
 }
 
+int modern_shadows_requested_mode(void)
+{
+	char const *value = config_string("display.modern_shadows");
+	return !strcmp(value, "hard") ? 1 : !strcmp(value, "soft") ? 2 : 0;
+}
+
 void modern_shadows_map_loaded(int gameplay)
 {
-	char const *value = gameplay ? config_string("display.modern_shadows") : "off";
-	map_mode = !strcmp(value, "hard") ? 1 : !strcmp(value, "soft") ? 2 : 0;
+	map_mode = gameplay ? modern_shadows_requested_mode() : 0;
+	map_soft_filter = 0;
+	if (map_mode == 2)
+		map_soft_filter = !strcmp(config_string("display.soft_shadow_filter"), "fast") ? 1 : 2;
 	prepare_pending = map_mode != 0;
+	if (!gameplay) modern_shadows_reset();
 }
 
 int modern_shadows_enabled(void) { return setting() != 0; }
-int modern_shadows_hard_enabled(void) { return setting() == 1; }
+int modern_shadows_filter(void) { return map_soft_filter; }
 void modern_shadows_environment_receivers(int primary)
 {
     modern_environment_receivers(primary && setting() != 0 && cached_bsp != NULL);
@@ -154,7 +167,9 @@ static void forget_shadow_geometry(void)
 	if (sun_surface_sky) free(sun_surface_sky);
 	sun_surface_sky = NULL;
 	memset(sun_scope_views, 0, sizeof(sun_scope_views));
-	patches_ready = 0;
+	if (patches) free(patches);
+	patches = NULL;
+	patches_ready = patch_count = patch_capacity = 0;
 	sun_cutouts[0].count = sun_cutouts[1].count = sun_cutouts[2].count = sun_count = 0;
 	prepared_sky = NONE;
 	/* A mesh becomes reachable only after its complete part is indexed. */
@@ -188,7 +203,10 @@ static void check_static_breakables(struct structure_bsp const *bsp)
 
 void modern_shadows_reset(void)
 {
-	modern_shadow_dispose();
+	/* Restarting a scenario rebuilds its light array. Drop all identities
+	   and geometry, but keep the sun atlas allocated for this map. */
+	if (map_mode) modern_shadow_change_bsp();
+	else modern_shadow_dispose();
 	forget_shadow_geometry();
 }
 
@@ -353,6 +371,29 @@ static unsigned mesh_bucket(struct vertex_buffer const *vertices, void const *tr
 	return bucket;
 }
 
+/* A repeated index joins strips without covering any samples. Leave these
+   triangles out of every shadow pass. World indices must stay in surface order. */
+static int shadow_model_indices(word *list, word const *indices, int triangles, int strip, int vertex_count)
+{
+	int i, count = 0;
+	for (i = 0; i < triangles; i++)
+	{
+		word const *t = indices + (strip ? i : i * 3);
+		if (t[0] >= vertex_count || t[1] >= vertex_count || t[2] >= vertex_count) return 0;
+		if (t[0] == t[1] || t[1] == t[2] || t[2] == t[0]) continue;
+		list[count++] = t[0];
+		list[count++] = t[1];
+		list[count++] = t[2];
+	}
+	/* The mesh cache needs a nonempty buffer even for an entirely empty part. */
+	if (!count && triangles)
+	{
+		memcpy(list, indices, 3 * sizeof(word));
+		count = 3;
+	}
+	return count;
+}
+
 static int mesh_get(struct vertex_buffer const *vertices, void const *key,
 	struct triangle_buffer const *triangles, word const *world_indices, int world_count, int node_count)
 {
@@ -437,11 +478,9 @@ static int mesh_get(struct vertex_buffer const *vertices, void const *key,
 		int input_count = triangles->type == _triangle_buffer_type_triangles ? count : triangles->count + 2;
 		IDirect3DIndexBuffer8_Lock(triangles->hardware_format, 0, input_count * sizeof(word), (BYTE **)&indices, D3DLOCK_READONLY);
 		if (!indices) goto done;
-		for (i = 0; i < triangles->count; i++)
-		{
-			int first = triangles->type == _triangle_buffer_type_triangles ? i * 3 : i;
-			for (j = 0; j < 3; j++) list[i * 3 + j] = indices[first + j];
-		}
+		count = shadow_model_indices(list, indices, triangles->count,
+			triangles->type == _triangle_buffer_type_precompiled_strip, vertices->count);
+		if (!count) goto done;
 	}
 	else memcpy(list, indices, count * sizeof(word));
 	mesh = modern_shadow_mesh_create(converted, vertices->count, list, count, triangles != NULL);
@@ -801,7 +840,7 @@ static void select_lights(void)
 	float scores[SHADOW_LIGHTS] = {0}, retained[MODERN_SHADOW_LIGHTS] = {0};
 	long index;
 	int i, order, ordered[MODERN_SHADOW_LIGHTS];
-	int authored = config_boolean("display.environment_fixtures") && game_engine_allow_dynamic_lighting();
+	int authored = lighting_fixture_shadows_enabled() && game_engine_allow_dynamic_lighting();
 	for (i = 0; i < MODERN_SHADOW_LIGHTS; i++) selections[i].rasterizer = selections[i].unshadowed_owner = NONE;
 	for (index = 0; index < MIN(rasterizer_lights.light_count, SHADOW_LIGHTS); index++)
 	{
@@ -925,22 +964,17 @@ int modern_shadows_prepare_loaded_map(void)
     if (!game_engine_allow_dynamic_lighting()) return FALSE;
     cached_bsp = global_structure_bsp_get();
     if (!cached_bsp) return FALSE;
-    /* A cached map can bypass the copy progress loop entirely. Leave the
-       stock loading frame on screen during GPU setup and material draws. */
-    if (!progress_bar_is_active())
-    {
-        progress_bar_eachframe();
-        progress_bar_begin(TRUE);
-        progress_bar_present_standalone(.95f);
-        progress_bar_end();
-    }
+    map_loading_begin_shadows();
     sunlight = config_boolean("display.environment_sun");
-    fixtures = config_boolean("display.environment_fixtures");
+    fixtures = lighting_fixture_shadows_enabled();
     if (sunlight) sun_classify_surfaces();
+    map_loading_shadows(.05f);
     if (fixtures) prepare_fixture_patches();
+    map_loading_shadows(.12f);
     modern_shadow_preload(sunlight, config_boolean("display.environment_distant_sun"),
-        fixtures, config_boolean("display.flashlight_shadows"), config_integer("display.sun_shadow_detail_range"),
+        fixtures, config_integer("display.sun_shadow_detail_range"),
         !strcmp(config_string("display.near_shadow_filter"), "cheaper"));
+    map_loading_shadows(.25f);
     return TRUE;
 }
 
@@ -993,7 +1027,7 @@ static void environment_model_family(const struct rasterizer_model_begin_paramet
     previous = root;
     previous_radius = radius;
     memcpy(previous_frames, frames, sizeof(frames));
-    if (modern_environment_model_begin(frames, radius, mode == 2))
+    if (modern_environment_model_begin(frames, radius, map_soft_filter))
         modern_environment_model_end(environmental_casters(root, &remaining), mask);
     return;
 unavailable:
@@ -1021,16 +1055,41 @@ int modern_shadows_environment(long object, const real_matrix4x3 *frame, const f
     handoff = sun_owns(object);
     if (handoff && modern_environment_sun_interior(basis,radius)) return 1;
     matrix_to_gl(&global_window_parameters.frustum.view_to_world, camera);
-    if (!modern_environment_begin(basis, radius, mode == 2)) return 0;
+    if (!modern_environment_begin(basis, radius, map_soft_filter)) return 0;
     complete = environmental_casters(object, &remaining);
     return modern_environment_end(complete, camera, (float const *)global_window_parameters.frustum.projection_matrix, color, handoff);
+}
+
+/* The weapon and hands both use the unit's two point lights. Run the
+   same selection after scene light submission without refreshing the
+   object's cached static lighting. Deferred camouflage retains both maps. */
+static unsigned int viewmodel_light_mask(long unit_index)
+{
+	struct unit_datum const *unit = unit_try_and_get(unit_index);
+	struct render_lighting lighting;
+	unsigned int mask = 0;
+	int i, slot;
+
+	if (!unit || TEST_FLAG(unit->unit.flags, _unit_active_camouflaged_bit) ||
+		unit->unit.active_camouflage > 0.f) return ~0U;
+	lights_prepare_for_object_dynamic(unit_index, &lighting);
+	if (lighting.point_light_count < 0 || lighting.point_light_count > MAXIMUM_RENDERED_POINT_LIGHTS) return ~0U;
+	for (i = 0; i < lighting.point_light_count; i++)
+	{
+		long index = lighting.point_light_indices[i];
+		if (index < 0 || index >= rasterizer_lights.light_count) return ~0U;
+		for (slot = 0; slot < MODERN_SHADOW_LIGHTS; slot++)
+			if (selections[slot].rasterizer == index) mask |= 1U << slot;
+	}
+	return mask;
 }
 
 void modern_shadows_prepare(int primary)
 {
 	struct structure_bsp const *bsp;
 	int mode = setting(), complete, slot;
-	long owners[2];
+	long owners[2], lighting_unit = NONE;
+	unsigned int view_lights = ~0U;
 	active = world_stage = 0;
 	prepared_sky = NONE;
 	sun_count = flash_world = 0;
@@ -1049,7 +1108,7 @@ void modern_shadows_prepare(int primary)
 	check_static_breakables(bsp);
 	extern boolean render_shadows;
 	if (render_shadows) sun_prepare();
-	prepare_spots(mode);
+	prepare_spots(map_soft_filter);
 	select_lights();
 	for (slot = 0; slot < MODERN_SHADOW_LIGHTS; slot++)
 	{
@@ -1060,7 +1119,7 @@ void modern_shadows_prepare(int primary)
 		long excluded_caster, caster_owner, emitter;
 		if (index == NONE) continue;
 		selections[slot].unshadowed_owner = plasma_lighting_shadow_owner(selections[slot].identity, &grenade);
-		if (grenade.ammo_counter || grenade.excluded_wielder != NONE)
+		if (grenade.exclude_emitter || grenade.excluded_wielder != NONE)
 		{
 			excluded_caster = grenade.excluded_wielder;
 			emitter = grenade.emitter_object;
@@ -1081,12 +1140,17 @@ void modern_shadows_prepare(int primary)
 		light = &rasterizer_lights.lights[index];
 		/* Diffuse and specular share the map, including the larger extent. */
 		radius = light->radius * MAX(1.f, plasma_occlusion_specular_scale(index));
-		if (!modern_shadow_begin(slot, (float const *)&light->position, radius, mode == 2, grenade.grounded)) continue;
+		if (!modern_shadow_begin(slot, (float const *)&light->position, radius, map_soft_filter)) continue;
 		/* Caster exclusions leave both the shooter and the weapon as receivers. */
 		if (grenade.stuck_host != NONE) excluded_caster = grenade.stuck_host;
 		complete = viewmodel_casters(owners, excluded_caster, caster_owner, emitter) && world_casters(bsp, &light->position, radius) &&
 			object_casters(&light->position, radius, owners, caster_owner, excluded_caster, emitter);
-		if (modern_shadow_end() && complete)
+		if (complete && owners[1] != lighting_unit)
+		{
+			lighting_unit = owners[1];
+			view_lights = lighting_unit == NONE ? ~0U : viewmodel_light_mask(lighting_unit);
+		}
+		if (modern_shadow_end((view_lights & (1U << slot)) != 0) && complete)
 		{
 			view_unit = owners[1];
 			active |= 1 << slot;
@@ -1096,7 +1160,7 @@ void modern_shadows_prepare(int primary)
 
 #else
 int modern_shadows_enabled(void) { return 0; }
-int modern_shadows_hard_enabled(void) { return 0; }
+int modern_shadows_filter(void) { return 0; }
 void modern_shadows_sun_project(void) {}
 void modern_spots_project(void) {}
 void modern_flashlight_mount(long wearer, struct rasterizer_light_submit_parameters *light) {}
@@ -1111,6 +1175,7 @@ void modern_shadows_receiver(int first_person, long object) {}
 int modern_shadows_view_receiver(void) { return 0; }
 int modern_shadows_map(int slot) { return -1; }
 void modern_shadows_map_loaded(int gameplay) {}
+int modern_shadows_requested_mode(void) { return 0; }
 int modern_shadows_prepare_loaded_map(void) { return 0; }
 void modern_shadows_prepare(int primary) {}
 void modern_shadows_reset(void) {}

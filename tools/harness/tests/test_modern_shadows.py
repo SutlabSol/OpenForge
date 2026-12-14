@@ -1,5 +1,37 @@
 """Exercise actual feature-light eligibility, shadow selection and lifecycle."""
-from tools.harness import CHECK_FAILED, build, constant, function, read, run, structure
+from tools.harness import CHECK_FAILED, build, constant, enum_with, function, read, run, structure
+
+
+def test_shadow_caster_opacity():
+    source = read('port/linux/src/xbox_textures.c')
+    code = enum_with(source, '_texel_dxt1') + function(source, 'base_level_opaque')
+    status, output = run(build('shadow_opacity', (('under_test.inc', code),)), 'alpha')
+    assert status == 0, output
+
+
+def test_immutable_caster_mask():
+    bridge = read('port/linux/src/mcc_texture_bridge.c')
+    textures = read('port/linux/src/xbox_textures.c')
+    code = bridge[bridge.index('#define MCC_TEXTURE_BUCKETS'):bridge.index('int config_boolean')]
+    code += function(textures, 'xgpu_upload_shadow_mask')
+    code += bridge[bridge.index('static unsigned long shadow_mask_bytes;'):bridge.index('#endif\n\nvoid mcc_texture_bridge_dispose')]
+    code += function(bridge, 'mcc_texture_bridge_dispose')
+    status, output = run(build('shadow_mask', (('under_test.inc', code),)), 'mask')
+    assert status == 0, output
+
+
+def test_specular_shadow_requires_a_bounded_alpha_test():
+    shader = read('port/linux/src/nv2a_psh.c')
+    states = read('port/include/xdk/xdk_pdb.h')
+    parts = [
+        enum_with(states, 'D3DRS_PSALPHAINPUTS0'), enum_with(states, 'D3DCMP_GREATER'),
+        enum_with(shader, '_register_t1'),
+        structure(read('port/linux/src/xgpu.h'), 'nv2a_pixel_shader_key'),
+        function(shader, 'combiner_uses_t1'), function(shader, 'can_defer_specular_shadow'),
+    ]
+    binary = build('world_shadow_receiver', (('under_test.inc', '\n'.join(parts)),))
+    status, output = run(binary, 'specular')
+    assert status == 0, output
 
 
 def test_native_map_light_selection():
@@ -19,7 +51,7 @@ def test_shared_resolution_bounds():
 
 def test_mesh_cache_preserves_vertex_and_triangle_identity():
     source = read('port/linux/game/modern_shadows.c')
-    code = function(source, 'mesh_bucket')
+    code = function(source, 'mesh_bucket') + function(source, 'shadow_model_indices')
     status, output = run(build('modern_mesh_index', (('under_test.inc', code),)), 'all')
     assert status == 0, output
 
@@ -29,17 +61,38 @@ def test_selection_and_lifecycle():
     check_selection(constant(read('port/linux/include/modern_shadows.h'), 'MODERN_SHADOW_LIGHTS'))
 
 
+def test_initial_loading_screen_lifetime():
+    loading = read('port/linux/game/map_loading.c')
+    shadow = function(read('port/linux/game/modern_shadows.c'), 'modern_shadows_prepare_loaded_map')
+    binary = build('map_loading', (('loading.inc', loading[loading.index('static int active'):]),
+                                   ('initial_shadow.inc', shadow)))
+    status, output = run(binary, 'initial')
+    assert status == 0, output
+
+
+def test_initial_shadow_program_links():
+    source = read('port/linux/src/d3d8_gl.c')
+    start = source.index('static struct shadow_program_pair *shadow_pairs;')
+    end = source.index('static void prepare_shadow_models(', start)
+    code = structure(source, 'shadow_program_pair') + source[start:end]
+    binary = build('shadow_program_loading', (('under_test.inc', code),))
+    for case in ('parallel', 'unlimited', 'serial'):
+        status, output = run(binary, case)
+        assert status == 0, output
+
+
 def check_selection(budget, fault=False):
     source = read('port/linux/game/modern_shadows.c')
     code = source[source.index('static int part_count;'):source.index('static int setting(void)')]
     code += function(read('port/linux/game/plasma_lighting.c'), 'plasma_lighting_selected')
-    for name in ('setting', 'modern_shadows_map_loaded', 'forget_shadow_geometry', 'modern_shadows_reset', 'modern_shadows_window',
+    for name in ('setting', 'modern_shadows_requested_mode', 'modern_shadows_map_loaded', 'modern_shadows_filter',
+                 'forget_shadow_geometry', 'modern_shadows_reset', 'modern_shadows_window',
                  'modern_shadows_submitted', 'modern_shadows_model_slot',
                  'map_for', 'model_map', 'modern_shadows_map', 'modern_shadows_model_mask', 'modern_shadows_selected',
                  'modern_shadows_receiver', 'modern_shadows_view_receiver', 'modern_shadows_collision_owner',
                  'modern_shadows_cancel', 'modern_shadows_world_begin',
                  'modern_shadows_world_end', 'modern_shadows_world_stage',
-                 'modern_shadows_world_extent', 'select_light', 'select_lights', 'modern_shadows_prepare'):
+                 'modern_shadows_world_extent', 'select_light', 'select_lights', 'viewmodel_light_mask', 'modern_shadows_prepare'):
         code += function(source, name)
     if fault:
         code = code.replace('unshadowed_object(selections[map].unshadowed_owner, receiver_object)', 'FALSE')
@@ -87,6 +140,7 @@ def test_receiver_specific_depth_maps():
     code = code[:code.index('/* Meshes are immutable')] + re.search(
         r'struct modern_shadow_uniforms\s*\{[^}]+\};', header)[0]
     code += source[source.index('enum { SHADOW_MESHES'):source.index('static void create_depth_cube')]
+    code += function(read('port/linux/src/modern_spots_gl.inl'), 'modern_spot_fit_objects')
     for name in ('prepare_depth_cube', 'modern_shadow_begin', 'modern_shadow_draw', 'modern_shadow_end', 'modern_shadow_clear_draws', 'dispose_shadow_meshes', 'modern_shadow_dispose', 'modern_shadow_bind'):
         code += function(source, name)
     status, output = run(build('modern_shadow_maps', (('under_test.inc', code),)), 'maps')

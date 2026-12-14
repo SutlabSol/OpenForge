@@ -27,7 +27,9 @@ calls them from PC_MENU_FUNCTION_BASE on):
 - the settings screens' (tools/port_settings.py): "port settings save"
   (OK) writes those changed and applies the window's (the rest follow
   config.toml themselves), "port settings defaults" shows the defaults,
-  "port settings help" the help of the row chosen (and Video Setup's
+  "port settings keep" (before one of the screen's pages opens in its
+  place) keeps the values changed for the screen made again on the way
+  back, "port settings help" the help of the row chosen (and Video Setup's
   Resolution or Window Size, for the display mode shown; Extra Effects' HDR
   Calibration only with an HDR display);
 - HDR Calibration's: "port hdr calibration" has the renderer draw the
@@ -152,6 +154,7 @@ unsigned long system_milliseconds(void);
 boolean ui_widget_port_dispatch_event(struct widget_instance *widget, short event_type, short controller_index,
 	boolean *deleted);
 void ui_widget_port_go_back(struct widget_instance *widget);
+boolean ui_widget_port_going_back(void);
 short ui_widget_port_list_index(struct widget_instance *list_widget);
 boolean ui_widget_port_saved_game(char const **map_name, short *level, short *difficulty);
 char const *ui_widget_event_handler_function_name(long function_index);
@@ -260,6 +263,7 @@ struct pc_menu_setting
 	long value_count;
 	char const *values[MAXIMUM_STRINGS];
 	short loaded_index;
+	short kept_index;
 };
 
 struct pc_menu_setting *pc_menu_setting_get(long definition_index);
@@ -291,6 +295,18 @@ boolean pc_menu_custom_reticle_size(char *value, char *label, unsigned int capac
 		return FALSE;
 	snprintf(label, capacity, "%.15g%%", multiple * 100.0);
 	return TRUE;
+}
+
+/* Both Draw Distance spinners offer 1024, 2048 and 4096. Keep a distance from
+config.toml that is none of them selectable as a choice of its own, shown by its
+number (shown as one of them, Defaults then OK could leave it in place). */
+boolean pc_menu_custom_draw_distance(char *value, unsigned int capacity)
+{
+	double distance;
+
+	if (!config_text("display.draw_distance", value, capacity) || !text_is_number(value, &distance))
+		return FALSE;
+	return distance != 1024.0 && distance != 2048.0 && distance != 4096.0;
 }
 
 /* whether the widget is one of a spinner's items, which the game makes of
@@ -500,11 +516,13 @@ static boolean setting_load(struct widget_instance *widget)
 {
 	struct pc_menu_setting *setting = pc_menu_setting_get(widget->definition_tag_index);
 	char current[300];
+	short kept_loaded_index;
 
 	if (spinner_item(widget))
 		return TRUE;
 	if (!setting || !setting_text(setting->setting, current, sizeof(current), FALSE))
 		return FALSE;
+	kept_loaded_index = setting->loaded_index;
 	setting->loaded_index = setting_value_index(setting, current);
 	if (setting->loaded_index < (short)widget->parameters.list.number_of_items)
 		widget->parameters.list.selected_index = setting->loaded_index;
@@ -512,6 +530,14 @@ static boolean setting_load(struct widget_instance *widget)
 	the master chosen already, setting_text's) */
 	if (!strcmp(setting->setting, "link.action"))
 		setting->loaded_index = setting_value_index(setting, "none");
+	/* (the value "port settings keep" kept: shown once, when the screen is
+	gone back to, not opened afresh after the menus closed on its page, and
+	not if the page saved the setting, as HDR Calibration saves Extra
+	Effects') */
+	if (setting->kept_index != NONE && setting->kept_index < (short)widget->parameters.list.number_of_items &&
+		setting->loaded_index == kept_loaded_index && ui_widget_port_going_back())
+		widget->parameters.list.selected_index = setting->kept_index;
+	setting->kept_index = NONE;
 	return TRUE;
 }
 
@@ -1890,6 +1916,15 @@ static boolean setting_changed_save(struct widget_instance *spinner, struct pc_m
 	return TRUE;
 }
 
+/* "port settings keep" */
+static boolean setting_keep(struct widget_instance *spinner, struct pc_menu_setting *setting)
+{
+	short index = spinner->parameters.list.selected_index;
+
+	setting->kept_index = index >= 0 && index < setting->value_count && index != setting->loaded_index ? index : NONE;
+	return TRUE;
+}
+
 /* "port settings defaults" */
 static boolean setting_default_show(struct widget_instance *spinner, struct pc_menu_setting *setting)
 {
@@ -1920,29 +1955,51 @@ static void settings_help(struct widget_instance *list)
 	help->parameters.text_box.string_list_index = index;
 }
 
-/* Use the spinner's pending mode so choosing Hard or Soft reveals its
-   options before OK saves the settings. */
+static char const *shadow_setting_choice(struct widget_instance *spinner)
+{
+	struct pc_menu_setting *setting = spinner ? pc_menu_setting_get(spinner->definition_tag_index) : NULL;
+	short index = spinner ? spinner->parameters.list.selected_index : NONE;
+
+	return setting && index >= 0 && index < setting->value_count ? setting->values[index] : NULL;
+}
+
+/* Follow the pending choices so the menu updates before OK saves them. */
 static void shadow_rows_show(struct widget_instance *list)
 {
 	struct widget_instance *mode = named(list, "modern_shadows_spinner", 0);
-	struct pc_menu_setting *setting = mode ? pc_menu_setting_get(mode->definition_tag_index) : NULL;
+	struct widget_instance *sun = named(list, "environment_sun_spinner", 0);
+	char const *mode_choice = shadow_setting_choice(mode);
+	char const *sun_choice = shadow_setting_choice(sun);
+	boolean modern = mode_choice && strcmp(mode_choice, "off");
+	boolean show_sun_options = modern && sun_choice && !strcmp(sun_choice, "true");
 	struct widget_instance *row;
-	short index;
-	boolean modern;
+	short index, sun_index = NONE, top;
 
-	if (!setting)
-		return;
-	index = mode->parameters.list.selected_index;
-	modern = index >= 0 && index < setting->value_count && strcmp(setting->values[index], "off") != 0;
-	for (row = list->child; row; row = row->next)
+	if (!mode) return;
+	top = mode->parent->vertical_offset;
+	for (index = 0, row = list->child; row; row = row->next, index++)
 	{
-		if (!strncmp(row->name, "op_", 3) && row != mode->parent && strcmp(row->name, "op_shadow_resolution"))
+		if (strncmp(row->name, "op_", 3)) continue;
+		if (sun && row == sun->parent) sun_index = index;
+		if (!strcmp(row->name, "op_soft_shadow_filter"))
+			row->visible = mode_choice && !strcmp(mode_choice, "soft");
+		else if (!strcmp(row->name, "op_environment_distant_sun") || !strcmp(row->name, "op_sun_colour_tint") ||
+			!strcmp(row->name, "op_sun_shadow_detail_range"))
+			row->visible = show_sun_options;
+		else if (row != mode->parent && strcmp(row->name, "op_shadow_resolution"))
 			row->visible = modern;
+		if (row->visible)
+		{
+			row->vertical_offset = top;
+			top += 29;
+		}
 	}
 	if (list->focused_child && !list->focused_child->visible)
 	{
-		list->focused_child = mode->parent;
-		list->parameters.list.selected_index = 0;
+		if (modern && sun_index != NONE && strcmp(list->focused_child->name, "op_soft_shadow_filter"))
+			focus_row(list, sun_index);
+		else
+			focus_row(list, 0);
 	}
 }
 
@@ -3551,6 +3608,7 @@ has the focus (lobby_browser_source) */
 /* the server browser's password screen (tools/port_settings.py), and the
 longest password */
 #define PASSWORD_NAME "pc\\main_menu\\multiplayer_type_select\\join_game\\password\\password_screen"
+#define LAN_DIRECT_NAME "pc\\main_menu\\multiplayer_type_select\\join_game\\lan_direct_screen"
 #define PASSWORD_LENGTH 32
 /* the lobby's panel's lines (the gametype, the players, the countdown, the
 invite) */
@@ -3615,7 +3673,13 @@ byte network_game_client_advertised_game_kind(void *client, struct advertised_ga
 boolean network_game_client_advertised_game_dedicated(void *client, struct advertised_game *game);
 void network_game_client_tell_version(unsigned int theirs, boolean distributed);
 boolean ui_widget_port_join(struct widget_instance *widget, void *advertised_game, char const *lobby_name,
-	boolean *widget_deleted);
+	unsigned long direct_address, boolean *widget_deleted);
+struct network_game_client;
+struct network_advertised_game;
+boolean network_game_client_direct_start(unsigned long address);
+struct network_advertised_game *network_game_client_direct_poll(struct network_game_client *client);
+void network_game_client_direct_stop(void);
+int halo_parse_unicast_ipv4(const char *text, unsigned long *address); /* xnet.c */
 boolean ui_widget_port_multiplayer_player(short controller_index, long profile_index);
 boolean ui_widget_port_unjoin_player(struct widget_instance *widget, struct event_record *event,
 	boolean *widget_deleted);
@@ -3640,6 +3704,8 @@ boolean playlist_profile_get_options(long index, struct game_variant_options *op
 boolean input_get_key(struct key_stroke *key);
 boolean game_engine_running(void);
 void game_engine_end_game(void);
+void game_engine_override_map_name(char const *map_name);
+void game_engine_override_game_variant(struct game_variant const *variant);
 /* the platform layer's */
 int p2p_join_invite(char const *text);
 int p2p_join_listing(struct p2p_listing const *listing);
@@ -3685,6 +3751,8 @@ static struct
 	(the client's slot it is in may come to hold another game) */
 	byte preview_key_id[8];
 	byte preview_xnaddr[12];
+	/* (the preview owns the direct search while this address is set) */
+	unsigned long preview_address;
 	/* Server Setup's LISTING: PRIVATE (each new game starts with
 	network.host_public's choice: PUBLIC unless set otherwise) */
 	boolean game_private;
@@ -5077,7 +5145,9 @@ static void browser_games_read(void)
 			struct advertised_game *game = &games[index];
 
 			if (network_game_client_advertised_game_is_valid(game) && !advertised_in_progress(game) == (pass == 0) &&
-				game_from_peer(game) == (multiplayer.mode == _multiplayer_mode_direct_link))
+				game_from_peer(game) == (multiplayer.mode == _multiplayer_mode_direct_link) &&
+				(multiplayer.mode != _multiplayer_mode_lan ||
+				 (network_game_client_advertised_game_kind(client, game) & ~0x80) != 0x46))
 			{
 				multiplayer.games[multiplayer.game_count++] = game;
 			}
@@ -5250,6 +5320,16 @@ static boolean browser_initialize(struct widget_instance *screen, struct event_r
 	if (server_browser && named(screen, "browser_mode_spinner", 0))
 		setting_load(named(screen, "browser_mode_spinner", 0));
 	visible_set(named(screen, "button_clipboard", 0), multiplayer.mode == _multiplayer_mode_direct_link);
+#ifndef HALO_WEB
+	if (multiplayer.mode == _multiplayer_mode_lan)
+	{
+		struct widget_instance *button = named(screen, "button_clipboard", 0);
+
+		visible_set(button, TRUE);
+		if (button)
+			button->parameters.text_box.string_list_index = 1;
+	}
+#endif
 	visible_set(named(screen, "join_game_button_refresh", 0), multiplayer.mode == _multiplayer_mode_server_browser);
 	{
 		struct widget_instance *list = named(screen, "join_game_items_list", 0);
@@ -5388,6 +5468,16 @@ static void map_display_name(char const *map_name, wchar_t *text)
 static void game_map_name(struct advertised_game const *game, wchar_t *text)
 {
 	map_display_name(game->map_name, text);
+}
+
+/* (what Discord shows: discord_presence.c) */
+void menus_map_display_name(char const *map_name, wchar_t *text, short size)
+{
+	wchar_t name[ROW_TEXT_LENGTH];
+
+	map_display_name(map_name, name);
+	ustrncpy(text, name, size - 1);
+	text[size - 1] = 0;
 }
 
 /* ---- Join Game > Server Browser: internet play's public games (their
@@ -5704,6 +5794,12 @@ static short lobby_browser_valid_games(struct p2p_listing *games, short count)
 		wchar_t name[P2P_LISTING_NAME_SIZE + 1];
 		short index;
 
+		if (games[read].network_version == 0x4635 ||
+			games[read].network_version == 0x4636 ||
+			(games[read].kind & ~0x80) == 0x46)
+		{
+			continue;
+		}
 		text_to_wide(games[read].name, name, NUMBEROF(name));
 		if (!player_name_clean(name, NUMBEROF(name)))
 			continue;
@@ -6434,6 +6530,20 @@ static boolean lobby_browser_join(struct p2p_listing const *game, short controll
 	return TRUE;
 }
 
+/* (player 1 joins locally before the others pick their profiles here) */
+static boolean preview_open(struct widget_instance *widget, struct advertised_game const *game,
+	short controller, unsigned long direct_address, boolean *widget_deleted)
+{
+	if (!multiplayer_player(controller))
+		return FALSE;
+	csmemcpy(multiplayer.preview_key_id, game->key_id, sizeof(multiplayer.preview_key_id));
+	csmemcpy(multiplayer.preview_xnaddr, game->xnaddr, sizeof(multiplayer.preview_xnaddr));
+	if (!ui_widget_port_open(widget, PREVIEW_NAME, widget_deleted))
+		return FALSE;
+	multiplayer.preview_address = direct_address;
+	return TRUE;
+}
+
 /* the server browser's rows and buttons: Refresh asks the hosts and the
 master servers again; Filters shows its screen; a row (or Join) joins its
 game's invite, a game with a password once its screen has it, one of
@@ -6456,19 +6566,12 @@ static boolean lobby_browser_select(struct widget_instance *widget, short contro
 			return campaign_fail();
 		lobby_dedicated_set(found, lobby_browser.joining_dedicated);
 		if (advertised_in_progress(found))
-		{
-			/* (player 1 joining it: others join them there) */
-			if (!multiplayer_player(controller))
-				return FALSE;
-			csmemcpy(multiplayer.preview_key_id, found->key_id, sizeof(multiplayer.preview_key_id));
-			csmemcpy(multiplayer.preview_xnaddr, found->xnaddr, sizeof(multiplayer.preview_xnaddr));
-			return ui_widget_port_open(widget, PREVIEW_NAME, widget_deleted);
-		}
+			return preview_open(widget, found, controller, 0, widget_deleted);
 		if (!found->open)
 			return campaign_fail();
 		if (!multiplayer_player(controller))
 			return FALSE;
-		return ui_widget_port_join(widget, found, LOBBY_NAME, widget_deleted);
+		return ui_widget_port_join(widget, found, LOBBY_NAME, 0, widget_deleted);
 	}
 	if (strstr(widget->name, "button_refresh"))
 	{
@@ -6703,6 +6806,113 @@ static void browser_update(struct widget_instance *list)
 	browser_focus(list, browser_chosen_row());
 }
 
+/* ---- the LAN browser's Connect by IP prompt */
+
+static struct
+{
+	char text[TEXT_FIELD_LENGTH];
+	const wchar_t *status;
+	unsigned long address, started;
+	short controller;
+} lan_direct;
+
+static void lan_direct_save(const char *text)
+{
+	snprintf(lan_direct.text, sizeof(lan_direct.text), "%s", text);
+}
+
+static void lan_direct_edit(struct widget_instance *screen)
+{
+	struct widget_instance *row = named(screen, "lan_direct_ip", 0);
+
+	if (row)
+		text_field_begin(row, lan_direct.text, sizeof(lan_direct.text) - 1, lan_direct_save);
+}
+
+static void lan_direct_dispose(struct widget_instance *screen)
+{
+	struct widget_instance *row = named(screen, "lan_direct_ip", 0);
+
+	if (row && text_field_editing(row))
+		text_field_end(FALSE);
+	if (lan_direct.address)
+	{
+		network_game_client_direct_stop();
+		lan_direct.address = 0;
+	}
+}
+
+static boolean lan_direct_submit(struct widget_instance *screen)
+{
+	unsigned long address;
+
+	if (lan_direct.address)
+		return TRUE;
+	if (text_field_editing(NULL))
+		text_field_end(TRUE);
+	if (!halo_parse_unicast_ipv4(lan_direct.text, &address))
+		lan_direct.status = L"Enter an IPv4 address.";
+	else if (!network_game_client_direct_start(address))
+		lan_direct.status = L"Could not send to that address.";
+	else
+	{
+		lan_direct.address = address;
+		lan_direct.started = system_milliseconds();
+		lan_direct.status = L"Looking for a game...";
+		return TRUE;
+	}
+	lan_direct_edit(screen);
+	return campaign_fail();
+}
+
+/* opening the preview or lobby replaces this screen before the UI walks it */
+boolean pc_menu_lan_direct_update(struct widget_instance *screen)
+{
+	struct widget_instance *row;
+
+	if (!screen->name || strcmp(screen->name, "lan_direct_screen"))
+		return FALSE;
+	if (lan_direct.address)
+	{
+		struct advertised_game *game = (void *)network_game_client_direct_poll(global_network_game_client_get());
+
+		if (game)
+		{
+			boolean deleted = FALSE;
+			unsigned long address = lan_direct.address;
+
+			lobby_dedicated_set(game, FALSE);
+			if (game->open && advertised_in_progress(game))
+			{
+				/* (the preview keeps probing after the prompt is deleted) */
+				lan_direct.address = 0;
+				if (preview_open(screen, game, lan_direct.controller, address, &deleted))
+					return TRUE;
+				network_game_client_direct_stop();
+			}
+			else
+			{
+				lan_direct_dispose(screen);
+				if (game->open && multiplayer_player(lan_direct.controller) &&
+					ui_widget_port_join(screen, game, LOBBY_NAME, address, &deleted))
+					return TRUE;
+			}
+			lan_direct.status = game->open ? L"Could not join this game." : L"This game is not open for joining.";
+			lan_direct_edit(screen);
+		}
+		else if (system_milliseconds() - lan_direct.started >= 4000)
+		{
+			lan_direct_dispose(screen);
+			lan_direct.status = L"No game answered.";
+			lan_direct_edit(screen);
+		}
+	}
+	row = named(screen, "lan_direct_ip", 0);
+	text_field_show(row, lan_direct.text, row && text_field_editing(row));
+	text_set(named(screen, "lan_direct_status", 0), lan_direct.status);
+	return FALSE;
+}
+
 /* "direct ip connect go" (Direct Link's PASTE LINK): the invite
 link on the clipboard reached, its game then in the list */
 static boolean direct_link_from_clipboard(void)
@@ -6734,7 +6944,7 @@ static boolean browser_join(struct widget_instance *widget, short controller, bo
 	if (!multiplayer_player(controller))
 		return FALSE;
 	lobby_dedicated_set(multiplayer.games[multiplayer.game_chosen], FALSE);
-	return ui_widget_port_join(widget, multiplayer.games[multiplayer.game_chosen], LOBBY_NAME, widget_deleted);
+	return ui_widget_port_join(widget, multiplayer.games[multiplayer.game_chosen], LOBBY_NAME, 0, widget_deleted);
 }
 
 /* "gamespy select item" (a row: chooses its game, or joins it once chosen)
@@ -6765,16 +6975,7 @@ static boolean browser_select(struct widget_instance *widget, struct event_recor
 		/* (a game under way: its lobby first, then JOIN GAME) */
 		if (multiplayer.game_chosen < multiplayer.game_count &&
 			advertised_in_progress(multiplayer.games[multiplayer.game_chosen]))
-		{
-			/* (player 1 joining it: others join them there) */
-			if (!multiplayer_player(controller))
-				return FALSE;
-			csmemcpy(multiplayer.preview_key_id, multiplayer.games[multiplayer.game_chosen]->key_id,
-				sizeof(multiplayer.preview_key_id));
-			csmemcpy(multiplayer.preview_xnaddr, multiplayer.games[multiplayer.game_chosen]->xnaddr,
-				sizeof(multiplayer.preview_xnaddr));
-			return ui_widget_port_open(widget, PREVIEW_NAME, widget_deleted);
-		}
+			return preview_open(widget, multiplayer.games[multiplayer.game_chosen], controller, 0, widget_deleted);
 		return browser_join(widget, controller, widget_deleted);
 	}
 	return TRUE;
@@ -8038,11 +8239,28 @@ static void map_vote_update(struct widget_instance *list)
 	profile_name_show(description);
 }
 
-/* ---- an in-progress game's lobby, before joining it (Direct Link and
-LAN's rows of games under way): what its advertisement tells (no players'
-names: they come with joining), JOIN GAME. Split screen players join here
+/* ---- an in-progress game's lobby, before joining it: what its
+advertisement tells (no players' names: they come with joining), and
+JOIN GAME. Split screen players join here
 as in the lobby (lobby_join), for the game starts at once for a machine
 that joins it: player 1 as it opens, the others with START */
+
+/* (without broadcast replies, the entry expires unless we keep probing
+while the preview and ADD PLAYER are open) */
+static void preview_direct_update(void)
+{
+	if (multiplayer.preview_address)
+		network_game_client_direct_poll(global_network_game_client_get());
+}
+
+static void preview_direct_stop(void)
+{
+	if (multiplayer.preview_address)
+	{
+		network_game_client_direct_stop();
+		multiplayer.preview_address = 0;
+	}
+}
 
 /* the previewed game, found again among the client's (NULL: gone) */
 static struct advertised_game *preview_game(void)
@@ -8095,12 +8313,13 @@ static void preview_players_text(wchar_t *text, short size)
 static void preview_update(struct widget_instance *list)
 {
 	struct widget_instance *description = list->parameters.list.extended_description;
-	struct advertised_game *game = preview_game();
-	boolean valid = game != NULL;
+	struct advertised_game *game;
 	wchar_t text[LOBBY_TEXT_LENGTH], name[NUMBEROF(game->game_name) + 1];
 
-	visible_set(named(description, "lobby_right_item", 0), valid);
-	if (valid)
+	preview_direct_update();
+	game = preview_game();
+	visible_set(named(description, "lobby_right_item", 0), game != NULL);
+	if (game)
 	{
 		/* (a Workshop map's author first, as in the lobby: the advertisement names no item, so this machine's
 		copy's) */
@@ -8171,10 +8390,13 @@ static boolean preview_leave(short controller)
 		}
 		for (index = 0; index < MAXIMUM_LOCAL_PLAYERS; index++)
 			player_ui_local_player_left_multiplayer_game(index);
-		return TRUE;
 	}
-	player_ui_local_player_left_multiplayer_game(controller);
-	return lobby_local_player_count() == 0;
+	else
+		player_ui_local_player_left_multiplayer_game(controller);
+	if (lobby_local_player_count())
+		return FALSE;
+	preview_direct_stop();
+	return TRUE;
 }
 
 /* "port lobby preview join": with the players joining from here (player 1,
@@ -8190,7 +8412,10 @@ static boolean preview_join(struct widget_instance *widget, short controller, bo
 	if (!lobby_local_player_count() && !multiplayer_player(controller))
 		return FALSE;
 	lobby_dedicated_set(game, lobby_joined_dedicated && p2p_joined_listed_host());
-	return ui_widget_port_join(widget, game, LOBBY_NAME, widget_deleted);
+	if (!ui_widget_port_join(widget, game, LOBBY_NAME, multiplayer.preview_address, widget_deleted))
+		return FALSE;
+	preview_direct_stop();
+	return TRUE;
 }
 
 /* ---- ADD PLAYER's screen: the Xbox's split screen profile select
@@ -8441,6 +8666,7 @@ static void join4_update(struct widget_instance *widget)
 {
 	struct widget_instance *screen = screen_of(widget);
 
+	preview_direct_update();
 	join4_keyboard();
 	text_set(named(screen, "join4_hint", 0),
 		system_milliseconds() < join4.notice_until ? join4.notice :
@@ -8707,6 +8933,7 @@ static struct gametype_option const gametype_options[] =
 		{ "256", "512", "1024", "2048", "4096", "8192", "16384", "20480", "51200", "102400", "256000" } },
 	/* the vehicle options' VEHICLE RIDING, the gametype's (vehicle_riding.c) */
 	{ "vehicle_riding_spinner", _option_flag, 0, FLAG(_game_variant_vehicle_riding_bit), 2, { 1, 0 } },
+	{ "enemy_vehicle_entry_spinner", _option_flag, 0, FLAG(_game_variant_enemy_vehicle_entry_bit), 2, { 1, 0 } },
 	/* vehicle options (the side's set and counts: vehicles_update) */
 	{ "vehicles_respawn_spinner", _option_short, OPTIONS_FIELD(vehicle_respawn_time), 0, 7,
 		{ 0, 30, 60, 90, 120, 180, 300 } },
@@ -9613,7 +9840,28 @@ boolean pc_menu_event_function_invoke(
 		}
 		else if (!strcmp(name, "direct ip connect go"))
 		{
+#ifndef HALO_WEB
+			if (multiplayer.mode == _multiplayer_mode_lan)
+			{
+				lan_direct.controller = controller;
+				return ui_widget_port_open(widget, LAN_DIRECT_NAME, widget_deleted);
+			}
+#endif
 			return direct_link_from_clipboard();
+		}
+		else if (!strcmp(name, "port lan direct init"))
+		{
+			lan_direct.text[0] = 0;
+			lan_direct.status = L"Enter the host's IPv4 address.";
+			lan_direct_edit(widget);
+		}
+		else if (!strcmp(name, "port lan direct submit"))
+		{
+			return lan_direct_submit(screen_of(widget));
+		}
+		else if (!strcmp(name, "port lan direct dispose"))
+		{
+			lan_direct_dispose(widget);
 		}
 		else if (!strcmp(name, "join controller to mp game"))
 		{
@@ -9713,6 +9961,10 @@ boolean pc_menu_event_function_invoke(
             mcc_share_game_prompt_action(action);
             return TRUE;
         }
+		else if (!strcmp(name, "port settings keep"))
+		{
+			settings_each(screen_of(widget), setting_keep);
+		}
 		else if (!strcmp(name, "port mods init") || !strcmp(name, "port mods close"))
 		{
 			return mods_screen_reset();

@@ -1,4 +1,4 @@
-"""Sidecar `.txt` map summary parsing, integrity checksums, and local playback (custom_edition_maps.c, forge_sidecar.c)."""
+"""Sidecar `.txt` map summary parsing and gametype detection (custom_edition_maps.c)."""
 import sys
 from pathlib import Path
 
@@ -12,17 +12,17 @@ def generated(fault=None):
     src = read("port/linux/game/custom_edition_maps.c")
     code = function(src, "custom_edition_map_format_forge_summary")
 
-    fs = read("port/linux/game/forge_sidecar.c")
+    fhb = read("port/linux/game/forge_cache_builder.h")
     types = "\n".join([
         "#define FORGE_SIDECAR_PHYSICS_COUNT 3",
-        "#define FORGE_SIDECAR_MAX_DEFAULT_EDITS 1024",
-        "#define FORGE_SIDECAR_TAG_PATH_MAX 256",
-        enum_with(fs, "FORGE_SIDECAR_CAT_NONE"),
-        structure(fs, "forge_sidecar_default_edit"),
-        structure(fs, "forge_sidecar_tag_instance"),
-        structure(fs, "forge_sidecar_spawn"),
-        structure(fs, "forge_sidecar_netgame_flag"),
+        f"#define FORGE_TAG_PATH_MAX 256",
+        f"#define FORGE_MAX_DEFAULT_OBJECT_EDITS 256",
+        enum_with(fhb, "FORGE_SCEN_CAT_NONE"),
+        structure(fhb, "forge_default_object_edit"),
     ])
+
+    fs = read("port/linux/game/forge_sidecar.c")
+    types += "\n" + structure(fs, "forge_sidecar_tag_instance") + "\n" + structure(fs, "forge_sidecar_spawn") + "\n" + structure(fs, "forge_sidecar_netgame_flag") + "\n"
 
     fn_names = [
         "forge_validate_map_leaf",
@@ -43,27 +43,15 @@ def generated(fault=None):
     ]
     sidecar_code = "\n".join(function(fs, name) for name in fn_names)
 
-    functions = (
-        "is_object_group_tag",
-        "resolve_active_map_object_tag",
-        "forge_edit_matches_tag",
-        "leaf_from_path",
-        "sidecar_read_base_map",
-        "find_mp_level_index",
-        "forge_edit_is_equipment",
-        "equipment_edit_index",
-        "forge_sidecar_local",
-        "forge_sidecar_clear_selection",
-        "forge_sidecar_choose_multiplayer_map",
-        "apply_scenario_spawns",
-        "apply_scenario_netgame_flags",
-        "forge_sidecar_uses_team_starts",
-        "forge_sidecar_prepare_map",
-        "forge_sidecar_dispose_map",
-        "forge_sidecar_should_skip_netgame_equipment_spawn",
-    )
+    functions = ("is_object_group_tag", "resolve_active_map_object_tag", "forge_edit_matches_tag", "leaf_from_path",
+                 "sidecar_read_base_map", "find_mp_level_index", "forge_edit_is_equipment", "equipment_edit_index",
+                 "forge_sidecar_local", "forge_sidecar_clear_selection", "forge_sidecar_choose_multiplayer_map",
+                 "apply_scenario_spawns", "apply_scenario_netgame_flags", "forge_sidecar_uses_team_starts",
+                 "forge_sidecar_prepare_map", "forge_sidecar_dispose_map",
+                 "forge_sidecar_should_skip_netgame_equipment_spawn")
     round_code = "\n".join(function(fs, name) for name in functions)
     round_code += "\n" + function(read("port/linux/game/menu_functions.c"), "lobby_browser_valid_games")
+
     round_code += "\n" + function(read("source/effects/particle_systems.c"), "particle_system_orphan")
 
     if fault:
@@ -93,7 +81,7 @@ def test_case(case):
     (('if (placed_obj_cnt == 0 && header_obj_cnt > 0', 'if (0 && header_obj_cnt > 0'), 'basic'),
     (('has_koth = 1;', 'has_koth = 0;'), 'modes'),
     (('is_sp_base = 1;', 'is_sp_base = 0;'), 'sp_default'),
-    (('strstr(buf, "[OpenCE Forge Map]") == NULL &&', '0 && strstr(buf, "[OpenCE Forge Map]") == NULL &&'), 'invalid'),
+    (('strstr(buf, "[OpenCE Forge Map]") == NULL &&\n\t\t\t\t\tstrstr(buf, "[OpenForge Map]") == NULL &&\n\t\t\t\t\tstrstr(buf, "[ForgeState]") == NULL', '0'), 'invalid'),
     (('if (_stricmp(stem, reserved_names[i]) == 0)', 'if (0)'), 'leaf_validation'),
     (('return forge_is_finite_float(v) && v >= -50000.0f && v <= 50000.0f;', 'return 1;'), 'finite_and_clamp'),
     (('return forge_crc32_skip_cr(state_start, (size_t)(end - state_start)) == expected_crc;', 'return 1;'), 'checksum_and_prev'),
