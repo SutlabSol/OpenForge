@@ -103,6 +103,13 @@ static int forge_should_suppress_editor_input(int ui_active, int chat_typing, in
 {
 	return ui_active || chat_typing || console_active;
 }
+
+int openforge_monitor_mode_active(void)
+{
+	return (g_forge_session_enabled && g_forge.initialized && g_forge.mode == _forge_mode_3d_monitor) ? 1 : 0;
+}
+
+static void forge_broadcast_local_monitor_avatar(void);
 /* (the platform layer's: port/linux/src/xinput_sdl.c, sdl_platform.h) */
 extern int halo_linux_mouse_look(short controller_index, float *yaw_delta, float *pitch_delta);
 extern int halo_linux_touch_move(short controller_index, float *forward, float *strafe);
@@ -197,10 +204,11 @@ void forge_controls_init_defaults(void)
 		g_forge.monitor_avatar = _forge_avatar_guilty_spark;
 		if (m && m[0])
 		{
-			if (_stricmp(m, "sentinel") == 0 || _stricmp(m, "1") == 0)
+			if (_stricmp(m, "sentinel") == 0 || _stricmp(m, "1") == 0 ||
+				_stricmp(m, "sentinel_major") == 0 || _stricmp(m, "major") == 0 || _stricmp(m, "2") == 0)
+			{
 				g_forge.monitor_avatar = _forge_avatar_sentinel;
-			else if (_stricmp(m, "sentinel_major") == 0 || _stricmp(m, "major") == 0 || _stricmp(m, "2") == 0)
-				g_forge.monitor_avatar = _forge_avatar_sentinel_major;
+			}
 		}
 		g_forge.monitor_hud_mode = _forge_monitor_hud_auto;
 		if (h && h[0])
@@ -295,6 +303,8 @@ void forge_controls_load(void)
 		{
 			if (ival >= 0 && ival < NUMBER_OF_FORGE_MONITOR_AVATARS)
 				g_forge.monitor_avatar = ival;
+			else if (ival == 2)
+				g_forge.monitor_avatar = _forge_avatar_sentinel;
 		}
 		else if (sscanf(line, "monitor_hud_overlay=%d", &ival) == 1)
 		{
@@ -308,10 +318,11 @@ void forge_controls_load(void)
 		char const *env_h = getenv("HALO_FORGE_MONITOR_HUD");
 		if (env_m && env_m[0])
 		{
-			if (_stricmp(env_m, "sentinel") == 0 || _stricmp(env_m, "1") == 0)
+			if (_stricmp(env_m, "sentinel") == 0 || _stricmp(env_m, "1") == 0 ||
+				_stricmp(env_m, "sentinel_major") == 0 || _stricmp(env_m, "major") == 0 || _stricmp(env_m, "2") == 0)
+			{
 				g_forge.monitor_avatar = _forge_avatar_sentinel;
-			else if (_stricmp(env_m, "sentinel_major") == 0 || _stricmp(env_m, "major") == 0 || _stricmp(env_m, "2") == 0)
-				g_forge.monitor_avatar = _forge_avatar_sentinel_major;
+			}
 			else if (_stricmp(env_m, "guilty_spark") == 0 || _stricmp(env_m, "spark") == 0 || _stricmp(env_m, "0") == 0)
 				g_forge.monitor_avatar = _forge_avatar_guilty_spark;
 		}
@@ -1000,7 +1011,7 @@ static void forge_pointer_poll(void)
 		else if (hit->kind == _forge_hit_avatar_option)
 		{
 			if (hit->index >= 0 && hit->index <= 1)
-				g_forge.avatar_modal_cursor = 3 + hit->index;
+				g_forge.avatar_modal_cursor = NUMBER_OF_FORGE_MONITOR_AVATARS + hit->index;
 		}
 	}
 	if (pointer.wheel_steps)
@@ -1108,7 +1119,7 @@ static void forge_pointer_poll(void)
 	case _forge_hit_avatar_option:
 		if (hit->index >= 0 && hit->index <= 1)
 		{
-			g_forge.avatar_modal_cursor = 3 + hit->index;
+			g_forge.avatar_modal_cursor = NUMBER_OF_FORGE_MONITOR_AVATARS + hit->index;
 			if (pointer.click_x < (hit->x0 + hit->x1) / 2)
 				s_pointer_input.left = 1;
 			else
@@ -1123,6 +1134,7 @@ static void forge_pointer_poll(void)
 				g_forge.monitor_avatar = g_forge.avatar_modal_cursor;
 				forge_monitor_avatar_invalidate_cache();
 				forge_controls_save();
+				forge_broadcast_local_monitor_avatar();
 			}
 			s_pointer_input.back = 1;
 		}
@@ -1200,9 +1212,7 @@ static long get_large_forge_font(long fallback_font)
 	return f;
 }
 
-/* ============================================================================
- * Editable Forge UI Theme & PNG Background System (OpenForge/ui/openforge_ui.xml)
- * ============================================================================ */
+/* Editable Forge UI Theme & PNG Background System (OpenForge/ui/openforge_ui.xml) */
 
 enum forge_ui_area_id
 {
@@ -1575,12 +1585,12 @@ static void draw_ui_png_quad(struct bitmap_data *bitmap, short x0, short y0, sho
 	draw_ui_png_quad_uv(bitmap, x0, y0, x1, y1, 0.0f, 0.0f, 1.0f, 1.0f, tint_argb);
 }
 
-/* ============================================================================
+/*
  * Base Game Menu Bitmap & Font Rendering Helpers
  * Draws authentic Halo CE / OpenCE menu tags (pausebox, objectives, option_bkds,
  * list_item_bkd, sel_list_item_bkd, text_button_background, arrow_sm_*, blue)
  * and ui\large_ui / ui\small_ui fonts directly in-game.
- * ============================================================================ */
+*/
 
 static int draw_ce_menu_bitmap_uv(
 	char const *tag_name,
@@ -1738,6 +1748,99 @@ static void draw_ce_pause_box(short x0, short y0, short width, short height, int
 			hdr.y0 = (short)(y0 + 28); hdr.y1 = (short)(y0 + 29);
 			draw_quad(&hdr, 0xFF2896FFu);
 		}
+		draw_box_border(x0, y0, x1, y1, 2, 0xFF2896FFu);
+	}
+}
+
+/* Draws the authentic 9-slice Halo CE pause/objectives container box with an open cutout for live 3D previews */
+static void draw_ce_pause_box_with_viewport(
+	short x0, short y0, short width, short height,
+	short pv_x0, short pv_y0, short pv_x1, short pv_y1)
+{
+	short x1 = (short)(x0 + width);
+	short y1 = (short)(y0 + height);
+	char const *obj_left   = "pc\\pause\\objectives_left";
+	char const *obj_center = "pc\\pause\\objectives_center";
+	char const *obj_right  = "pc\\pause\\objectives_right";
+	short frame_idx = 1;
+	short top_h = 30;
+	short bot_h = 14;
+	short body_y0 = (short)(y0 + top_h);
+	short body_y1 = (short)(y1 - bot_h);
+	short cy0 = (pv_y0 < body_y0) ? body_y0 : ((pv_y0 > body_y1) ? body_y1 : pv_y0);
+	short cy1 = (pv_y1 < cy0) ? cy0 : ((pv_y1 > body_y1) ? body_y1 : pv_y1);
+	float v_top_end = 30.0f / 256.0f;
+	float v_b0 = 32.0f / 256.0f;
+	float v_b1 = 211.0f / 256.0f;
+	float v_bot_end = 225.0f / 256.0f;
+	float body_span;
+	float v_c0, v_c1;
+	int ok = 1;
+
+	if (width <= 32 || height <= 48 || body_y1 <= body_y0)
+	{
+		draw_ce_pause_box(x0, y0, width, height, 1);
+		return;
+	}
+
+	body_span = (float)(body_y1 - body_y0);
+	v_c0 = v_b0 + (v_b1 - v_b0) * ((float)(cy0 - body_y0) / body_span);
+	v_c1 = v_b0 + (v_b1 - v_b0) * ((float)(cy1 - body_y0) / body_span);
+
+	ok &= draw_ce_menu_bitmap_uv(obj_left, frame_idx, x0, y0, (short)(x0 + 16), body_y0, 0.0f, 0.0f, 1.0f, v_top_end, 0xFFFFFFFFu);
+	ok &= draw_ce_menu_bitmap_uv(obj_center, frame_idx, (short)(x0 + 16), y0, (short)(x1 - 16), body_y0, 0.0f, 0.0f, 1.0f, v_top_end, 0xFFFFFFFFu);
+	ok &= draw_ce_menu_bitmap_uv(obj_right, frame_idx, (short)(x1 - 16), y0, x1, body_y0, 0.0f, 0.0f, 1.0f, v_top_end, 0xFFFFFFFFu);
+
+	if (ok && cy0 > body_y0)
+	{
+		ok &= draw_ce_menu_bitmap_uv(obj_left, frame_idx, x0, body_y0, (short)(x0 + 16), cy0, 0.0f, v_b0, 1.0f, v_c0, 0xFFFFFFFFu);
+		ok &= draw_ce_menu_bitmap_uv(obj_center, frame_idx, (short)(x0 + 16), body_y0, (short)(x1 - 16), cy0, 0.0f, v_b0, 1.0f, v_c0, 0xFFFFFFFFu);
+		ok &= draw_ce_menu_bitmap_uv(obj_right, frame_idx, (short)(x1 - 16), body_y0, x1, cy0, 0.0f, v_b0, 1.0f, v_c0, 0xFFFFFFFFu);
+	}
+	if (ok && cy1 > cy0)
+	{
+		if (pv_x0 > x0)
+		{
+			short lx1 = (pv_x0 < (short)(x0 + 16)) ? pv_x0 : (short)(x0 + 16);
+			ok &= draw_ce_menu_bitmap_uv(obj_left, frame_idx, x0, cy0, lx1, cy1, 0.0f, v_c0, 1.0f, v_c1, 0xFFFFFFFFu);
+			if (pv_x0 > (short)(x0 + 16))
+				ok &= draw_ce_menu_bitmap_uv(obj_center, frame_idx, (short)(x0 + 16), cy0, pv_x0, cy1, 0.0f, v_c0, 1.0f, v_c1, 0xFFFFFFFFu);
+		}
+		if (pv_x1 < x1)
+		{
+			short rx0_edge = (pv_x1 > (short)(x1 - 16)) ? pv_x1 : (short)(x1 - 16);
+			if (pv_x1 < (short)(x1 - 16))
+				ok &= draw_ce_menu_bitmap_uv(obj_center, frame_idx, pv_x1, cy0, (short)(x1 - 16), cy1, 0.0f, v_c0, 1.0f, v_c1, 0xFFFFFFFFu);
+			ok &= draw_ce_menu_bitmap_uv(obj_right, frame_idx, rx0_edge, cy0, x1, cy1, 0.0f, v_c0, 1.0f, v_c1, 0xFFFFFFFFu);
+		}
+	}
+	if (ok && body_y1 > cy1)
+	{
+		ok &= draw_ce_menu_bitmap_uv(obj_left, frame_idx, x0, cy1, (short)(x0 + 16), body_y1, 0.0f, v_c1, 1.0f, v_b1, 0xFFFFFFFFu);
+		ok &= draw_ce_menu_bitmap_uv(obj_center, frame_idx, (short)(x0 + 16), cy1, (short)(x1 - 16), body_y1, 0.0f, v_c1, 1.0f, v_b1, 0xFFFFFFFFu);
+		ok &= draw_ce_menu_bitmap_uv(obj_right, frame_idx, (short)(x1 - 16), cy1, x1, body_y1, 0.0f, v_c1, 1.0f, v_b1, 0xFFFFFFFFu);
+	}
+	if (ok)
+	{
+		ok &= draw_ce_menu_bitmap_uv(obj_left, frame_idx, x0, body_y1, (short)(x0 + 16), y1, 0.0f, v_b1, 1.0f, v_bot_end, 0xFFFFFFFFu);
+		ok &= draw_ce_menu_bitmap_uv(obj_center, frame_idx, (short)(x0 + 16), body_y1, (short)(x1 - 16), y1, 0.0f, v_b1, 1.0f, v_bot_end, 0xFFFFFFFFu);
+		ok &= draw_ce_menu_bitmap_uv(obj_right, frame_idx, (short)(x1 - 16), body_y1, x1, y1, 0.0f, v_b1, 1.0f, v_bot_end, 0xFFFFFFFFu);
+	}
+	if (ok)
+		return;
+
+	{
+		rectangle2d ftop, fleft, fright, fbot, hdr;
+		ftop.x0 = x0; ftop.y0 = y0; ftop.x1 = x1; ftop.y1 = pv_y0;
+		fleft.x0 = x0; fleft.y0 = pv_y0; fleft.x1 = pv_x0; fleft.y1 = pv_y1;
+		fright.x0 = pv_x1; fright.y0 = pv_y0; fright.x1 = x1; fright.y1 = pv_y1;
+		fbot.x0 = x0; fbot.y0 = pv_y1; fbot.x1 = x1; fbot.y1 = y1;
+		draw_quad(&ftop, 0xC00A2649u);
+		draw_quad(&fleft, 0xC00A2649u);
+		draw_quad(&fright, 0xC00A2649u);
+		draw_quad(&fbot, 0xC00A2649u);
+		hdr.x0 = (short)(x0 + 2); hdr.y0 = (short)(y0 + 2); hdr.x1 = (short)(x1 - 2); hdr.y1 = (short)(y0 + 28);
+		draw_quad(&hdr, 0xE0000000u);
 		draw_box_border(x0, y0, x1, y1, 2, 0xFF2896FFu);
 	}
 }
@@ -4244,6 +4347,7 @@ static void forge_history_note_placed(int32_t live_idx, int new_group);
 static void forge_history_note_deleted(int32_t live_idx);
 static void forge_history_record_moved_delta(int32_t live_idx, float old_x, float old_y, float old_z, float old_yaw, float old_pitch, float old_roll);
 static int s_history_suppress_delete = 0;
+static int s_history_applying = 0;
 
 /* Transform Gizmo, Grid Snap, Rotation Snap, Alignment Guides, Multi-Select Group Move, Camera Bookmarks, Undo Toast */
 static int s_gizmo_axis = 0; /* 0=FREE, 1=X, 2=Y, 3=Z */
@@ -5049,14 +5153,14 @@ void forge_3d_delete_instance(int32_t live_idx, int broadcast_net)
 	}
 
 	/* (locked objects cannot be manually deleted unless undone/redone by history or reset) */
-	if (inst->locked && !s_history_suppress_delete)
+	if (inst->locked && !s_history_suppress_delete && !s_history_applying)
 	{
 		forge_set_status("'%s' is LOCKED ([O] Outliner or [T] Transform to unlock)", inst->tag_path);
 		return;
 	}
 
 	/* Record undoable _forge_step_delete before clearing instance state */
-	if (!s_history_suppress_delete)
+	if (!s_history_suppress_delete && !s_history_applying)
 		forge_history_note_deleted(live_idx);
 
 	if (g_forge.grabbed_live_index == live_idx)
@@ -8642,6 +8746,24 @@ static void forge_sync_unit_to_monitor_pose(
 	u->object.angular_velocity.k = 0.0f;
 }
 
+void forge_set_player_monitor_avatar(int player_abs_idx, int avatar_id)
+{
+	if (player_abs_idx < 0 || player_abs_idx >= 128)
+		return;
+	if (avatar_id < 0 || avatar_id >= NUMBER_OF_FORGE_MONITOR_AVATARS)
+		avatar_id = _forge_avatar_guilty_spark;
+	g_forge.player_monitor_avatar[player_abs_idx] = (uint8_t)avatar_id;
+}
+
+static void forge_broadcast_local_monitor_avatar(void)
+{
+	int p_abs = forge_get_local_player_abs_index();
+	if (p_abs >= 0 && p_abs < 128)
+		forge_set_player_monitor_avatar(p_abs, g_forge.monitor_avatar);
+	if (g_forge.mode == _forge_mode_3d_monitor)
+		forge_network_send_monitor_mode(1, g_forge.cam_x, g_forge.cam_y, g_forge.cam_z, g_forge.cam_yaw, g_forge.cam_pitch);
+}
+
 void forge_apply_host_player_monitor_state(
 	int player_abs_idx,
 	int is_monitor,
@@ -9328,6 +9450,7 @@ void forge_3d_reset_session_tracking(void)
 	s_grab_mpick.index = -1;
 	s_grab_bake_light = -1;
 	s_pending_lock_count = 0;
+	g_forge.props_cursor = 0;
 	s_init_wait_ticks = 0;
 	s_origins_noted = 0;
 	s_origins_note_frames = 0;
@@ -9763,7 +9886,7 @@ static int s_history_group;
 static int s_history_group_depth = 0;
 static int s_history_group_id = 0;
 /* (what an undo itself places, moves and deletes is no step) */
-static int s_history_applying;
+/* removed duplicate static int s_history_applying */
 /* the object picked up (or turned where it is), as it was */
 static int32_t s_history_pending_idx = -1;
 static struct forge_props_snapshot s_history_pending;
@@ -10229,7 +10352,7 @@ static uint32_t s_palette_press_ms;
 static int s_palette_press_used;
 /* the palette button's hold toward MAP SETTINGS, for the HUD: 0 to 1
 (0 for a quick tap's first moments, so the palette's tap shows no bar) */
-/* ---------- v1.9.0 Transform & Group, Outliner, Camera Bookmarks, Lock & Autosave */
+/* ---------- Transform & Group, Outliner, Camera Bookmarks, Lock & Autosave */
 
 extern void openforge_draw_world_line(float const from[3], float const to[3], int color_id, float thickness);
 extern void openforge_draw_world_diamond(float const center[3], float radius, int color_id);
@@ -10260,7 +10383,7 @@ static int s_vt_idx = 0;
 static int s_vt_tab = 0; /* 0=TRAITS, 1=WEAP, 2=VEHI, 3=PHYS, 4=LIGHT */
 static int s_vt_row = 0;
 
-/* Phase 5 forward hooks (replaced in Phase 5) */
+/* Forward hooks */
 static void forge_coop_wiring_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int del_key, int shift, int back);
 static void forge_coop_wiring_draw(short wx0, short wy0, short wx1, short wy1, long font_index);
 
@@ -10289,18 +10412,23 @@ void openforge_variant_tuner_open(int variant_idx)
 static int s_cw_tab = 0; /* 0=CO-OP, 1=WIRING, 2=ZOMBIES, 3=CAMPAIGN, 4=PAP MATRIX */
 static int s_cw_row = 0;
 static int s_cw_scroll = 0;
+static int s_cw_machine = 1;
+static int32_t s_cw_switch_idx = -1;
+static int32_t s_cw_door_idx = -1;
+static int s_cw_tvol = 0;
+static int s_cw_enc = 0;
 
 static void forge_cw_modal_reset_state(void)
 {
 	s_cw_tab = 0;
 	s_cw_row = 0;
 	s_cw_scroll = 0;
+	s_cw_machine = 1;
+	s_cw_switch_idx = -1;
+	s_cw_door_idx = -1;
+	s_cw_tvol = 0;
+	s_cw_enc = 0;
 }
-static int s_cw_machine = 1;
-static int32_t s_cw_switch_idx = -1;
-static int32_t s_cw_door_idx = -1;
-static int s_cw_tvol = 0;
-static int s_cw_enc = 0;
 
 static int of_studio_only(void)
 {
@@ -10735,12 +10863,12 @@ static void forge_coop_wiring_draw(short wx0, short wy0, short wx1, short wy1, l
 	char lbl[16][40], val[16][48];
 	char const *footer_str = (s_cw_tab == 4)
 		? "[Q/E] Tab  [L/R] Cost  [Shift+L/R] ROF  [Enter] Tier/Add  [Del] Clear"
-		: "[Q/E] Tab   [Left/Right] Adjust   [Enter] Run   [F11 / Esc] Close";
+		: "[Q/E] Tab   [Left/Right] Adjust   [Enter] Run   [I / Esc] Close";
 	int r, vis, first_row = 0, rows = cw_tab_rows(s_cw_tab);
 
 	of_panel_compute_layout(wx0, wy0, wx1, wy1, OF_PANEL_CENTER_BROWSER, 5, 0, 1, &lay);
 	of_panel_draw_frame(&lay, font_index,
-		of_studio_only() ? "MAP STUDIO WIRING & LOGIC [F11]" : "CO-OP PERMS & MISSION WIRING [F11]",
+		of_studio_only() ? "MAP STUDIO WIRING & LOGIC [I]" : "CO-OP PERMS & MISSION WIRING [I]",
 		NULL, s_cw_tabs, s_cw_tab,
 		NULL, footer_str);
 	openforge_ui_draw_str_box(0, font_index, (short)(lay.subbar_rect.x0 + 8), lay.subbar_rect.y0,
@@ -11481,7 +11609,7 @@ static int s_map_settings_back;
 
 void forge_3d_update(float dt)
 {
-	static int prev_f1, prev_f2, prev_f3, prev_f4, prev_f5, prev_f7, prev_f8, prev_f9, prev_f10, prev_b, prev_k, prev_m, prev_esc, prev_x, prev_kb_x, prev_bk, prev_lmb;
+	static int prev_f1, prev_f2, prev_f3, prev_f4, prev_f5, prev_f7, prev_f8, prev_f9, prev_u_vault, prev_i_coop, prev_b, prev_k, prev_m, prev_esc, prev_x, prev_kb_x, prev_bk, prev_lmb;
 	static int prev_n, prev_h, prev_v_nudge, prev_ctrl_g;
 	static int s_del_fired = 0;
 	static int s_has_last_vehicle_copy_ms = 0;
@@ -11497,7 +11625,7 @@ void forge_3d_update(float dt)
 	static uint32_t s_last_stick_nav_ms = 0;
 	static int s_prev_modal = 0;
 	struct scenario *scen;
-	int cur_f1, cur_f2, cur_f3, cur_f4, cur_f5, cur_f7, cur_f8, cur_f9, cur_f10, cur_b, cur_k, cur_m, cur_esc, cur_x, cur_kb_x, cur_bk, cur_lmb, cur_rot;
+	int cur_f1, cur_f2, cur_f3, cur_f4, cur_f5, cur_f7, cur_f8, cur_f9, cur_u_vault, cur_i_coop, cur_b, cur_k, cur_m, cur_esc, cur_x, cur_kb_x, cur_bk, cur_lmb, cur_rot;
 	int cur_n = 0, cur_h = 0, cur_v_nudge = 0, cur_ctrl_g = 0;
 	int cur_up, cur_down, cur_left, cur_right, cur_enter, cur_g, cur_z, cur_f, cur_del, cur_copy, cur_look_settings;
 	int cur_q, cur_e;
@@ -11594,7 +11722,7 @@ void forge_3d_update(float dt)
 		forge_load_saved_map_state_if_present(forge_get_active_map_name());
 	}
 
-	/* Point 4: When starting a game, spawn as the Spartan at a default player spawn point */
+	/* When starting a game, spawn as the Spartan at a default player spawn point */
 	if (!g_forge.monitor_cam_initialized)
 	{
 		long unit_idx = player_control_get_unit_index(0);
@@ -11682,7 +11810,7 @@ void forge_3d_update(float dt)
 		}
 	}
 
-	/* Point 2 & Point 8: Always keep Monitor floating at cam_x/y/z, invulnerable, zero-velocity, and hide Spartan-linked
+	/* Always keep Monitor floating at cam_x/y/z, invulnerable, zero-velocity, and hide Spartan-linked
 	 * green lights/weapons EVEN when F2 Forge Menu, Save Modal, or Escape Pause Menu is open! */
 	if (g_forge.mode == _forge_mode_3d_monitor)
 	{
@@ -11823,7 +11951,7 @@ void forge_3d_update(float dt)
 		g_forge.hold_to_delete_timer = 0.0f;
 		s_del_fired = 0;
 		prev_f1 = 1; prev_f2 = 1; prev_f3 = 1; prev_f4 = 1; prev_f5 = 1;
-		prev_f7 = 1; prev_f8 = 1; prev_f9 = 1; prev_f10 = 1;
+		prev_f7 = 1; prev_f8 = 1; prev_f9 = 1; prev_u_vault = 1; prev_i_coop = 1;
 		prev_b = 1; prev_k = 1; prev_m = 1;
 		prev_n = 1; prev_h = 1; prev_v_nudge = 1; prev_ctrl_g = 1;
 		prev_q = 1; prev_e = 1;
@@ -11863,7 +11991,8 @@ void forge_3d_update(float dt)
 	cur_f7 = (GetAsyncKeyState(0x76) & 0x8000) != 0; /* VK_F7 */
 	cur_f8 = (GetAsyncKeyState(0x77) & 0x8000) != 0; /* VK_F8 */
 	cur_f9 = (GetAsyncKeyState(0x78) & 0x8000) != 0; /* VK_F9 */
-	cur_f10 = (GetAsyncKeyState(0x79) & 0x8000) != 0; /* VK_F10 */
+	cur_u_vault = (GetAsyncKeyState('U') & 0x8000) != 0; /* [U] Vault, Tools & Preflight (F10 stays Screenshot) */
+	cur_i_coop  = (GetAsyncKeyState('I') & 0x8000) != 0; /* [I] Co-Op Perms & Mission Wiring (F11 stays Fullscreen) */
 	cur_b  = (GetAsyncKeyState('B') & 0x8000) != 0;
 	cur_k  = (GetAsyncKeyState('K') & 0x8000) != 0;
 	cur_m  = (GetAsyncKeyState('M') & 0x8000) != 0;
@@ -11993,7 +12122,8 @@ void forge_3d_update(float dt)
 			openforge_mission_test_active_trigger();
 		}
 		if (cur_u && !prev_u && g_forge.mode == _forge_mode_3d_monitor &&
-			(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_mission_studio))
+			(g_forge.active_modal == _forge_modal_mission_studio ||
+			 (g_forge.active_modal == _forge_modal_none && alt_down)))
 		{
 			openforge_mission_undo_trigger_test();
 		}
@@ -12070,8 +12200,15 @@ void forge_3d_update(float dt)
 			openforge_tag_browser_open_modal();
 		}
 	}
-	/* Phase 6 Vault, Symmetry, Prefabs, Scatter & Preflight [F10], plus [K] symmetry & [M] multi-select */
-	if (cur_f10 && !prev_f10 && g_forge.mode == _forge_mode_3d_monitor)
+	/* Vault, Symmetry, Prefabs, Scatter & Preflight [U], plus [K] symmetry & [M] multi-select */
+	if (cur_u_vault && !prev_u_vault &&
+		!(GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
+		!(GetAsyncKeyState(0x12) & 0x8000) &&
+		!(GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
+		!forge_chat_typing() && !console_is_active() &&
+		!openforge_mission_timeline_active() &&
+		g_forge.mode == _forge_mode_3d_monitor &&
+		(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_phase6_studio))
 	{
 		if (g_forge.active_modal == _forge_modal_phase6_studio)
 			g_forge.active_modal = _forge_modal_none;
@@ -12132,17 +12269,16 @@ void forge_3d_update(float dt)
 			forge_set_status("Point at an object to [M] Multi-Select (%d selected)", openforge_tools_multiselect_count());
 	}
 
-	/* v1.9.0 Transform [T], Outliner [O], Co-Op/Wiring [F11], Variant Tuner [Alt+V], Ctrl+S, Axis/Grid, Ghost, Bookmarks */
+	/* Transform [T], Outliner [O], Co-Op/Wiring [I], Variant Tuner [Alt+V], Ctrl+S, Axis/Grid, Ghost, Bookmarks */
 	if (g_forge.mode == _forge_mode_3d_monitor && !openforge_mission_timeline_active())
 	{
-		static int prev_t_mod = 0, prev_o_mod = 0, prev_f11_mod = 0, prev_v_key = 0, prev_s_key = 0, prev_num[10];
+		static int prev_t_mod = 0, prev_o_mod = 0, prev_v_key = 0, prev_s_key = 0, prev_num[10];
 		static int prev_g_grid = 0, prev_r_snap = 0, prev_ghost_q = 0, prev_ghost_e = 0, prev_ghost_esc = 0, prev_ghost_lmb = 0;
 		int ctrl_d = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
 		int shift_d = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 		int alt_d = (GetAsyncKeyState(0x12) & 0x8000) != 0;
 		int cur_t_mod = (GetAsyncKeyState('T') & 0x8000) != 0;
 		int cur_o_mod = (GetAsyncKeyState('O') & 0x8000) != 0;
-		int cur_f11_mod = (GetAsyncKeyState(0x7A) & 0x8000) != 0; /* VK_F11 */
 		int cur_v_key = (GetAsyncKeyState('V') & 0x8000) != 0;
 		int cur_s_key = (GetAsyncKeyState('S') & 0x8000) != 0;
 		int cur_g_grid = (GetAsyncKeyState('G') & 0x8000) != 0;
@@ -12166,7 +12302,8 @@ void forge_3d_update(float dt)
 			g_forge.active_modal = (g_forge.active_modal == _forge_modal_outliner)
 				? _forge_modal_none : _forge_modal_outliner;
 		}
-		if (cur_f11_mod && !prev_f11_mod &&
+		if (cur_i_coop && !prev_i_coop && !ctrl_d && !alt_d && !shift_d &&
+			!forge_chat_typing() && !console_is_active() &&
 			(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_coop_wiring))
 		{
 			if (g_forge.active_modal == _forge_modal_coop_wiring)
@@ -12323,7 +12460,7 @@ void forge_3d_update(float dt)
 		{
 			s_align_hit[0] = 0; s_align_hit[1] = 0; s_align_hit[2] = 0;
 		}
-		prev_t_mod = cur_t_mod; prev_o_mod = cur_o_mod; prev_f11_mod = cur_f11_mod;
+		prev_t_mod = cur_t_mod; prev_o_mod = cur_o_mod;
 		prev_v_key = cur_v_key; prev_s_key = cur_s_key; prev_g_grid = cur_g_grid; prev_r_snap = cur_r_snap;
 	}
 
@@ -12343,7 +12480,7 @@ void forge_3d_update(float dt)
 		forge_map_settings_test_tick does the rest) */
 		int test_leaves = forge_map_settings_menu_test_requested() && g_forge.mode == _forge_mode_3d_monitor;
 
-		/* Mode & Modal Hotkeys (Point 2: Seamless location continuity between Spartan and Forge Mode; Point 11: Overhead viewer removed) */
+		/* Mode & Modal Hotkeys (Seamless location continuity between Spartan and Forge Mode; Overhead viewer removed) */
 		if ((cur_f1 && !prev_f1 && allow_f1) || test_leaves)
 		{
 			int local_p_abs = forge_get_local_player_abs_index();
@@ -12491,7 +12628,7 @@ void forge_3d_update(float dt)
 					s_map_settings_hold_fraction = 1.0f;
 			}
 		}
-		/* Point 1: Only allow F2 / Controller B to toggle Forge Menu when the player is in Forge Mode (_forge_mode_3d_monitor)! */
+		/* Only allow F2 / Controller B to toggle Forge Menu when the player is in Forge Mode (_forge_mode_3d_monitor)! */
 		if (!cur_f2 && prev_f2 && s_palette_press_ms && !s_palette_press_used)
 		{
 			if (g_forge.mode == _forge_mode_3d_monitor)
@@ -12677,7 +12814,11 @@ void forge_3d_update(float dt)
 		{
 			openforge_mission_move_pick(&s_grab_mpick, s_grab_mpick_orig_pos, s_grab_mpick_orig_yaw, s_grab_mpick_orig_pitch);
 			if (s_grab_mpick.kind == OF_MPICK_TRIG_VOL || s_grab_mpick.kind == OF_MPICK_STOCK_TRIG_VOL)
-				openforge_mission_set_trigger_vol_extents(s_grab_mpick.index, s_grab_mpick_orig_ext);
+			{
+				int idx_arg = (s_grab_mpick.kind == OF_MPICK_STOCK_TRIG_VOL)
+					? (-2 - s_grab_mpick.index) : s_grab_mpick.index;
+				openforge_mission_set_trigger_vol_extents(idx_arg, s_grab_mpick_orig_ext);
+			}
 			s_grab_mpick.kind = OF_MPICK_NONE;
 			openforge_mission_set_hover_grab_3d(&s_hover_mpick, &s_grab_mpick);
 			forge_set_status("Cancelled Mission zone/marker move");
@@ -12726,7 +12867,8 @@ void forge_3d_update(float dt)
 	prev_f7 = cur_f7;
 	prev_f8 = cur_f8;
 	prev_f9 = cur_f9;
-	prev_f10 = cur_f10;
+	prev_u_vault = cur_u_vault;
+	prev_i_coop = cur_i_coop;
 	prev_b  = cur_b;
 	prev_k  = cur_k;
 	prev_m  = cur_m;
@@ -12870,7 +13012,7 @@ void forge_3d_update(float dt)
 		goto update_prev_keys;
 	}
 
-	/* MISSION STUDIO (Phase 4, [F8] or Map Settings) */
+	/* MISSION STUDIO ([F8] or Map Settings) */
 	if (g_forge.active_modal == _forge_modal_mission_studio)
 	{
 		static int prev_sub_num[4] = { 0, 0, 0, 0 };
@@ -12902,7 +13044,7 @@ void forge_3d_update(float dt)
 		goto update_prev_keys;
 	}
 
-	/* WORLD & ENVIRONMENT STUDIO (Phase 3, [F7] or Map Settings) */
+	/* WORLD & ENVIRONMENT STUDIO ([F7] or Map Settings) */
 	if (g_forge.active_modal == _forge_modal_env_studio)
 	{
 		int env_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
@@ -12937,7 +13079,7 @@ void forge_3d_update(float dt)
 		goto update_prev_keys;
 	}
 
-	/* PHASE 6 VAULT, TOOLS & PREFLIGHT STUDIO ([F10] or Map Settings) */
+	/* PHASE 6 VAULT, TOOLS & PREFLIGHT STUDIO ([U] or Map Settings) */
 	if (g_forge.active_modal == _forge_modal_phase6_studio)
 	{
 		int p6_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
@@ -13334,6 +13476,7 @@ void forge_3d_update(float dt)
 				g_forge.monitor_avatar = (g_forge.monitor_avatar + dir + NUMBER_OF_FORGE_MONITOR_AVATARS) % NUMBER_OF_FORGE_MONITOR_AVATARS;
 				forge_monitor_avatar_invalidate_cache();
 				forge_controls_save();
+				forge_broadcast_local_monitor_avatar();
 				if (g_forge.monitor_avatar != _forge_avatar_guilty_spark &&
 					!forge_monitor_avatar_is_available(g_forge.monitor_avatar))
 				{
@@ -13434,21 +13577,22 @@ void forge_3d_update(float dt)
 			prev_lmb = 1;
 			goto update_prev_keys;
 		}
-		if (g_forge.avatar_modal_cursor < 0 || g_forge.avatar_modal_cursor > 4)
+		if (g_forge.avatar_modal_cursor < 0 || g_forge.avatar_modal_cursor > 3)
 			g_forge.avatar_modal_cursor = 0;
 
 		if (step_up)
-			g_forge.avatar_modal_cursor = (g_forge.avatar_modal_cursor + 4) % 5;
+			g_forge.avatar_modal_cursor = (g_forge.avatar_modal_cursor + 3) % 4;
 		if (step_down)
-			g_forge.avatar_modal_cursor = (g_forge.avatar_modal_cursor + 1) % 5;
+			g_forge.avatar_modal_cursor = (g_forge.avatar_modal_cursor + 1) % 4;
 
-		if (g_forge.avatar_modal_cursor < 3)
+		if (g_forge.avatar_modal_cursor < NUMBER_OF_FORGE_MONITOR_AVATARS)
 		{
 			if (enter_pressed)
 			{
 				g_forge.monitor_avatar = g_forge.avatar_modal_cursor;
 				forge_monitor_avatar_invalidate_cache();
 				forge_controls_save();
+				forge_broadcast_local_monitor_avatar();
 				if (g_forge.monitor_avatar != _forge_avatar_guilty_spark &&
 					!forge_monitor_avatar_is_available(g_forge.monitor_avatar))
 				{
@@ -13460,14 +13604,14 @@ void forge_3d_update(float dt)
 				}
 			}
 		}
-		else if (g_forge.avatar_modal_cursor == 3 && (dir != 0 || enter_pressed))
+		else if (g_forge.avatar_modal_cursor == NUMBER_OF_FORGE_MONITOR_AVATARS && (dir != 0 || enter_pressed))
 		{
 			int delta = (dir != 0) ? dir : 1;
 			g_forge.monitor_hud_mode = (g_forge.monitor_hud_mode + delta + NUMBER_OF_FORGE_MONITOR_HUD_MODES) % NUMBER_OF_FORGE_MONITOR_HUD_MODES;
 			forge_controls_save();
 			forge_set_status("Monitor Visor HUD: %s", forge_monitor_hud_mode_name(g_forge.monitor_hud_mode));
 		}
-		else if (g_forge.avatar_modal_cursor == 4 && (dir != 0 || enter_pressed))
+		else if (g_forge.avatar_modal_cursor == NUMBER_OF_FORGE_MONITOR_AVATARS + 1 && (dir != 0 || enter_pressed))
 		{
 			g_forge.third_person_view = !g_forge.third_person_view;
 			forge_set_status("3rd-Person View: %s", g_forge.third_person_view ? "ON" : "OFF");
@@ -13961,7 +14105,7 @@ void forge_3d_update(float dt)
 			}
 			else if (g_forge.props_cursor == 1)
 			{
-				/* Point 13: Toggle which gametype modes this item will default spawn on */
+				/* Toggle which gametype modes this item will default spawn on */
 				inst->gametype_flags = cycle_gametype_flags(inst->gametype_flags, dir);
 				if (inst->group_tag == 'spwn')
 				{
@@ -14483,7 +14627,7 @@ void forge_3d_update(float dt)
 			}
 		}
 
-		/* Point 4: Perform Physics Beam Raycast + Ray-Cone / Proximity World Object & Marker Scanner (strictly within 20m!) */
+		/* Perform Physics Beam Raycast + Ray-Cone / Proximity World Object & Marker Scanner (strictly within 20m!) */
 		{
 			real_point3d ray_origin;
 			real_vector3d ray_vec;
@@ -14510,7 +14654,7 @@ void forge_3d_update(float dt)
 			ray_origin.x = g_forge.cam_x;
 			ray_origin.y = g_forge.cam_y;
 			ray_origin.z = g_forge.cam_z;
-			/* Point 4: Limit interaction raycast strictly to 20m */
+			/* Limit interaction raycast strictly to 20m */
 			ray_vec.i = fwd.i * 20.0f;
 			ray_vec.j = fwd.j * 20.0f;
 			ray_vec.k = fwd.k * 20.0f;
@@ -14986,6 +15130,20 @@ void forge_3d_update(float dt)
 					if (forge_volume_get(g_forge.grabbed_live_index) && forge_volume_get(spawned_idx))
 					{
 						struct forge_volume vcopy = *forge_volume_get(g_forge.grabbed_live_index);
+						vcopy.map_index = -1;
+						if (vcopy.shape == _forge_volume_map_box)
+							vcopy.shape = _forge_volume_box;
+						if (vcopy.effect == _forge_volume_map_script)
+							vcopy.effect = _forge_volume_insta_kill;
+						if (vcopy.effect == _forge_volume_ai_patrol)
+						{
+							int number = forge_volume_patrol_free_number();
+							vcopy.flags = (uint8_t)(vcopy.flags & ~FORGE_VOLUME_PATROL_MASK);
+							if (number > 0)
+								vcopy.flags = (uint8_t)(vcopy.flags | (number << FORGE_VOLUME_PATROL_SHIFT));
+							else
+								vcopy.effect = _forge_volume_off;
+						}
 						forge_volume_set(spawned_idx, &vcopy, 1);
 					}
 					forge_3d_physics_mode_apply(spawned_idx, src_inst.physics_mode);
@@ -15186,6 +15344,7 @@ void forge_3d_update(float dt)
 					{
 						struct forge_volume copy = *forge_volume_get(src_idx);
 
+						copy.map_index = -1;
 						if (copy.shape == _forge_volume_map_box)
 							copy.shape = _forge_volume_box;
 						if (copy.effect == _forge_volume_map_script)
@@ -15999,7 +16158,6 @@ void forge_3d_update(float dt)
 
 		/* Delete Grabbed Object / Weld Group / Hovered Object (or Mission Trigger Zone / Marker) */
 		{
-			static int s_del_fired = 0;
 			int del_fire = 0;
 
 			if (g_forge.active_modal == _forge_modal_none)
@@ -16118,6 +16276,7 @@ void forge_3d_update(float dt)
 	{
 		platform_scoreboard_scroll(0, NULL, NULL);
 		g_forge.hold_to_delete_timer = 0.0f;
+		s_del_fired = 0;
 	}
 
 update_prev_keys:
@@ -16683,7 +16842,7 @@ void forge_avatar_preview_get_screen_rect(
 	int modal_mode,
 	short *out_x0, short *out_y0, short *out_x1, short *out_y1)
 {
-	float scale = FORGE_IN_MATCH_HUD_SCALE;
+	float scale = FORGE_ENV_STUDIO_HUD_SCALE;
 	float orig_x, orig_y;
 	short vx0, vy0, vx1, vy1;
 
@@ -16691,30 +16850,32 @@ void forge_avatar_preview_get_screen_rect(
 	{
 		short cx = (short)((win_x0 + win_x1) / 2);
 		short cy = (short)((win_y0 + win_y1) / 2);
-		short px0 = (short)(cx - 680 / 2);
-		short py0 = (short)(cy - 376 / 2);
-		short px1 = (short)(px0 + 680);
-		short mid_x = (short)(px0 + 372);
+		short total_w = 1040;
+		short box_h = 460;
+		short px0 = (short)(cx - total_w / 2);
+		short py0 = (short)(cy - box_h / 2);
+		short card_x0 = (short)(px0 + 580);
+		short card_x1 = (short)(card_x0 + 460);
 		orig_x = (float)cx;
 		orig_y = (float)cy;
-		vx0 = (short)(mid_x + 10);
-		vx1 = (short)(px1 - 14);
-		vy0 = (short)(py0 + 58);
-		vy1 = (short)(py0 + 244);
+		vx0 = (short)(card_x0 + 18);
+		vx1 = (short)(card_x1 - 18);
+		vy0 = (short)(py0 + 40);
+		vy1 = (short)(py0 + 318);
 	}
 	else
 	{
 		short px0 = (short)(win_x0 + 16);
 		short py0 = (short)(win_y0 + 34);
-		short px1 = (short)(px0 + 444);
-		short card_x0 = (short)(px1 + 12);
-		short card_y0 = (short)(py0 + 28);
+		short px1 = (short)(px0 + 600);
+		short card_x0 = (short)(px1 + 16);
+		short card_y0 = py0;
 		orig_x = (float)px0;
 		orig_y = (float)py0;
-		vx0 = (short)(card_x0 + 10);
-		vx1 = (short)(card_x0 + 224 - 10);
-		vy0 = (short)(card_y0 + 28);
-		vy1 = (short)(card_y0 + 164);
+		vx0 = (short)(card_x0 + 18);
+		vx1 = (short)(card_x0 + 360 - 18);
+		vy0 = (short)(card_y0 + 40);
+		vy1 = (short)(card_y0 + 236);
 	}
 
 	if (out_x0) *out_x0 = (short)(orig_x + ((float)vx0 - orig_x) * scale + 0.5f);
@@ -16895,7 +17056,7 @@ void forge_3d_draw_hud(
 					budget_col = 0xFFFFB020u;
 
 				px0 = (short)(window_x1 - 290);
-				py0 = (short)(window_y0 + 52);
+				py0 = (short)(window_y0 + (g_forge.mode == _forge_mode_3d_monitor ? 10 : 52));
 				px1 = (short)(window_x1 - 12);
 				py1 = (short)(py0 + 78);
 				set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)px1, (float)py0);
@@ -16923,7 +17084,7 @@ void forge_3d_draw_hud(
 					short next_y = (short)(py1 + 2);
 					if (ts->sym_mode != OF_SYM_OFF || msel > 0)
 					{
-						snprintf(buf, sizeof(buf), "[K] SYM: %s   [M] SEL: %d   [F10] VAULT",
+						snprintf(buf, sizeof(buf), "[K] SYM: %s   [M] SEL: %d   [U] VAULT",
 							openforge_tools_sym_name(ts->sym_mode), msel);
 						draw_ce_menu_str_box(0, font_index, (short)(px0 + 4), next_y, (short)(px1 - 4), (short)(next_y + 18), 1,
 							buf, 0xFFFFD060u);
@@ -16951,7 +17112,8 @@ void forge_3d_draw_hud(
 			/* Top-Left Campaign Forge Sandbox Banner + [Ctrl+F8] Mission Debug HUD */
 			if (openforge_mission_debug_active())
 			{
-				set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)(window_x1 - 12), (float)(window_y0 + 154));
+				short dbg_y0 = (short)(window_y0 + (g_forge.mode == _forge_mode_3d_monitor ? 112 : 154));
+				set_forge_hud_ui_scale(FORGE_COUNTER_HUD_SCALE, (float)(window_x1 - 12), (float)dbg_y0);
 				openforge_mission_debug_draw(window_x0, window_y0, window_x1, window_y1, font_index);
 				openforge_debug_draw_hud_pill(window_x0, window_y0, window_x1, window_y1, font_index);
 			}
@@ -17067,9 +17229,7 @@ void forge_3d_draw_hud(
 			}
 		}
 
-		/* ========================================================================
-		 * UNIFIED TABBED FORGE OBJECT PALETTE MENU (F2) - BASE GAME MENU STYLING
-		 * ======================================================================== */
+		/* UNIFIED TABBED FORGE OBJECT PALETTE MENU (F2) - BASE GAME MENU STYLING */
 		if (g_forge.active_modal == _forge_modal_spawn_palette)
 		{
 			int filtered[512];
@@ -17192,9 +17352,7 @@ void forge_3d_draw_hud(
 			}
 		}
 
-		/* ========================================================================
-		 * OBJECT PROPERTIES PANEL (X when holding an object) - BASE GAME MENU STYLING
-		 * ======================================================================== */
+		/* OBJECT PROPERTIES PANEL (X when holding an object) - BASE GAME MENU STYLING */
 		if (g_forge.active_modal == _forge_modal_object_properties && g_forge.grabbed_live_index >= 0)
 		{
 			struct forge_live_instance const *inst = &g_forge.live_instances[g_forge.grabbed_live_index];
@@ -17682,22 +17840,22 @@ void forge_3d_draw_hud(
 		if (g_forge.active_modal == _forge_modal_map_settings)
 			forge_map_settings_menu_draw(window_x0, window_y0, font_index);
 
-		/* FORGE MAP OPTIONS / CANVAS MODE ([F3]) */
+		/* FORGE MAP OPTIONS / CANVAS MODE ([F3]) - Compact CE small-font style matching Map Cache / [F7] / [F8] */
 		if (g_forge.active_modal == _forge_modal_map_options)
 		{
-			short box_w = 444;
-			short box_h = 336;
+			short box_w = 600;
+			short box_h = 422;
 			short px0 = (short)(window_x0 + 16);
 			short py0 = (short)(window_y0 + 34);
 			short px1 = (short)(px0 + box_w);
-			short py1 = (short)(py0 + box_h);
 			char olabels[8][40];
 			char ovalues[8][40];
 			int r;
 
-			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)px0, (float)py0);
+			set_forge_hud_ui_scale(FORGE_ENV_STUDIO_HUD_SCALE, (float)px0, (float)py0);
 			draw_ce_pause_box(px0, py0, box_w, box_h, 1);
-			draw_ce_menu_str(1, font_index, (short)(px0 + 14), (short)(py0 + 4), "FORGE MAP OPTIONS", 0xFFFFFFFFu);
+			openforge_ui_draw_str_box_vcenter(1, font_index, (short)(px0 + 18), (short)(py0 + 2), (short)(px1 - 18), (short)(py0 + 28),
+				0, "FORGE MAP OPTIONS", 0xFFFFFFFFu);
 
 			snprintf(olabels[0], sizeof(olabels[0]), "HOLD TO DELETE:");
 			snprintf(ovalues[0], sizeof(ovalues[0]), "%s", g_forge.hold_to_delete_enabled ? "ON (0.5S)" : "OFF (INSTANT)");
@@ -17719,127 +17877,121 @@ void forge_3d_draw_hud(
 
 			for (r = 0; r < 8; r++)
 			{
-				short ry0 = (r < 4) ? (short)(py0 + 34 + r * 28)
-					: (r < 6) ? (short)(py0 + 168 + (r - 4) * 28)
-					: (short)(py0 + 234 + (r - 6) * 28);
-				short rx0 = (short)(px0 + 14);
-				short rx1 = (short)(px1 - 14);
-				short ry1 = (short)(ry0 + 25);
-				short vx0 = (short)(rx0 + 222);
-				short vx1 = (short)(rx1 - 8);
-				short lbl_max_x = ovalues[r][0] ? (short)(vx0 - 6) : (short)(rx1 - 10);
+				short row_h = 30;
+				short ry0 = (r < 4) ? (short)(py0 + 38 + r * 35)
+					: (r < 6) ? (short)(py0 + 210 + (r - 4) * 35)
+					: (short)(py0 + 312 + (r - 6) * 35);
+				short rx0 = (short)(px0 + 18);
+				short rx1 = (short)(px1 - 18);
+				short ry1 = (short)(ry0 + row_h);
+				short vx0 = (short)(rx0 + 272);
+				short vx1 = (short)(rx1 - 10);
+				short lbl_max_x = ovalues[r][0] ? (short)(vx0 - 10) : (short)(rx1 - 12);
 				int sel = (g_forge.map_options_cursor == r);
-				uint32_t col = sel ? 0xFFFFFFFFu : 0xFF2896FFu;
+				uint32_t col = sel ? 0xFFFFFFFFu : 0xFF9CD4FFu;
 
 				if (r == 4)
 				{
-					draw_ce_blue_line((short)(px0 + 14), (short)(py0 + 147), (short)(px1 - 14), 1);
-					draw_ce_menu_str_box(0, font_index, (short)(px0 + 16), (short)(py0 + 149), (short)(px1 - 16), (short)(py0 + 166),
+					draw_ce_blue_line((short)(px0 + 18), (short)(py0 + 182), (short)(px1 - 18), 2);
+					openforge_ui_draw_str_box_vcenter(0, font_index, (short)(px0 + 20), (short)(py0 + 186), (short)(px1 - 20), (short)(py0 + 206),
 						0, "MONITOR APPEARANCE", 0xFF7FD4FFu);
 				}
 				if (r == 6)
 				{
-					draw_ce_blue_line((short)(px0 + 14), (short)(py0 + 227), (short)(px1 - 14), 1);
+					draw_ce_blue_line((short)(px0 + 18), (short)(py0 + 284), (short)(px1 - 18), 2);
+					openforge_ui_draw_str_box_vcenter(0, font_index, (short)(px0 + 20), (short)(py0 + 288), (short)(px1 - 20), (short)(py0 + 308),
+						0, "MAP ACTIONS", 0xFF7FD4FFu);
 					if (g_forge.clear_stock_confirm_pending)
 						col = 0xFFFFB428u;
 				}
 				draw_ce_rounded_row_bar((short)(sel ? 1 : 0), rx0, ry0, rx1, ry1);
 				forge_hit_add(_forge_hit_map_options_row, r, rx0, ry0, rx1, ry1);
-				forge_text_fit(1, font_index, olabels[r], (short)(lbl_max_x - (rx0 + 10)));
-				draw_ce_menu_str_box(1, font_index, (short)(rx0 + 10), (short)(ry0 + 2), lbl_max_x, ry1, 0, olabels[r], col);
+				forge_text_fit(0, font_index, olabels[r], (short)(lbl_max_x - (rx0 + 14)));
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(rx0 + 14), ry0, lbl_max_x, ry1, 0, olabels[r], col);
 				if (ovalues[r][0])
 				{
 					if (r < 6)
 					{
-						draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_left", 0, vx0, (short)(ry0 + 6), (short)(vx0 + 6), (short)(ry0 + 18), 6, 12, 0xFFFFFFFFu);
-						draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_right", 0, (short)(vx1 - 6), (short)(ry0 + 6), vx1, (short)(ry0 + 18), 6, 12, 0xFFFFFFFFu);
+						draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_left", 0, vx0, (short)(ry0 + 9), (short)(vx0 + 8), (short)(ry0 + 21), 6, 12, 0xFFFFFFFFu);
+						draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_right", 0, (short)(vx1 - 8), (short)(ry0 + 9), vx1, (short)(ry0 + 21), 6, 12, 0xFFFFFFFFu);
 					}
-					forge_text_fit(0, font_index, ovalues[r], (short)(vx1 - vx0 - 18));
-					draw_ce_menu_str_box(0, font_index, (short)(vx0 + 8), (short)(ry0 + 3), (short)(vx1 - 8), ry1, 2, ovalues[r], col);
+					forge_text_fit(0, font_index, ovalues[r], (short)(vx1 - vx0 - 24));
+					openforge_ui_draw_str_box_vcenter(0, font_index, (short)(vx0 + 10), ry0, (short)(vx1 - 10), ry1, 2, ovalues[r], col);
 				}
 			}
 
-			/* Docked Live 3D Preview Card when hovering Monitor Avatar or Visor HUD */
+			/* Docked CE Live 3D Preview Card when hovering Monitor Avatar or Visor HUD */
 			if (g_forge.map_options_cursor == 4 || g_forge.map_options_cursor == 5)
 			{
-				short card_x0 = (short)(px1 + 12);
-				short card_y0 = (short)(py0 + 28);
-				short card_w = 224;
-				short card_h = 252;
+				short card_x0 = (short)(px1 + 16);
+				short card_y0 = py0;
+				short card_w = 360;
+				short card_h = 370;
 				short card_x1 = (short)(card_x0 + card_w);
 				short card_y1 = (short)(card_y0 + card_h);
-				short pv_x0 = (short)(card_x0 + 10);
-				short pv_y0 = (short)(card_y0 + 28);
-				short pv_x1 = (short)(card_x1 - 10);
-				short pv_y1 = (short)(card_y0 + 164);
+				short pv_x0 = (short)(card_x0 + 18);
+				short pv_y0 = (short)(card_y0 + 40);
+				short pv_x1 = (short)(card_x1 - 18);
+				short pv_y1 = (short)(card_y0 + 236);
 				int is_sent = (g_forge.monitor_avatar != _forge_avatar_guilty_spark);
 				int avail = forge_monitor_avatar_is_available(g_forge.monitor_avatar);
 				uint32_t accent = (is_sent && avail) ? 0xFFFACC15u : 0xFF38BDF8u;
-				rectangle2d ftop, fleft, fright, fbot;
 
-				ftop.x0 = card_x0; ftop.y0 = card_y0; ftop.x1 = card_x1; ftop.y1 = pv_y0;
-				fleft.x0 = card_x0; fleft.y0 = pv_y0; fleft.x1 = pv_x0; fleft.y1 = pv_y1;
-				fright.x0 = pv_x1; fright.y0 = pv_y0; fright.x1 = card_x1; fright.y1 = pv_y1;
-				fbot.x0 = card_x0; fbot.y0 = pv_y1; fbot.x1 = card_x1; fbot.y1 = card_y1;
-
-				draw_quad(&ftop, 0xDC061224u);
-				draw_quad(&fleft, 0xDC061224u);
-				draw_quad(&fright, 0xDC061224u);
-				draw_quad(&fbot, 0xDC061224u);
-				draw_box_border(card_x0, card_y0, card_x1, card_y1, 1, 0xFF2896FFu);
+				draw_ce_pause_box_with_viewport(card_x0, card_y0, card_w, card_h, pv_x0, pv_y0, pv_x1, pv_y1);
 				draw_box_border(pv_x0, pv_y0, pv_x1, pv_y1, 1, accent);
 
-				draw_ce_menu_str_box(0, font_index, (short)(card_x0 + 10), (short)(card_y0 + 4), (short)(card_x1 - 10), (short)(pv_y0 - 2),
+				openforge_ui_draw_str_box_vcenter(1, font_index, (short)(card_x0 + 18), (short)(card_y0 + 2), (short)(card_x1 - 18), (short)(card_y0 + 28),
 					0, "LIVE 3D PREVIEW", 0xFFFFFFFFu);
-				draw_ce_menu_str_box(0, font_index, (short)(card_x0 + 10), (short)(card_y0 + 4), (short)(card_x1 - 10), (short)(pv_y0 - 2),
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(card_x0 + 18), (short)(card_y0 + 2), (short)(card_x1 - 18), (short)(card_y0 + 28),
 					1, (is_sent && avail) ? "YELLOW" : "BLUE", accent);
 
-				draw_ce_menu_str_box(0, font_index, (short)(card_x0 + 10), (short)(pv_y1 + 6), (short)(card_x1 - 10), (short)(pv_y1 + 26),
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(card_x0 + 18), (short)(pv_y1 + 10), (short)(card_x1 - 18), (short)(pv_y1 + 36),
 					2, forge_monitor_avatar_name(g_forge.monitor_avatar), 0xFFFFFFFFu);
-				draw_ce_menu_str_box(0, font_index, (short)(card_x0 + 10), (short)(pv_y1 + 26), (short)(card_x1 - 10), (short)(pv_y1 + 46),
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(card_x0 + 18), (short)(pv_y1 + 38), (short)(card_x1 - 18), (short)(pv_y1 + 64),
 					2, avail ? (is_sent ? "DONOR: CAMPAIGN CACHE" : "STOCK MONITOR") : "FALLBACK: 343 SPARK",
 					avail ? 0xFF9CD4FFu : 0xFFFFB428u);
 
-				forge_hit_add(_forge_hit_f3_preview_btn, 0, (short)(card_x0 + 12), (short)(card_y1 - 30), (short)(card_x1 - 12), (short)(card_y1 - 8));
-				draw_ce_text_button(font_index, (short)(card_x0 + 12), (short)(card_y1 - 30), (short)(card_w - 24), 22,
+				forge_hit_add(_forge_hit_f3_preview_btn, 0, (short)(card_x0 + 18), (short)(card_y1 - 48), (short)(card_x1 - 18), (short)(card_y1 - 16));
+				draw_ce_text_button(font_index, (short)(card_x0 + 18), (short)(card_y1 - 48), (short)(card_w - 36), 32,
 					g_forge.map_options_cursor == 4, "[ENTER] FULL GALLERY");
 			}
 
 			{
 				char footer[96];
 				snprintf(footer, sizeof(footer), "[ENTER] GALLERY / ACT  [ARROWS] ADJUST  [F3] CLOSE");
-				forge_text_fit(0, font_index, footer, (short)(box_w - 28));
-				draw_ce_menu_str_box(0, font_index, (short)(px0 + 14), (short)(py1 - 24), (short)(px1 - 14), (short)(py1 - 6), 2,
+				forge_text_fit(0, font_index, footer, (short)(box_w - 36));
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(px0 + 18), (short)(py0 + 386), (short)(px1 - 18), (short)(py0 + 412), 2,
 					footer, 0xFF9CD4FFu);
 			}
 		}
 
-		/* FORGE MONITOR AVATAR SELECTOR MODAL */
+		/* FORGE MONITOR AVATAR SELECTOR MODAL - Real Halo CE Pause/Row Assets & Map-Cache Small Font (0.375f) */
 		if (g_forge.active_modal == _forge_modal_monitor_avatar)
 		{
-			static char const *const s_subtitles[3] = {
+			static char const *const s_subtitles[NUMBER_OF_FORGE_MONITOR_AVATARS] = {
 				"Classic Forerunner Monitor",
-				"Aggressor Construct (Campaign)",
-				"Gold Shielded Variant"
+				"Aggressor Construct (Campaign Cache)"
 			};
-			static char const *const s_model_tags[3] = {
+			static char const *const s_model_tags[NUMBER_OF_FORGE_MONITOR_AVATARS] = {
 				"characters\\monitor\\monitor",
-				"characters\\sentinel\\sentinel",
 				"characters\\sentinel\\sentinel"
 			};
 			short cx = (short)((window_x0 + window_x1) / 2);
 			short cy = (short)((window_y0 + window_y1) / 2);
-			short box_w = 680;
-			short box_h = 376;
-			short px0 = (short)(cx - box_w / 2);
+			short total_w = 1040;
+			short left_w = 560;
+			short right_w = 460;
+			short box_h = 460;
+			short px0 = (short)(cx - total_w / 2);
 			short py0 = (short)(cy - box_h / 2);
-			short px1 = (short)(px0 + box_w);
+			short px1 = (short)(px0 + left_w);
 			short py1 = (short)(py0 + box_h);
-			short mid_x = (short)(px0 + 372);
-			short pv_x0 = (short)(mid_x + 10);
-			short pv_x1 = (short)(px1 - 14);
-			short pv_y0 = (short)(py0 + 58);
-			short pv_y1 = (short)(py0 + 244);
+			short card_x0 = (short)(px0 + 580);
+			short card_x1 = (short)(card_x0 + right_w);
+			short pv_x0 = (short)(card_x0 + 18);
+			short pv_x1 = (short)(card_x1 - 18);
+			short pv_y0 = (short)(py0 + 40);
+			short pv_y1 = (short)(py0 + 318);
 			int focus_av = (g_forge.avatar_modal_cursor >= 0 && g_forge.avatar_modal_cursor < NUMBER_OF_FORGE_MONITOR_AVATARS)
 				? g_forge.avatar_modal_cursor
 				: g_forge.monitor_avatar;
@@ -17848,98 +18000,93 @@ void forge_3d_draw_hud(
 				(g_forge.monitor_hud_mode == _forge_monitor_hud_auto && focus_av != _forge_avatar_guilty_spark && focus_avail);
 			uint32_t visor_accent = (g_forge.monitor_hud_mode == _forge_monitor_hud_off)
 				? 0xFF8AA2B8u : (use_yellow ? 0xFFFACC15u : 0xFF38BDF8u);
-			rectangle2d fleft_col, ftop_r, fright_r, fbot_r;
 			int i;
 
-			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
+			set_forge_hud_ui_scale(FORGE_ENV_STUDIO_HUD_SCALE, (float)cx, (float)cy);
 
-			/* Draw opaque glass surrounding strips, keeping 3D preview interior clear for dedicated studio pass */
-			fleft_col.x0 = px0; fleft_col.y0 = py0; fleft_col.x1 = pv_x0; fleft_col.y1 = py1;
-			ftop_r.x0 = pv_x0; ftop_r.y0 = py0; ftop_r.x1 = px1; ftop_r.y1 = pv_y0;
-			fright_r.x0 = pv_x1; fright_r.y0 = pv_y0; fright_r.x1 = px1; fright_r.y1 = pv_y1;
-			fbot_r.x0 = pv_x0; fbot_r.y0 = pv_y1; fbot_r.x1 = px1; fbot_r.y1 = py1;
-			draw_quad(&fleft_col, 0xDF061224u);
-			draw_quad(&ftop_r, 0xDF061224u);
-			draw_quad(&fright_r, 0xDF061224u);
-			draw_quad(&fbot_r, 0xDF061224u);
-			draw_box_border(px0, py0, px1, py1, 1, 0xFF2896FFu);
-			draw_ce_blue_line((short)(px0 + 12), (short)(py0 + 28), (short)(px1 - 12), 2);
-			{
-				rectangle2d vdiv;
-				vdiv.x0 = mid_x; vdiv.y0 = (short)(py0 + 34); vdiv.x1 = (short)(mid_x + 1); vdiv.y1 = (short)(py1 - 42);
-				draw_quad(&vdiv, 0xFF2896FFu);
-			}
+			/* Left Panel: Authentic CE Objectives/Pause Box + Rounded CE Selection Rows */
+			draw_ce_pause_box(px0, py0, left_w, box_h, 1);
+			openforge_ui_draw_str_box_vcenter(1, font_index, (short)(px0 + 18), (short)(py0 + 2), (short)(px1 - 168), (short)(py0 + 28),
+				0, "FORGE MONITOR AVATAR", 0xFFFFFFFFu);
+			openforge_ui_draw_str_box_vcenter(0, font_index, (short)(px1 - 168), (short)(py0 + 2), (short)(px1 - 18), (short)(py0 + 28),
+				1, "MONITOR MODE", 0xFF7FD4FFu);
 
-			draw_ce_menu_str(1, font_index, (short)(px0 + 14), (short)(py0 + 5), "FORGE MONITOR AVATAR", 0xFFFFFFFFu);
-			draw_ce_menu_str_box(0, font_index, (short)(px1 - 180), (short)(py0 + 6), (short)(px1 - 14), (short)(py0 + 26),
-				1, "MONITOR MODE ONLY", 0xFF7FD4FFu);
-
-			/* Left Column: Selectable Monitor Cards + Visor & 3rd-Person Options */
-			draw_ce_menu_str_box(0, font_index, (short)(px0 + 16), (short)(py0 + 34), (short)(mid_x - 10), (short)(py0 + 52),
+			openforge_ui_draw_str_box_vcenter(0, font_index, (short)(px0 + 20), (short)(py0 + 38), (short)(px1 - 20), (short)(py0 + 58),
 				0, "SELECT MONITOR MODEL", 0xFF7FD4FFu);
 
 			for (i = 0; i < NUMBER_OF_FORGE_MONITOR_AVATARS; i++)
 			{
-				short cx0 = (short)(px0 + 14);
-				short cy0 = (short)(py0 + 56 + i * 54);
-				short cx1 = (short)(mid_x - 10);
-				short cy1 = (short)(cy0 + 48);
+				short cx0 = (short)(px0 + 18);
+				short cy0 = (short)(py0 + 64 + i * 74);
+				short cx1 = (short)(px1 - 18);
+				short cy1 = (short)(cy0 + 64);
 				int focused = (g_forge.avatar_modal_cursor == i);
 				int equipped = (g_forge.monitor_avatar == i);
 				int avail = forge_monitor_avatar_is_available(i);
 				uint32_t badge_col = (i == _forge_avatar_guilty_spark) ? 0xFF38BDF8u : 0xFFFACC15u;
-				uint32_t border_col = equipped ? 0xFF40FF88u : (focused ? 0xFF66D8FFu : 0xAA2864A8u);
-				rectangle2d card_bg;
 				char title_buf[48];
-				card_bg.x0 = cx0; card_bg.y0 = cy0; card_bg.x1 = cx1; card_bg.y1 = cy1;
 
-				draw_quad(&card_bg, focused ? 0xE8123462u : (equipped ? 0xD00B2648u : 0xB8061428u));
-				draw_box_border(cx0, cy0, cx1, cy1, 1, border_col);
+				draw_ce_rounded_row_bar((short)((focused || equipped) ? 1 : 0), cx0, cy0, cx1, cy1);
+				if (focused)
+					draw_box_border(cx0, cy0, cx1, cy1, 1, 0xFF66D8FFu);
 				forge_hit_add(_forge_hit_avatar_card, i, cx0, cy0, cx1, cy1);
 
 				snprintf(title_buf, sizeof(title_buf), "%s", forge_monitor_avatar_name(i));
-				forge_text_fit(1, font_index, title_buf, (short)((cx1 - 102) - (cx0 + 10)));
-				draw_ce_menu_str_box(1, font_index, (short)(cx0 + 10), (short)(cy0 + 4), (short)(cx1 - 102), (short)(cy0 + 24),
+				forge_text_fit(0, font_index, title_buf, (short)((cx1 - 146) - (cx0 + 14)));
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(cx0 + 14), (short)(cy0 + 6), (short)(cx1 - 146), (short)(cy0 + 32),
 					0, title_buf, focused ? 0xFFFFFFFFu : 0xFFD4ECFFu);
-				draw_ce_menu_str_box(0, font_index, (short)(cx1 - 98), (short)(cy0 + 5), (short)(cx1 - 8), (short)(cy0 + 23),
-					1, equipped ? "[ACTIVE]" : (avail ? (i == 0 ? "[BLUE VISOR]" : "[YELLOW]") : "[NO CAMPAIGN]"),
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(cx1 - 144), (short)(cy0 + 6), (short)(cx1 - 12), (short)(cy0 + 32),
+					1, equipped ? "[ACTIVE]" : (avail ? (i == 0 ? "[BLUE VISOR]" : "[YELLOW VISOR]") : "[NO CAMPAIGN]"),
 					equipped ? 0xFF54FF88u : (avail ? badge_col : 0xFFFF9040u));
-				draw_ce_menu_str_box(0, font_index, (short)(cx0 + 10), (short)(cy0 + 25), (short)(cx1 - 10), (short)(cy1 - 4),
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(cx0 + 14), (short)(cy0 + 34), (short)(cx1 - 14), (short)(cy1 - 6),
 					0, s_subtitles[i], 0xFF9CC4E8u);
 			}
 
-			draw_ce_blue_line((short)(px0 + 14), (short)(py0 + 224), (short)(mid_x - 10), 1);
-			draw_ce_menu_str_box(0, font_index, (short)(px0 + 16), (short)(py0 + 228), (short)(mid_x - 10), (short)(py0 + 246),
-				0, "OPTICAL VISOR & OPTIONS", 0xFF7FD4FFu);
+			draw_ce_blue_line((short)(px0 + 18), (short)(py0 + 220), (short)(px1 - 18), 2);
+			openforge_ui_draw_str_box_vcenter(0, font_index, (short)(px0 + 20), (short)(py0 + 228), (short)(px1 - 20), (short)(py0 + 250),
+				0, "OPTICAL VISOR & CAMERA", 0xFF7FD4FFu);
 
 			for (i = 0; i < 2; i++)
 			{
-				short rx0 = (short)(px0 + 14);
-				short ry0 = (short)(py0 + 250 + i * 32);
-				short rx1 = (short)(mid_x - 10);
-				short ry1 = (short)(ry0 + 27);
-				int sel = (g_forge.avatar_modal_cursor == 3 + i);
-				uint32_t col = sel ? 0xFFFFFFFFu : 0xFF2896FFu;
+				short rx0 = (short)(px0 + 18);
+				short ry0 = (short)(py0 + 258 + i * 44);
+				short rx1 = (short)(px1 - 18);
+				short ry1 = (short)(ry0 + 34);
+				short vx0 = (short)(rx0 + 258);
+				short vx1 = (short)(rx1 - 10);
+				int sel = (g_forge.avatar_modal_cursor == NUMBER_OF_FORGE_MONITOR_AVATARS + i);
+				uint32_t col = sel ? 0xFFFFFFFFu : 0xFF9CD4FFu;
 				char val_buf[40];
 
 				draw_ce_rounded_row_bar((short)(sel ? 1 : 0), rx0, ry0, rx1, ry1);
 				forge_hit_add(_forge_hit_avatar_option, i, rx0, ry0, rx1, ry1);
-				draw_ce_menu_str_box(0, font_index, (short)(rx0 + 10), (short)(ry0 + 3), (short)(rx0 + 178), ry1,
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(rx0 + 14), ry0, (short)(vx0 - 8), ry1,
 					0, (i == 0) ? "MONITOR VISOR HUD:" : "THIRD-PERSON [F4]:", col);
 				if (i == 0)
 					snprintf(val_buf, sizeof(val_buf), "%s", forge_monitor_hud_mode_name(g_forge.monitor_hud_mode));
 				else
 					snprintf(val_buf, sizeof(val_buf), "%s", g_forge.third_person_view ? "ON" : "OFF");
-				forge_text_fit(0, font_index, val_buf, (short)(rx1 - rx0 - 190));
-				draw_ce_menu_str_box(0, font_index, (short)(rx0 + 182), (short)(ry0 + 3), (short)(rx1 - 8), ry1, 1, val_buf, col);
+				draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_left", 0, vx0, (short)(ry0 + 11), (short)(vx0 + 8), (short)(ry0 + 23), 6, 12, 0xFFFFFFFFu);
+				draw_ce_menu_bitmap_cropped("pc\\bitmaps\\arrow_sm_right", 0, (short)(vx1 - 8), (short)(ry0 + 11), vx1, (short)(ry0 + 23), 6, 12, 0xFFFFFFFFu);
+				forge_text_fit(0, font_index, val_buf, (short)(vx1 - vx0 - 24));
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(vx0 + 10), ry0, (short)(vx1 - 10), ry1, 2, val_buf, col);
 			}
 
-			/* Right Column: Live 3D Turntable Header, Clear Viewport Frame & Metadata */
-			draw_ce_menu_str_box(0, font_index, pv_x0, (short)(py0 + 34), pv_x1, (short)(pv_y0 - 4),
-				0, "3D MODEL PREVIEW", 0xFF7FD4FFu);
-			draw_ce_menu_str_box(0, font_index, pv_x0, (short)(py0 + 34), pv_x1, (short)(pv_y0 - 4),
-				1, "LIVE TURNTABLE", 0xFF9CD4FFu);
+			openforge_ui_draw_str_box_vcenter(0, font_index, (short)(px0 + 18), (short)(py1 - 92), (short)(px1 - 18), (short)(py1 - 66),
+				2, "[UP/DOWN] SELECT   [LEFT/RIGHT] ADJUST", 0xFF7FD4FFu);
+
+			forge_hit_add(_forge_hit_avatar_btn, 0, (short)(px0 + 18), (short)(py1 - 50), (short)(px0 + 268), (short)(py1 - 18));
+			forge_hit_add(_forge_hit_avatar_btn, 1, (short)(px1 - 198), (short)(py1 - 50), (short)(px1 - 18), (short)(py1 - 18));
+			draw_ce_text_button(font_index, (short)(px0 + 18), (short)(py1 - 50), 250, 32, 1, "[ENTER] APPLY & EQUIP");
+			draw_ce_text_button(font_index, (short)(px1 - 198), (short)(py1 - 50), 180, 32, 0, "[ESC] BACK");
+
+			/* Right Panel: Matched CE Pause Frame with Transparent 3D Viewport Cutout */
+			draw_ce_pause_box_with_viewport(card_x0, py0, right_w, box_h, pv_x0, pv_y0, pv_x1, pv_y1);
 			draw_box_border(pv_x0, pv_y0, pv_x1, pv_y1, 1, visor_accent);
+			openforge_ui_draw_str_box_vcenter(1, font_index, (short)(card_x0 + 18), (short)(py0 + 2), (short)(card_x1 - 150), (short)(py0 + 28),
+				0, "3D MODEL PREVIEW", 0xFFFFFFFFu);
+			openforge_ui_draw_str_box_vcenter(0, font_index, (short)(card_x1 - 158), (short)(py0 + 2), (short)(card_x1 - 18), (short)(py0 + 28),
+				1, "LIVE TURNTABLE", 0xFF9CD4FFu);
 
 			{
 				char meta_line1[80], meta_line2[80], meta_line3[80];
@@ -17950,19 +18097,18 @@ void forge_3d_draw_hud(
 					(g_forge.monitor_hud_mode == _forge_monitor_hud_off) ? "DISABLED (OFF)" :
 					(use_yellow ? "AMBER-YELLOW" : "CYAN-BLUE"));
 
-				draw_ce_menu_str_box(0, font_index, (short)(pv_x0 + 4), (short)(pv_y1 + 6), pv_x1, (short)(pv_y1 + 24),
+				forge_text_fit(0, font_index, meta_line1, (short)(card_x1 - card_x0 - 40));
+				forge_text_fit(0, font_index, meta_line2, (short)(card_x1 - card_x0 - 40));
+				forge_text_fit(0, font_index, meta_line3, (short)(card_x1 - card_x0 - 40));
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(card_x0 + 20), (short)(pv_y1 + 14), (short)(card_x1 - 20), (short)(pv_y1 + 40),
 					0, meta_line1, 0xFFD4ECFFu);
-				draw_ce_menu_str_box(0, font_index, (short)(pv_x0 + 4), (short)(pv_y1 + 24), pv_x1, (short)(pv_y1 + 42),
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(card_x0 + 20), (short)(pv_y1 + 44), (short)(card_x1 - 20), (short)(pv_y1 + 70),
 					0, meta_line2, focus_avail ? 0xFF9CD4FFu : 0xFFFFB428u);
-				draw_ce_menu_str_box(0, font_index, (short)(pv_x0 + 4), (short)(pv_y1 + 42), pv_x1, (short)(pv_y1 + 60),
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(card_x0 + 20), (short)(pv_y1 + 74), (short)(card_x1 - 20), (short)(pv_y1 + 100),
 					0, meta_line3, visor_accent);
+				openforge_ui_draw_str_box_vcenter(0, font_index, (short)(card_x0 + 20), (short)(py1 - 38), (short)(card_x1 - 20), (short)(py1 - 14),
+					2, "NO EXTERNAL MOD ASSETS REQUIRED", 0xFF7FD4FFu);
 			}
-
-			/* Footer Action Buttons */
-			forge_hit_add(_forge_hit_avatar_btn, 0, (short)(px0 + 14), (short)(py1 - 34), (short)(px0 + 214), (short)(py1 - 10));
-			forge_hit_add(_forge_hit_avatar_btn, 1, (short)(px1 - 164), (short)(py1 - 34), (short)(px1 - 14), (short)(py1 - 10));
-			draw_ce_text_button(font_index, (short)(px0 + 14), (short)(py1 - 34), 200, 24, 1, "[ENTER] APPLY & EQUIP");
-			draw_ce_text_button(font_index, (short)(px1 - 164), (short)(py1 - 34), 150, 24, 0, "[ESC] BACK");
 		}
 
 		/* MISSION STUDIO ([F8]) - Compact Left-Docked UI matching [F7] */
@@ -18012,13 +18158,15 @@ void forge_3d_draw_hud(
 			openforge_tag_browser_draw(window_x0, window_y0, window_x1, window_y1, font_index);
 		}
 
-		/* PHASE 6 VAULT, TOOLS & PREFLIGHT ([F10]) */
+		/* PHASE 6 VAULT, TOOLS & PREFLIGHT ([U]) - Compact F7-style font & left dock */
 		if (g_forge.active_modal == _forge_modal_phase6_studio)
 		{
-			short cx = (short)((window_x0 + window_x1) / 2);
-			short cy = (short)((window_y0 + window_y1) / 2);
-			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
-			openforge_phase6_studio_draw(window_x0, window_y0, window_x1, window_y1, font_index);
+			float p6_scale = FORGE_ENV_STUDIO_HUD_SCALE;
+			short p6_x0 = (window_x0 > 8 && window_x0 <= 64) ? (short)8 : window_x0;
+			short virt_x1 = (short)(p6_x0 + (short)((float)(window_x1 - p6_x0) / p6_scale + 0.5f));
+			short virt_y1 = (short)(window_y0 + (short)((float)(window_y1 - window_y0) / p6_scale + 0.5f));
+			set_forge_hud_ui_scale(p6_scale, (float)p6_x0, (float)window_y0);
+			openforge_phase6_studio_draw(p6_x0, window_y0, virt_x1, virt_y1, font_index);
 		}
 
 		/* COMMUNITY SCRIPT & MODE PROFILE HUB ([Alt+P]) */
@@ -18066,9 +18214,7 @@ void forge_3d_draw_hud(
 			forge_coop_wiring_draw(window_x0, window_y0, window_x1, window_y1, font_index);
 		}
 
-		/* ========================================================================
-		 * SAVE MAP.. DIALOG BOX (Esc -> SAVE MAP..)
-		 * ======================================================================== */
+		/* SAVE MAP.. DIALOG BOX (Esc -> SAVE MAP..) */
 		if (g_forge.active_modal == _forge_modal_save_copy_as)
 		{
 			short cx = (short)((window_x0 + window_x1) / 2);

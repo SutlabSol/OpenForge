@@ -174,6 +174,12 @@ BOOL platform_is_contiguous(const void *address);
 reserved at start-up when the game.custom_edition setting is on, else NULL
 (also declared for the game in halo_linux_source_fixups.h). */
 void *halo_custom_edition_tag_cache(void);
+unsigned long halo_custom_edition_tag_cache_capacity(void);
+void *halo_custom_edition_tag_cache_commit(unsigned long bytes);
+void halo_custom_edition_tag_cache_decommit(void);
+int halo_ce_window_contains(unsigned long address, unsigned long size);
+void *halo_ce_window_subcommit(unsigned long address, unsigned long size);
+void halo_ce_window_subdecommit(unsigned long address, unsigned long size);
 /* which textures hold their channels where Halo PC keeps them
 (xbox_textures.c; also declared for the game there) */
 void halo_custom_edition_texels_channels(const void *texels, unsigned char channel_order);
@@ -208,5 +214,34 @@ void memory_watch_begin_frame(void);
 /* 100 ns intervals since 1601-01-01, as FILETIME uses */
 void platform_unix_time_to_filetime(unsigned long seconds, unsigned long nanoseconds, FILETIME *file_time);
 void platform_filetime_to_unix_time(const FILETIME *file_time, unsigned long *seconds, unsigned long *nanoseconds);
+
+/* ---------- FaberOnline Guide keys & Hub overlay bridge (sdl_platform.c; port/linux/game/faber_guide.c) */
+
+#define PLATFORM_UI_ED_KEY_F7     (1u << 0)
+#define PLATFORM_UI_ED_KEY_F8     (1u << 1)
+#define PLATFORM_UI_ED_KEY_ESC    (1u << 2)
+#define PLATFORM_UI_ED_KEY_SHIFT  (1u << 3)
+#define PLATFORM_UI_ED_KEY_CTRL   (1u << 4)
+#define PLATFORM_UI_ED_KEY_LEFT   (1u << 5)
+#define PLATFORM_UI_ED_KEY_RIGHT  (1u << 6)
+#define PLATFORM_UI_ED_KEY_UP     (1u << 7)
+#define PLATFORM_UI_ED_KEY_DOWN   (1u << 8)
+#define PLATFORM_UI_ED_KEY_PLUS   (1u << 9)
+#define PLATFORM_UI_ED_KEY_MINUS  (1u << 10)
+#define PLATFORM_UI_ED_KEY_SPACE  (1u << 11)
+#define PLATFORM_UI_ED_KEY_ENTER  (1u << 12)
+#define PLATFORM_UI_ED_KEY_F9     (1u << 13)
+#define PLATFORM_UI_ED_KEY_F10    (1u << 14)
+#define PLATFORM_UI_ED_KEY_TAB    (1u << 15)
+#define PLATFORM_UI_ED_KEY_Z      (1u << 16)
+#define PLATFORM_UI_ED_KEY_ALT_F1 (1u << 17)
+/* the Guide's keys held now, and (pressed_out) those pressed since the last call */
+unsigned int platform_guide_poll_keys(unsigned int *pressed_out);
+/* launched by FaberOnline.exe (HALO_FABERLIVE_OVERLAY=1): its overlay owns the Guide */
+int platform_overlay_host_active(void);
+/* the Guide (open_guide) or sign-in, through FaberOnlineLite.dll or the Hub's overlay events */
+int platform_overlay_signal_host(int open_guide);
+/* an explicit https:// page in the system's browser */
+BOOL platform_open_web_overlay(const char *url);
 
 #endif

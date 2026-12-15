@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_ENV_STUDIO.C
  *
- * Phase 3: World & Environment Studio implementation (v1.3.0).
+ * World & Environment Studio implementation.
  * 7-tab OF_PANEL_LEFT_COMPACT UI: SKY | FOG | SUN | LIGHTMAPS | SOUND | WEATHER | MATERIALS.
  * - Live cross-map Sky swapping + Cloud drift/density modulation ('schi'/'scex')
  * - Sun Azimuth/Elevation, 3D Sun/Shadow Gizmo & Synchronized Terrain + Dynamic Shadows
@@ -103,14 +103,6 @@ typedef char ev_verify_sky_light_size[sizeof(struct ev_sky_light_raw) == 0x74 ? 
 
 /* Helpers exposed by openforge_cache_builder.c */
 extern void openforge_cb_ensure_tag_names_relocated(struct forge_byte_buf *out, uint32_t tag_data_offset);
-extern int32_t openforge_cb_import_donor_tag_ex(
-	struct forge_byte_buf *out,
-	uint32_t *io_tag_data_offset,
-	uint32_t scnr_off,
-	uint32_t group_tag,
-	char const *tag_path,
-	char const *donor_map_path_or_null,
-	int flush_raw_now);
 extern int16_t openforge_cb_ensure_palette(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,
@@ -212,6 +204,7 @@ struct ev_sky_cap
 static struct
 {
 	int captured_level;
+	struct structure_bsp const *captured_bsp_ptr;
 	int has_sky_light0;
 	float orig_sky_yaw;
 	float orig_sky_pitch;
@@ -815,54 +808,61 @@ static struct ev_sky_cap const *ev_capture_sky_baseline(long sky_idx, struct sky
 static void ev_capture_live_baselines(struct scenario *scnr, struct structure_bsp *sbsp)
 {
 	int i;
-	if (s_cap.captured_level)
-		return;
-	s_cap.captured_level = 1;
-	ev_fill_defaults(&s_cap.stock_seed);
-	s_cap.last_applied_sky_idx = NONE;
-
-	s_cap.orig_sky_idx = NONE;
-	if (scnr && scnr->sky_references.count > 0)
+	int need_bsp = (sbsp && s_cap.captured_bsp_ptr != sbsp);
+	if (!s_cap.captured_level)
 	{
-		struct tag_reference *sref = TAG_BLOCK_GET_ELEMENT(&scnr->sky_references, 0, struct tag_reference);
-		struct sky *sk = (sref && sref->index != NONE) ? sky_definition_get(sref->index) : NULL;
-		if (sref)
-			s_cap.orig_sky_idx = sref->index;
-		if (sk)
+		s_cap.captured_level = 1;
+		ev_fill_defaults(&s_cap.stock_seed);
+		s_cap.last_applied_sky_idx = NONE;
+
+		s_cap.orig_sky_idx = NONE;
+		if (scnr && scnr->sky_references.count > 0)
 		{
-			struct ev_sky_cap const *sc = ev_capture_sky_baseline(s_cap.orig_sky_idx, sk);
-			struct tag_block *lights_blk = (struct tag_block *)((uint8_t *)sk + 0xC4u);
-			(void)sc;
-			s_cap.orig_fog_valid = 1;
-			s_cap.orig_outdoor_fog = sk->outdoor_fog;
-			s_cap.orig_indoor_fog = sk->indoor_fog;
-			s_cap.stock_seed.outdoor_color[0] = sk->outdoor_fog.color.red;
-			s_cap.stock_seed.outdoor_color[1] = sk->outdoor_fog.color.green;
-			s_cap.stock_seed.outdoor_color[2] = sk->outdoor_fog.color.blue;
-			s_cap.stock_seed.outdoor_density = sk->outdoor_fog.maximum_density;
-			s_cap.stock_seed.outdoor_start = sk->outdoor_fog.start_distance;
-			s_cap.stock_seed.outdoor_opaque = sk->outdoor_fog.opaque_distance;
-			s_cap.stock_seed.indoor_color[0] = sk->indoor_fog.color.red;
-			s_cap.stock_seed.indoor_color[1] = sk->indoor_fog.color.green;
-			s_cap.stock_seed.indoor_color[2] = sk->indoor_fog.color.blue;
-			s_cap.stock_seed.indoor_density = sk->indoor_fog.maximum_density;
-			s_cap.stock_seed.indoor_start = sk->indoor_fog.start_distance;
-			s_cap.stock_seed.indoor_opaque = sk->indoor_fog.opaque_distance;
-			if (lights_blk->count > 0 && lights_blk->address)
+			struct tag_reference *sref = TAG_BLOCK_GET_ELEMENT(&scnr->sky_references, 0, struct tag_reference);
+			struct sky *sk = (sref && sref->index != NONE) ? sky_definition_get(sref->index) : NULL;
+			if (sref)
+				s_cap.orig_sky_idx = sref->index;
+			if (sk)
 			{
-				struct ev_sky_light_raw *sl = (struct ev_sky_light_raw *)lights_blk->address;
-				s_cap.has_sky_light0 = 1;
-				s_cap.orig_sky_yaw = sl->direction.yaw;
-				s_cap.orig_sky_pitch = sl->direction.pitch;
-				memcpy(s_cap.orig_sky_marker, sl->marker_name, 32);
-				s_cap.stock_seed.sun_azimuth_deg = fmodf(sl->direction.yaw / EV_DEG_TO_RAD + 360.0f, 360.0f);
-				s_cap.stock_seed.sun_elevation_deg = ev_clampf(fabsf(sl->direction.pitch / EV_DEG_TO_RAD), 5.0f, 89.0f);
+				struct ev_sky_cap const *sc = ev_capture_sky_baseline(s_cap.orig_sky_idx, sk);
+				struct tag_block *lights_blk = (struct tag_block *)((uint8_t *)sk + 0xC4u);
+				(void)sc;
+				s_cap.orig_fog_valid = 1;
+				s_cap.orig_outdoor_fog = sk->outdoor_fog;
+				s_cap.orig_indoor_fog = sk->indoor_fog;
+				s_cap.stock_seed.outdoor_color[0] = sk->outdoor_fog.color.red;
+				s_cap.stock_seed.outdoor_color[1] = sk->outdoor_fog.color.green;
+				s_cap.stock_seed.outdoor_color[2] = sk->outdoor_fog.color.blue;
+				s_cap.stock_seed.outdoor_density = sk->outdoor_fog.maximum_density;
+				s_cap.stock_seed.outdoor_start = sk->outdoor_fog.start_distance;
+				s_cap.stock_seed.outdoor_opaque = sk->outdoor_fog.opaque_distance;
+				s_cap.stock_seed.indoor_color[0] = sk->indoor_fog.color.red;
+				s_cap.stock_seed.indoor_color[1] = sk->indoor_fog.color.green;
+				s_cap.stock_seed.indoor_color[2] = sk->indoor_fog.color.blue;
+				s_cap.stock_seed.indoor_density = sk->indoor_fog.maximum_density;
+				s_cap.stock_seed.indoor_start = sk->indoor_fog.start_distance;
+				s_cap.stock_seed.indoor_opaque = sk->indoor_fog.opaque_distance;
+				if (lights_blk->count > 0 && lights_blk->address)
+				{
+					struct ev_sky_light_raw *sl = (struct ev_sky_light_raw *)lights_blk->address;
+					s_cap.has_sky_light0 = 1;
+					s_cap.orig_sky_yaw = sl->direction.yaw;
+					s_cap.orig_sky_pitch = sl->direction.pitch;
+					memcpy(s_cap.orig_sky_marker, sl->marker_name, 32);
+					s_cap.stock_seed.sun_azimuth_deg = fmodf(sl->direction.yaw / EV_DEG_TO_RAD + 360.0f, 360.0f);
+					s_cap.stock_seed.sun_elevation_deg = ev_clampf(fabsf(sl->direction.pitch / EV_DEG_TO_RAD), 5.0f, 89.0f);
+				}
 			}
 		}
+	}
+	else if (!need_bsp)
+	{
+		return;
 	}
 
 	if (sbsp)
 	{
+		s_cap.captured_bsp_ptr = sbsp;
 		s_cap.has_wp = 1;
 		s_cap.orig_wp_count = sbsp->weather_palette.count;
 		s_cap.orig_wp_addr = sbsp->weather_palette.address;
@@ -1080,9 +1080,10 @@ static void ev_apply_clouds_live(struct scenario *scnr)
 				uint8_t *m_ptr = (uint8_t *)maps_blk->address + (size_t)ci * 0xDCu;
 				struct shader_texture_animation *anim = (struct shader_texture_animation *)(m_ptr + 0xA4u);
 				int cap_i = -1, k;
+				long cap_key = (long)(((uint32_t)(sh_ref->index & 0xFFFF) * 16u) + (uint32_t)ci);
 				for (k = 0; k < s_cap.cloud_cap_count; k++)
 				{
-					if (s_cap.cloud_caps[k].shdr_idx == (sh_ref->index * 16 + ci))
+					if (s_cap.cloud_caps[k].shdr_idx == cap_key)
 					{
 						cap_i = k;
 						break;
@@ -1091,7 +1092,7 @@ static void ev_apply_clouds_live(struct scenario *scnr)
 				if (cap_i < 0 && s_cap.cloud_cap_count < EV_MAX_CAP_CLOUD)
 				{
 					cap_i = s_cap.cloud_cap_count++;
-					s_cap.cloud_caps[cap_i].shdr_idx = sh_ref->index * 16 + ci;
+					s_cap.cloud_caps[cap_i].shdr_idx = cap_key;
 					s_cap.cloud_caps[cap_i].valid = 1;
 					s_cap.cloud_caps[cap_i].u_period = anim->u_period;
 					s_cap.cloud_caps[cap_i].v_period = anim->v_period;
@@ -3579,19 +3580,22 @@ int openforge_env_bake_into_ce(
 				if (rva >= OF_CE_TAG_BASE)
 				{
 					uint32_t rfoff = tag_data_offset + (rva - OF_CE_TAG_BASE);
-					int32_t pc = ev_rs32(out->data + rfoff + 0x24u);
-					uint32_t pva = ev_r32(out->data + rfoff + 0x28u);
-					int32_t ti;
-					if (pc > 0 && pva >= OF_CE_TAG_BASE)
+					if (rfoff + 0x2Cu <= out->size)
 					{
-						uint32_t parr = tag_data_offset + (pva - OF_CE_TAG_BASE);
-						for (ti = 0; ti < pc && parr + (uint32_t)(ti + 1) * 0x25Cu <= out->size; ti++)
+						int32_t pc = ev_rs32(out->data + rfoff + 0x24u);
+						uint32_t pva = ev_r32(out->data + rfoff + 0x28u);
+						int32_t ti;
+						if (pc > 0 && pva >= OF_CE_TAG_BASE)
 						{
-							uint32_t pf = parr + (uint32_t)ti * 0x25Cu;
-							ev_wf32(out->data + pf + 0xA4u, ev_rf32(out->data + pf + 0xA4u) * s_env.weather_density);
-							ev_wf32(out->data + pf + 0xA8u, ev_rf32(out->data + pf + 0xA8u) * s_env.weather_density);
-							ev_wf32(out->data + pf + 0xFCu, ev_rf32(out->data + pf + 0xFCu) * s_env.weather_flake_scale);
-							ev_wf32(out->data + pf + 0x100u, ev_rf32(out->data + pf + 0x100u) * s_env.weather_flake_scale);
+							uint32_t parr = tag_data_offset + (pva - OF_CE_TAG_BASE);
+							for (ti = 0; ti < pc && parr + (uint32_t)(ti + 1) * 0x25Cu <= out->size; ti++)
+							{
+								uint32_t pf = parr + (uint32_t)ti * 0x25Cu;
+								ev_wf32(out->data + pf + 0xA4u, ev_rf32(out->data + pf + 0xA4u) * s_env.weather_density);
+								ev_wf32(out->data + pf + 0xA8u, ev_rf32(out->data + pf + 0xA8u) * s_env.weather_density);
+								ev_wf32(out->data + pf + 0xFCu, ev_rf32(out->data + pf + 0xFCu) * s_env.weather_flake_scale);
+								ev_wf32(out->data + pf + 0x100u, ev_rf32(out->data + pf + 0x100u) * s_env.weather_flake_scale);
+							}
 						}
 					}
 				}

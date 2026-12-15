@@ -184,6 +184,13 @@ struct custom_edition_string_list *custom_edition_locale_strings(
 	char const *name);
 boolean custom_edition_cache_tags_loaded(
 	void);
+boolean custom_edition_cache_is_ocem(
+	void);
+boolean custom_edition_cache_is_ocemu(
+	void);
+boolean custom_edition_cache_contains(
+	void const *address,
+	long size);
 /* Whether the structure bsp reference (of the loaded map's scenario) names
 bytes of the map that load to the top of its tag cache, above its tags:
 logged when not. */
@@ -293,6 +300,9 @@ void custom_edition_bitmap_pixels_arrived(
 	long tag_index,
 	long offset,
 	void *pixels);
+
+unsigned long custom_edition_ocem_tex_base(
+	void);
 
 struct D3DBaseTexture;
 boolean custom_edition_bitmap_hardware_format(struct bitmap_data *bitmap, struct D3DBaseTexture *texture);

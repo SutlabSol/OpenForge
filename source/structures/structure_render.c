@@ -104,6 +104,8 @@ symbols in this file:
 #include "bsp_light_index_batch.h" /* port: per-light index uploads on Windows */
 #endif
 #include "tag_files/tag_groups.h"
+/* port: OCEM static chunk GPU mesh renderer (port/linux/game/ocem_render.c) */
+#include "ocem_render.h"
 
 /* ---------- constants */
 
@@ -509,6 +511,20 @@ static void structure_render_pass(
 	long *surface_index_end = surface_indices + surface_count;
 	short lightmap_index;
 
+	/* port: OCEM static GPU chunk rendering bypasses dynamic triangle ring limits */
+	if (dynamic_triangles_index == OCEM_STATIC_TRIANGLE_BUFFER_SENTINEL &&
+		ocem_render_is_active(structure_bsp))
+	{
+		ocem_render_pass(
+			structure_bsp,
+			begin_lightmap,
+			draw_triangles,
+			end_lightmap,
+			draw_transparent_triangles,
+			&structure_render_globals.fog_offset_vector);
+		return;
+	}
+
 	for (lightmap_index = 0;
 		lightmap_index < structure_bsp->lightmaps.count;
 		lightmap_index++)
@@ -659,11 +675,20 @@ void structure_render_preprocess(
 
 	profile_enter(render_structure_build_triangle_arrays_section);
 
-	structure_render_globals.environment_triangles_index =
-		structure_render_build_dynamic_triangles(
-			render.environment_surface_indices,
-			render.environment_surface_count,
-			render.environment_surface_flags);
+	/* port: OCEM static GPU chunks stay resident on the device */
+	if (ocem_render_is_active(structure_bsp))
+	{
+		structure_render_globals.environment_triangles_index =
+			OCEM_STATIC_TRIANGLE_BUFFER_SENTINEL;
+	}
+	else
+	{
+		structure_render_globals.environment_triangles_index =
+			structure_render_build_dynamic_triangles(
+				render.environment_surface_indices,
+				render.environment_surface_count,
+				render.environment_surface_flags);
+	}
 
 	profile_exit(render_structure_build_triangle_arrays_section);
 

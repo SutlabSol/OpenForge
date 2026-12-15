@@ -22,6 +22,7 @@ lazy single-map donor reader.
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <xtl.h>
+__declspec(dllimport) BOOL __stdcall FindClose(HANDLE);
 #endif
 
 #undef malloc
@@ -38,6 +39,7 @@ lazy single-map donor reader.
 #include "zlib_prefixed.h"
 
 #define OFSI_CACHE_MAGIC        0x4953464Fu /* 'OFSI' */
+#define _openforge_fmt_ocem     0x4F430261u /* OCEM v1/v2 container */
 #define OFSI_CACHE_VERSION      6u
 #define OFSI_MANUAL_MAGIC       0x494D464Fu /* 'OFMI' */
 #define OFSI_MANUAL_VERSION     1u
@@ -106,6 +108,7 @@ static int s_entry_count = 0;
 static int s_scanned = 0;
 static uint64_t s_last_fingerprint = 0;
 static int s_hash_buckets[OFSI_HASH_BUCKETS];
+static int s_hash_inited = 0;
 
 /* Stock Xbox complete tag hash set (ALL tag groups, e.g. bitm/snd!/soso/mod2/etc.) */
 static uint64_t *s_stock_hashes = NULL;
@@ -207,20 +210,12 @@ static int group_is_object(uint32_t grp)
 		grp == 'bipd' || grp == 'mach' || grp == 'ctrl' || grp == 'lifi';
 }
 
-static int ensure_library_alloc(void)
-{
-	if (!s_entries)
-		s_entries = (struct openforge_stock_entry *)calloc(OPENFORGE_STOCK_MAX_ENTRIES, sizeof(*s_entries));
-	if (!s_stock_hashes)
-		s_stock_hashes = (uint64_t *)calloc(OFSI_MAX_STOCK_HASHES, sizeof(*s_stock_hashes));
-	return (s_entries != NULL && s_stock_hashes != NULL);
-}
-
 static void reset_hash_table(void)
 {
 	int i;
 	for (i = 0; i < OFSI_HASH_BUCKETS; i++)
 		s_hash_buckets[i] = -1;
+	s_hash_inited = 1;
 }
 
 static void reset_stock_hash_table(void)
@@ -228,6 +223,20 @@ static void reset_stock_hash_table(void)
 	int i;
 	for (i = 0; i < OFSI_STOCK_BUCKETS; i++)
 		s_stock_hash_buckets[i] = -1;
+}
+
+static int ensure_library_alloc(void)
+{
+	if (!s_hash_inited)
+	{
+		reset_hash_table();
+		reset_stock_hash_table();
+	}
+	if (!s_entries)
+		s_entries = (struct openforge_stock_entry *)calloc(OPENFORGE_STOCK_MAX_ENTRIES, sizeof(*s_entries));
+	if (!s_stock_hashes)
+		s_stock_hashes = (uint64_t *)calloc(OFSI_MAX_STOCK_HASHES, sizeof(*s_stock_hashes));
+	return (s_entries != NULL && s_stock_hashes != NULL);
 }
 
 static uint64_t hash_entry_key(uint32_t group_tag, uint32_t source_format, char const *tag_path)
@@ -639,6 +648,12 @@ static int scan_map_file_into(
 		return 0;
 	}
 
+	if (ver == _openforge_fmt_ocem)
+	{
+		fclose(fp);
+		return 0;
+	}
+
 	if (ver == _openforge_fmt_mcc_v13)
 	{
 		scan_mcc_map_file(fp, full_path, leaf_name, decomp_size, tag_off, tag_sz, map_name, target);
@@ -673,7 +688,7 @@ static int scan_map_file_into(
 		uint32_t magic = (ver == _openforge_fmt_xbox_v5) ? 0x803A6000u : 0x40440000u;
 		uint32_t tc = 0;
 
-		if (buf && (uint64_t)tag_off + read_len <= (uint64_t)fsize_long &&
+		if (buf && read_len >= 0x28u && (uint64_t)tag_off + read_len <= (uint64_t)fsize_long &&
 			fseek(fp, (long)tag_off, SEEK_SET) == 0 && fread(buf, 1, read_len, fp) == read_len)
 		{
 			uint32_t tags_va = read_u32_le(buf + 0x00);
@@ -804,7 +819,9 @@ static void collect_dir_recursive(
 		else
 		{
 			size_t nlen = strlen(fd.cFileName);
-			if (nlen > 4 && _stricmp(fd.cFileName + nlen - 4, ".map") == 0 &&
+			if (((nlen > 4 && _stricmp(fd.cFileName + nlen - 4, ".map") == 0) ||
+				(nlen > 5 && _stricmp(fd.cFileName + nlen - 5, ".ocem") == 0) ||
+				(nlen > 6 && _stricmp(fd.cFileName + nlen - 6, ".ocemu") == 0)) &&
 				!is_skipped_map_filename(fd.cFileName) &&
 				*cand_count < max_cands)
 			{
@@ -846,7 +863,7 @@ static void collect_dir_recursive(
 		}
 	}
 	while (FindNextFileA(h, &fd));
-	CloseHandle(h);
+	FindClose(h);
 #else
 	(void)xbox_dir; (void)depth; (void)priority; (void)cands; (void)cand_count; (void)max_cands;
 #endif
@@ -1131,7 +1148,7 @@ static void save_manual_binary_cache(void)
 			if (maps_sz) memcpy(raw, mmaps, maps_sz);
 			if (ent_sz) memcpy(raw + maps_sz, mentries, ent_sz);
 		}
-		if (raw_sz == 0 || ofsi_zlib_compress_best(raw, (uint32_t)raw_sz, &comp, &comp_sz))
+		if (raw_sz == 0 || (raw != NULL && ofsi_zlib_compress_best(raw, (uint32_t)raw_sz, &comp, &comp_sz)))
 		{
 			memset(&hdr, 0, sizeof(hdr));
 			hdr.magic = OFSI_MANUAL_MAGIC;
@@ -1511,7 +1528,7 @@ int openforge_stock_index_has_entry_in_cache(uint32_t group_tag, char const *tag
 	uint32_t slot;
 	int i;
 
-	if (!tag_path || !tag_path[0] || !s_entries || s_entry_count <= 0)
+	if (!tag_path || !tag_path[0] || !s_entries || s_entry_count <= 0 || !s_hash_inited)
 		return 0;
 
 	/* Fast O(1) lookup by (group_tag, source_format, tag_path) */
@@ -1593,8 +1610,9 @@ int openforge_installed_maps_refresh(void)
 		decomp_size = read_u32_le(hdr + 8);
 		tag_off = read_u32_le(hdr + 16);
 		tag_sz = read_u32_le(hdr + 20);
-		if (ver != _openforge_fmt_xbox_v5 && ver != _openforge_fmt_pc_retail &&
-			ver != _openforge_fmt_ce_v609 && ver != _openforge_fmt_mcc_v13)
+		if (ver == _openforge_fmt_ocem ||
+			(ver != _openforge_fmt_xbox_v5 && ver != _openforge_fmt_pc_retail &&
+			ver != _openforge_fmt_ce_v609 && ver != _openforge_fmt_mcc_v13))
 		{
 			fclose(fp);
 			continue;
@@ -2618,7 +2636,8 @@ struct tag_import_donor *tag_import_pack_open(char const *pack, char const *map)
 	decomp_size = read_u32_le(hdr + 8);
 	tag_off = read_u32_le(hdr + 16);
 	tag_sz = read_u32_le(hdr + 20);
-	if (decomp_size < tag_off + tag_sz || decomp_size > 0x30000000u)
+	if (decomp_size < 2048u || tag_off < 2048u ||
+		(uint64_t)tag_off + (uint64_t)tag_sz > (uint64_t)decomp_size || decomp_size > 0x30000000u)
 	{
 		fclose(fp);
 		return NULL;
@@ -2691,7 +2710,7 @@ struct tag_import_donor *tag_import_pack_open(char const *pack, char const *map)
 			inflateEnd(&zs);
 		}
 		free(comp);
-		if (rc != Z_STREAM_END && rc != Z_OK)
+		if ((rc != Z_STREAM_END && rc != Z_OK) || zs.total_out < (tag_off + 0x28u - 2048u))
 		{
 			free(d->map_bytes);
 			free(d);
@@ -2795,7 +2814,7 @@ char const *tag_import_tag_name(struct tag_import_donor *donor, long absolute)
 	if (name_va < donor->magic_base)
 		return NULL;
 	off = (size_t)donor->tag_data_offset + (size_t)(name_va - donor->magic_base);
-	if (off >= donor->map_size)
+	if (off >= donor->map_size || !memchr(donor->map_bytes + off, 0, donor->map_size - off))
 		return NULL;
 	return (char const *)(donor->map_bytes + off);
 }

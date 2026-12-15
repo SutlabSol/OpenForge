@@ -302,18 +302,26 @@ void of_panel_truncate_text(
 
 	if (!dst || dst_cap == 0)
 		return;
-	dst[0] = '\0';
 	if (!src || max_px <= 0)
+	{
+		dst[0] = '\0';
 		return;
+	}
 
 	slen = strlen(src);
 	max_chars = (size_t)(max_px / char_px);
 	if (max_chars == 0)
+	{
+		dst[0] = '\0';
 		return;
+	}
 
 	if (slen <= max_chars)
 	{
-		snprintf(dst, dst_cap, "%s", src);
+		size_t copy_n = slen < (dst_cap - 1) ? slen : (dst_cap - 1);
+		if (dst != src)
+			memmove(dst, src, copy_n);
+		dst[copy_n] = '\0';
 		return;
 	}
 
@@ -321,7 +329,7 @@ void of_panel_truncate_text(
 	{
 		size_t copy_n = slen < (dst_cap - 1) ? slen : (dst_cap - 1);
 		if (copy_n > max_chars) copy_n = max_chars;
-		memcpy(dst, src, copy_n);
+		memmove(dst, src, copy_n);
 		dst[copy_n] = '\0';
 		return;
 	}
@@ -330,7 +338,8 @@ void of_panel_truncate_text(
 		size_t keep = max_chars - 3;
 		if (keep + 4 > dst_cap)
 			keep = dst_cap - 4;
-		memcpy(dst, src, keep);
+		if (dst != src)
+			memmove(dst, src, keep);
 		memcpy(dst + keep, "...", 4);
 	}
 }

@@ -128,6 +128,9 @@ symbols in this file:
 #include "tag_files/tag_groups.h"
 #include "tag_files/files.h"
 #include "cache_files.h"
+#include "ocem_profile.h" /* port: port/linux/include/ocem_profile.h */
+#include "ocem_cache.h" /* port: port/linux/game/ocem_cache.h */
+#include "scenario/scenario.h" /* port: scenario_get_structure_reference_index_from_tag_index */
 #include "physical_memory_map.h"
 #include "sound_cache.h"
 #include "texture_cache.h"
@@ -1612,18 +1615,41 @@ boolean scenario_structure_bsp_load(
 
 	/* port: and checked against its schema, as the map's tags were
 	(port/linux/game/tag_validate.c; a Custom Edition map's too) */
-	if (!tag_validate_structure_bsp(
-		reference->structure_bsp.index,
-		reference->base_address,
-		reference->file_size))
 	{
-		return FALSE;
+		boolean bsp_valid;
+
+		/* port: allow 256 (Universal) or 512 (PC UNLIMITED) lightmaps on OCEM BSPs only */
+		tag_validate_set_ocem_max_lightmaps(
+			ocem_active_is_open()
+				? (ocem_active_min_profile() >= OCEM_PROFILE_PC_UNLIMITED ? 512L : 256L)
+				: 0L);
+		bsp_valid = tag_validate_structure_bsp(
+			reference->structure_bsp.index,
+			reference->base_address,
+			reference->file_size);
+		tag_validate_set_ocem_max_lightmaps(0L);
+		if (!bsp_valid)
+		{
+			return FALSE;
+		}
 	}
 	/* port: a Halo Custom Edition bsp has no Xbox vertex buffers: its
 	materials' vertices, as checked, are compressed and given buffers
 	(port/linux/game/custom_edition_geometry.c) */
 	if (custom_edition_cache_tags_loaded() && !custom_edition_structure_bsp_load(structure_bsp_header->base_address))
 		return FALSE;
+
+	/* port: attach OCEM static GPU mesh chunks (port/linux/game/ocem_cache.c) */
+	if (ocem_active_is_open())
+	{
+		struct scenario *sc = global_scenario_try_and_get();
+		long ocem_bsp_index = sc ?
+			(long)scenario_get_structure_reference_index_from_tag_index(
+				sc, reference->structure_bsp.index) : 0;
+		if (ocem_bsp_index < 0)
+			ocem_bsp_index = 0;
+		ocem_active_load_bsp(ocem_bsp_index, (struct structure_bsp *)structure_bsp_header->base_address);
+	}
 
 	cache_file_globals.structure_bsp_header = structure_bsp_header;
 	match_assert(

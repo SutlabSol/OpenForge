@@ -85,6 +85,7 @@ symbols in this file:
 #include "render/render_debug.h"
 #include "scenario/scenario.h"
 #include "tag_files/tag_groups.h"
+#include "ocem_bvh.h" /* port: port/linux/game/ocem_bvh.h */
 
 /* ---------- constants */
 
@@ -1148,6 +1149,12 @@ boolean collision_bsp_test_pill_new(
 	real_vector3d *normal)
 {
 	struct collision_bsp_test_pill_new_context context;
+	struct ocem_bvh const *ocem_bvh;
+
+	/* port: OCEM 1:1 Quantized BVH collision hook */
+	ocem_bvh = ocem_bvh_get_active(bsp);
+	if (ocem_bvh)
+		return ocem_bvh_test_pill_new(ocem_bvh, point, vector, radius, t, normal);
 
 	context.bsp = bsp;
 	context.breakable_surface_count = breakable_surface_count;
@@ -1176,6 +1183,12 @@ boolean collision_bsp_test_pill(
 	struct collision_bsp_test_pill_result *result)
 {
 	struct test_pill_data context;
+	struct ocem_bvh const *ocem_bvh;
+
+	/* port: OCEM 1:1 Quantized BVH collision hook */
+	ocem_bvh = ocem_bvh_get_active(bsp);
+	if (ocem_bvh)
+		return ocem_bvh_test_pill(ocem_bvh, point, vector, radius, maximum_t, result);
 
 	context.bsp = bsp;
 	context.point = point;
@@ -1201,6 +1214,12 @@ boolean collision_bsp_test_sphere(
 {
 	struct test_sphere_data context;
 	short collision_function = 6 + (bsp == global_collision_bsp);
+	struct ocem_bvh const *ocem_bvh;
+
+	/* port: OCEM 1:1 Quantized BVH collision hook */
+	ocem_bvh = ocem_bvh_get_active(bsp);
+	if (ocem_bvh)
+		return ocem_bvh_test_sphere(ocem_bvh, center, radius, result);
 
 	collision_log_usage(collision_function);
 	collision_log_start_time(&collision_bsp_usage_times.sphere);
@@ -1351,6 +1370,12 @@ static boolean collision_bsp_test_vector_at_node(
 	short collision_function = 4 + (bsp == global_collision_bsp);
 	boolean return_value;
 	real t;
+	struct ocem_bvh const *ocem_bvh;
+
+	/* port: OCEM 1:1 Quantized BVH collision hook */
+	ocem_bvh = ocem_bvh_get_active(bsp);
+	if (ocem_bvh)
+		return ocem_bvh_test_vector(ocem_bvh, flags, point, vector, maximum_t, result);
 
 	collision_log_usage(collision_function);
 	collision_log_start_time(&collision_bsp_usage_times.vector);

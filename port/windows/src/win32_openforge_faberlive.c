@@ -866,6 +866,7 @@ int openforge_faberlive_set_local_armor(char const *armor_line)
 
 	if (of_resolve_hub_cosmetics_file(cf, sizeof(cf)))
 	{
+		int preserve_oom = 0;
 		of_ensure_parent_dir(cf);
 		rf = fopen(cf, "rb");
 		if (rf)
@@ -884,7 +885,10 @@ int openforge_faberlive_set_local_armor(char const *armor_line)
 						ncap *= 2u;
 					nb = (char *)realloc(preserved, ncap);
 					if (!nb)
+					{
+						preserve_oom = 1;
 						break;
+					}
 					preserved = nb;
 					pcap = ncap;
 				}
@@ -894,7 +898,7 @@ int openforge_faberlive_set_local_armor(char const *armor_line)
 			}
 			fclose(rf);
 		}
-		wf = fopen(cf, "wb");
+		wf = preserve_oom ? NULL : fopen(cf, "wb");
 		if (wf)
 		{
 			if (preserved && plen > 0)
@@ -1429,7 +1433,16 @@ static int of_load_identity(char *out_id, size_t id_sz, char *out_key, size_t ke
 	else if (GetFileAttributesA("..\\..\\FaberLive_data\\device_identity.txt") != INVALID_FILE_ATTRIBUTES)
 		snprintf(path, sizeof(path), "..\\..\\FaberLive_data\\device_identity.txt");
 	else
-		snprintf(path, sizeof(path), "OpenForge\\device_identity.txt");
+	{
+		char const *local_app = getenv("LOCALAPPDATA");
+		char hub_id[512] = "";
+		if (local_app && local_app[0])
+			snprintf(hub_id, sizeof(hub_id), "%s\\FaberOnline\\device_identity.txt", local_app);
+		if (hub_id[0] && GetFileAttributesA(hub_id) != INVALID_FILE_ATTRIBUTES)
+			snprintf(path, sizeof(path), "%s", hub_id);
+		else
+			snprintf(path, sizeof(path), "OpenForge\\device_identity.txt");
+	}
 
 	fp = fopen(path, "r");
 	if (!fp)
@@ -1595,4 +1608,63 @@ void openforge_faberlive_record_event(char const *event_type, char const *detail
 		CloseHandle(th);
 	else
 		free(job);
+}
+
+int openforge_faberlive_get_identity(char *out_id, size_t id_sz, char *out_key, size_t key_sz)
+{
+	return of_load_identity(out_id, id_sz, out_key, key_sz);
+}
+
+int openforge_faberlive_build_signed_headers(char const *method, char const *path, char const *body,
+	char *out_headers, size_t headers_sz)
+{
+	char pid[24] = "", key[40] = "";
+	unsigned char body_hash[32], ed_seed[32], ed_pub[32], x_tmp[32], ed_sig[64], sig_raw[32];
+	unsigned char enroll_raw[32];
+	char preimage[96], enroll_hex[65], pub_hex[65], body_hex[65], sig_hex[65], ed_sig_hex[129];
+	char canonical[512];
+	long ts;
+	char const *m = (method && method[0]) ? method : "POST";
+	char const *b = body ? body : "";
+	char const *p = (path && path[0]) ? path : "/api/stats";
+	int include_ct = (strcmp(m, "GET") != 0 && strcmp(m, "HEAD") != 0) ? 1 : 0;
+
+	if (!out_headers || headers_sz < 64)
+		return 0;
+	out_headers[0] = '\0';
+	if (!of_load_identity(pid, sizeof(pid), key, sizeof(key)))
+		return 0;
+
+	ts = (long)time(NULL);
+	snprintf(preimage, sizeof(preimage), "faber_auth_v1:%s", key);
+	of_sha256(preimage, strlen(preimage), enroll_raw);
+	of_to_hex(enroll_raw, 32, enroll_hex);
+
+	snprintf(preimage, sizeof(preimage), "faber_ed25519_v1:%s", key);
+	of_sha256(preimage, strlen(preimage), ed_seed);
+	p2p_ed25519_public(ed_seed, ed_pub, x_tmp);
+	memset(x_tmp, 0, sizeof(x_tmp));
+	of_to_hex(ed_pub, 32, pub_hex);
+
+	of_sha256(b, strlen(b), body_hash);
+	of_to_hex(body_hash, 32, body_hex);
+
+	snprintf(canonical, sizeof(canonical), "%s\n%s\n%ld\n%s\n%s", m, p, ts, pid, body_hex);
+	of_hmac_sha256(enroll_hex, strlen(enroll_hex), canonical, strlen(canonical), sig_raw);
+	of_to_hex(sig_raw, 32, sig_hex);
+	p2p_ed25519_sign(ed_seed, ed_pub, canonical, (int)strlen(canonical), ed_sig);
+	memset(ed_seed, 0, sizeof(ed_seed));
+	of_to_hex(ed_sig, 64, ed_sig_hex);
+
+	snprintf(out_headers, headers_sz,
+		"%s"
+		"X-Faber-Player: %s\r\n"
+		"X-Faber-Ts: %ld\r\n"
+		"X-Faber-Enroll: %s\r\n"
+		"X-Faber-Sig: %s\r\n"
+		"X-Faber-PubKey: ed25519:%s\r\n"
+		"X-Faber-EdSig: %s\r\n",
+		include_ct ? "Content-Type: application/json; charset=utf-8\r\n" : "",
+		pid, ts, enroll_hex, sig_hex, pub_hex, ed_sig_hex);
+	return 1;
 }

@@ -36,7 +36,7 @@ def _extract_c_fn_quoted_safe(source: str, name: str) -> str:
         i += 1
     return source[m.start():i]
 
-CASES = ["armor_roundtrip", "team_vs_ffa", "monitor_guard", "peer_sync", "lobby_json"]
+CASES = ["armor_roundtrip", "load_before_init_and_clamp", "team_vs_ffa", "monitor_guard", "peer_sync", "lobby_json"]
 
 NEGATIVE_CONTROLS = {
     "team_overrides_red_blue": (("if (!team_game)", "if (1)"), "team_vs_ffa"),
@@ -58,6 +58,7 @@ def generated(fault=None):
         "boolean faber_armor_ensure_xbox_elites_extracted(boolean force_retry);",
         "void faber_armor_load_profile_line(char const *line);",
         "size_t faber_armor_append_profile_line(char *buf, size_t pos, size_t cap);",
+        "size_t faber_armor_append_json(struct faber_armor_loadout const *lo, char *buf, size_t pos, size_t cap);",
         "void faber_armor_set_peer_cosmetics(char const *player_name, struct faber_armor_loadout const *loadout);",
     ])
 
@@ -89,7 +90,9 @@ def generated(fault=None):
         function(src, "faber_armor_reset_profile_state"),
         function(src, "parse_armor_line_to_struct"),
         function(src, "faber_armor_load_profile_line"),
+        function(src, "append_clamped"),
         function(src, "faber_armor_append_profile_line"),
+        function(src, "faber_armor_append_json"),
         function(src, "normalize_peer_key_upper"),
         function(src, "faber_armor_set_peer_cosmetics"),
         function(src, "resolve_unit_loadout"),

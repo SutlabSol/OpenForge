@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_MISSION.H
  *
- * Phase 4: Campaign Mission Builder, AI Encounters/Squads/Command Lists/Conversations,
+ * Campaign Mission Builder, AI Encounters/Squads/Command Lists/Conversations,
  * Trigger Volumes, Compound Visual Triggers, Dropship Routes, Cutscene Camera
  * Points + Local [B] Preview, and Multi-BSP Navigation ([F8] Mission Studio).
  */
@@ -402,7 +402,7 @@ void openforge_mission_draw_panel(short win_x0, short win_y0, short win_x1, shor
 void openforge_mission_draw_3d_labels(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);
 void openforge_mission_render_3d(void);
 
-/* Phase 8 Campaign Forge Sandbox, Single-Trigger Chain Test, & Rapid Channel Test */
+/* Campaign Forge Sandbox, Single-Trigger Chain Test, & Rapid Channel Test */
 int openforge_campaign_sandbox_active(void);
 void openforge_mission_set_campaign_sandbox(int active, int orig_enc, int orig_scr, int orig_vol, int orig_bsps);
 void openforge_campaign_sandbox_meta(int *out_enc, int *out_scr, int *out_vol, int *out_bsps);
@@ -410,11 +410,11 @@ int openforge_mission_selected_channel(void);
 void openforge_mission_test_active_trigger(void);
 void openforge_mission_undo_trigger_test(void);
 
-/* Phase 9 Squad Templates (.ofsquad) */
+/* Squad Templates (.ofsquad) */
 int openforge_mission_save_squad_template(int enc_idx, int sq_idx, char const *name);
 int openforge_mission_load_squad_template(int enc_idx, int sq_idx, char const *name);
 
-/* Phase 10 Channel Filters, Beam-Grabbable Markers/Volumes, Visual Timeline & Mission Debug */
+/* Channel Filters, Beam-Grabbable Markers/Volumes, Visual Timeline & Mission Debug */
 enum of_mission_pick_kind
 {
 	OF_MPICK_NONE = 0,
@@ -431,7 +431,7 @@ void openforge_mission_apply_mode_template(int mode, int spawn_starter_kit);
 int openforge_mission_add_zombie_station_here(int kind, int cost, int zone_id, int weapon_preset);
 void openforge_mission_open_mode_tab(void);
 
-/* v1.10.0 Per-Map Pack-a-Punch Upgrade Matrix */
+/* Per-Map Pack-a-Punch Upgrade Matrix */
 void openforge_mission_pap_reset_defaults(void);
 int openforge_mission_pap_add(
 	char const *base_path,

@@ -250,12 +250,18 @@ static const struct config_setting config_settings[] =
 		"Apply FaberOnline Season 3 weapon skin finishes to your local weapons." },
 	{ "display.armor_skins", _config_boolean, "true", "HALO_COSMETICS_ASKINS", _environment_value, _platform_all,
 		"Apply FaberOnline Season 3 armor coatings to your local Spartan armor and first-person hands." },
+	{ "display.nameplate_enabled", _config_boolean, "true", "HALO_NAMEPLATE_ENABLED", _environment_value, _platform_all,
+		"Show the active player's FaberOnline nameplate card in the main menu\n"
+		"(the scoreboard's card stays). FaberOnline's overlay hides it itself." },
+	{ "display.nameplate_corner", _config_string, "\"top_right\"", "HALO_NAMEPLATE_CORNER", _environment_value, _platform_all,
+		"Which corner displays the main menu nameplate: \"top_right\",\n"
+		"\"top_left\", \"bottom_left\", or \"bottom_right\"." },
 	{ "forge.monitor_model", _config_string, "\"guilty_spark\"", "HALO_FORGE_MONITOR_MODEL", _environment_value, _platform_all,
-		"Forge Monitor avatar model: \"guilty_spark\" (343 Guilty Spark),\n"
-		"\"sentinel\" (Forerunner Sentinel), or \"sentinel_major\" (Gold Sentinel)." },
+		"Forge Monitor avatar model: \"guilty_spark\" (343 Guilty Spark)\n"
+		"or \"sentinel\" (Forerunner Sentinel)." },
 	{ "forge.monitor_hud_overlay", _config_string, "\"auto\"", "HALO_FORGE_MONITOR_HUD", _environment_value, _platform_all,
 		"Forge Monitor optical visor overlay: \"auto\" (blue for 343, yellow\n"
-		"for Sentinels), \"blue\", \"yellow\", or \"off\"." },
+		"for Sentinel), \"blue\", \"yellow\", or \"off\"." },
 	{ "display.player_names", _config_string, "\"all\"", "HALO_PLAYER_NAMES", _environment_value, _platform_all,
 		"In multiplayer, whose names are drawn above their heads: \"all\",\n"
 		"\"allies\", \"enemies\" or \"none\". An enemy's shows only within the\n"
@@ -1035,6 +1041,35 @@ static const struct config_setting config_settings[] =
 		"and a hosted game's invite; false shows only what is played\n"
 		"(\"Multiplayer\", \"Co-op\")." },
 
+	{ "stats.web_url", _config_string, "\"https://halostats.cc\"", "HALO_STATS_WEB_URL", _environment_value, _platform_all,
+		"Web dashboard base URL for the Service Record and Leaderboards\n"
+		"(\"https://halostats.cc\")." },
+	{ "stats.api_url", _config_string, "\"\"", "HALO_STATS_API_URL", _environment_value, _platform_all,
+		"Optional HTTP stats API endpoint override for the Service Record,\n"
+		"social and Leaderboards; empty uses the default stats service." },
+	{ "stats.auto_export_json", _config_boolean, "true", "HALO_STATS_EXPORT_JSON", _environment_value, _platform_all,
+		"Export career stats as JSON into the active player profile's folder\n"
+		"after each match." },
+	{ "stats.web_sync", _config_boolean, "true", "HALO_STATS_WEB_SYNC", _environment_value, _platform_all,
+		"Enable live telemetry and social synchronization with halostats.cc." },
+
+	{ "social.enabled", _config_boolean, "true", "HALO_SOCIAL_ENABLED", _environment_value, _platform_all,
+		"Enable OpenForge's online social features (friends, chat, invites,\n"
+		"presence, roster drawer). False cuts all social network traffic." },
+	{ "social.global_chat", _config_boolean, "true", "HALO_SOCIAL_GLOBAL_CHAT", _environment_value, _platform_all,
+		"Enable Global, Clan, and Friend chat on the main menu and inside\n"
+		"the in-game chat feed ([U] outside Forge Monitor mode)." },
+	{ "social.main_menu_ui", _config_boolean, "true", "HALO_SOCIAL_MAIN_MENU_UI", _environment_value, _platform_all,
+		"Show the Chat button, Social edge tab, live chat feed, and nameplate\n"
+		"on the main menu. False hides them while keeping social features running." },
+	{ "social.profanity_filter", _config_boolean, "true", "HALO_SOCIAL_PROFANITY_FILTER", _environment_value, _platform_all,
+		"Filter profanity in Global and Direct social chat messages." },
+	{ "social.show_presence", _config_boolean, "true", "HALO_SOCIAL_SHOW_PRESENCE", _environment_value, _platform_all,
+		"Broadcast your current menu, map, and joinable lobby status to\n"
+		"friends on halostats.cc." },
+	{ "social.status", _config_string, "\"online\"", "HALO_SOCIAL_STATUS", _environment_value, _platform_all,
+		"Social presence status on halostats.cc: \"online\", \"away\", or \"offline\" (Appear Offline)." },
+
 	{ "update.auto", _config_boolean, "true", "HALO_UPDATE_AUTO", _environment_value, _platform_all,
 		"Look for a new version when the game starts, and offer to update to it;\n"
 		"false never looks (the game's \"Do not ask again\" writes false here)." },
@@ -1534,6 +1569,20 @@ static const struct config_setting config_settings[] =
 		"Megabytes a recording keeps in memory, 4 to 1024: two halves, each\n"
 		"written out as a part when it fills." },
 #endif
+	{ "ocem.enabled", _config_boolean, "true", "HALO_OCEM_ENABLED", _environment_value, _platform_all,
+		"Enable OpenCE Extended Map (OCEM v1/v2) and Chimera Zstd compressed cache\n"
+		"containers (1:1 BVH collision, static GPU chunks, BC1-BC7, Opus audio)." },
+	{ "ocem.lod_bias", _config_integer, "-1", "HALO_OCEM_LOD_BIAS", _environment_value, _platform_all,
+		"OCEM chunk LOD bias (-1 = automatic from build profile, 0 = full LOD0,\n"
+		"1 = medium, 2 = low)." },
+	{ "ocem.max_texture_size", _config_integer, "0", "HALO_OCEM_MAX_TEXTURE_SIZE", _environment_value, _platform_all,
+		"Maximum texture dimension uploaded from OCEM pages (0 = profile default:\n"
+		"1024/2048 on Universal, 4096 on PC UNLIMITED)." },
+	{ "ocem.bvh_collision", _config_boolean, "true", "HALO_OCEM_BVH_COLLISION", _environment_value, _platform_all,
+		"Use OCEM 1:1 pre-baked Quantized BVH2 collision acceleration instead of\n"
+		"stock CollisionBSP trees when present." },
+	{ "ocem.gpu_mesh", _config_boolean, "true", "HALO_OCEM_GPU_MESH", _environment_value, _platform_all,
+		"Render OCEM static GPU chunk meshes directly via hardware static buffers." },
 };
 
 #define NUMBER_OF_CONFIG_SETTINGS (sizeof(config_settings) / sizeof(config_settings[0]))
@@ -2351,6 +2400,8 @@ static const struct
 	{ "display.hud_button_style_ps", { "ps_classic", "ps_gems", "ps_dark_gems", "ps_modern", NULL }, NULL },
 	{ "display.hud_button_style_switch", { "switch_classic", "switch_gems", "switch_modern", NULL }, NULL },
 	{ "display.menus", { "pc", "xbox", NULL }, NULL },
+	{ "display.nameplate_corner", { "top_right", "top_left", "bottom_left", "bottom_right", NULL }, NULL },
+	{ "social.status", { "online", "away", "offline", NULL }, NULL },
 	{ "display.player_names", { "all", "allies", "enemies", "none", NULL }, NULL },
 	{ "display.scoreboard_team_layout", { "teams", "score", NULL }, NULL },
 	{ "display.chat_style", { "colors", "white", NULL }, NULL },

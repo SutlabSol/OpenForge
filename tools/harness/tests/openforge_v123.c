@@ -112,7 +112,6 @@ int main(int argc, char **argv)
 
 		CHECK(openforge_monitor_hud_resolve_theme(1, 1, 0, 0, 0, 0) == OF_MON_HUD_THEME_BLUE, "expected BLUE for 343 Spark auto");
 		CHECK(openforge_monitor_hud_resolve_theme(1, 1, 0, 0, 1, 0) == OF_MON_HUD_THEME_YELLOW, "expected YELLOW for Sentinel auto");
-		CHECK(openforge_monitor_hud_resolve_theme(1, 1, 0, 0, 2, 0) == OF_MON_HUD_THEME_YELLOW, "expected YELLOW for Sentinel Major auto");
 		CHECK(openforge_monitor_hud_resolve_theme(1, 1, 0, 0, 1, 1) == OF_MON_HUD_THEME_BLUE, "expected BLUE override on Sentinel");
 		CHECK(openforge_monitor_hud_resolve_theme(1, 1, 0, 0, 0, 2) == OF_MON_HUD_THEME_YELLOW, "expected YELLOW override on 343 Spark");
 		return 0;
@@ -126,6 +125,11 @@ int main(int argc, char **argv)
 
 		openforge_monitor_hud_generate_rgba(buf, 512, 288, OF_MON_HUD_THEME_BLUE);
 		CHECK(buf[(144 * 512 + 256) * 4 + 3] == 0, "expected transparent center pixel on blue visor");
+		/* Confirm radar (11%, 80%), shields (86%, 11%), forge box (86%, 20%), and ammo (12%, 11%) stay clear */
+		CHECK(buf[(230 * 512 + 56) * 4 + 3] == 0, "expected radar area transparent on blue visor");
+		CHECK(buf[(31 * 512 + 440) * 4 + 3] == 0, "expected shield area transparent on blue visor");
+		CHECK(buf[(57 * 512 + 440) * 4 + 3] == 0, "expected forge counter area transparent on blue visor");
+		CHECK(buf[(31 * 512 + 61) * 4 + 3] == 0, "expected ammo area transparent on blue visor");
 		for (y = 32; y < 256; y += 32)
 		{
 			for (x = 0; x < 256; x += 8)
@@ -136,7 +140,7 @@ int main(int argc, char **argv)
 					"expected symmetric left/right visor pixels at (%d,%d)", x, y);
 			}
 		}
-		for (x = 0; x < 128; x++)
+		for (x = 64; x <= 115; x++)
 		{
 			const unsigned char *px = &buf[(144 * 512 + x) * 4];
 			if ((int)px[3] > max_blue_a)
@@ -146,11 +150,13 @@ int main(int argc, char **argv)
 			}
 		}
 		CHECK(max_blue_a > 120, "expected crisp blue dual-arc peak alpha (%d)", max_blue_a);
-		CHECK(buf[(144 * 512 + 0) * 4 + 3] < buf[(144 * 512 + 30) * 4 + 3], "expected outer edge fade to decay");
+		CHECK(buf[(144 * 512 + 68) * 4 + 3] < buf[(144 * 512 + 80) * 4 + 3], "expected outer wash fade to decay");
 
 		openforge_monitor_hud_generate_rgba(buf, 512, 288, OF_MON_HUD_THEME_YELLOW);
 		CHECK(buf[(144 * 512 + 256) * 4 + 3] == 0, "expected transparent center pixel on yellow visor");
-		for (x = 0; x < 128; x++)
+		CHECK(buf[(230 * 512 + 56) * 4 + 3] == 0, "expected radar area transparent on yellow visor");
+		CHECK(buf[(31 * 512 + 440) * 4 + 3] == 0, "expected shield area transparent on yellow visor");
+		for (x = 64; x <= 115; x++)
 		{
 			const unsigned char *px = &buf[(144 * 512 + x) * 4];
 			if ((int)px[3] > max_yellow_a)

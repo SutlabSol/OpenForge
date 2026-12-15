@@ -72,7 +72,7 @@ struct of_credit_entry
 #define OF_CRED_MAX_FILTERED           256
 
 static struct of_credit_entry const s_credits[] = {
-	/* ================= CORE & HALO PROVENANCE ================= */
+	/* ---------- CORE & HALO PROVENANCE */
 	{ OF_CRED_CAT_CORE, OF_CRED_SECTION,
 	  "=== OPENFORGE & HALO ENGINE CHAIN ===", "AGPL-3.0-or-later",
 	  "Provenance chain from Bungie's Xbox 2342 build through OpenCE to OpenForge." },
@@ -147,7 +147,7 @@ static struct of_credit_entry const s_credits[] = {
 	  "  Used in: hud_hires.c, cache_file_formats.c & OpenForge CE HUD baker", NULL,
 	  "High-res HUD placement flags & artwork foundation built by Aerocatia & Jessie." },
 
-	/* ================= BORROWED & THIRD-PARTY LIBRARIES ================= */
+	/* ---------- BORROWED & THIRD-PARTY LIBRARIES */
 	{ OF_CRED_CAT_LIBS, OF_CRED_SECTION,
 	  "=== OPENFORGE DIRECT CODE LIBRARIES ===", "7 Libraries",
 	  "Vendored C libraries compiled directly into OpenForge modules." },
@@ -296,7 +296,7 @@ static struct of_credit_entry const s_credits[] = {
 	  "  Used in: openforge_audio_import.c & OpenCE xbox_adpcm.h", NULL,
 	  "Standard IMA ADPCM 64-sample / 36-byte block quantization." },
 
-	/* ================= ARTWORK, FONTS, AUDIO & WORD LISTS ================= */
+	/* ---------- ARTWORK, FONTS, AUDIO & WORD LISTS */
 	{ OF_CRED_CAT_ART, OF_CRED_SECTION,
 	  "=== ARTWORK, FONTS, VOICE & DATA ===", "Assets",
 	  "Original artists, voice talent, typographers, icon sets & word datasets." },
@@ -705,12 +705,15 @@ void openforge_credits_draw(
 		"Rows %d-%d of %d  |  Auto-Scroll: %s  |  Original Author -> Upstream -> OpenForge",
 		first_vis, last_vis, s_cr.filtered_count,
 		s_cr.auto_scroll ? "ON" : "PAUSED");
-	of_panel_truncate_text(subline, (int)(lay.subbar_rect.x1 - lay.subbar_rect.x0), 0, subline, sizeof(subline));
-	openforge_ui_draw_str_box(
-		0, font_index,
-		lay.subbar_rect.x0, lay.subbar_rect.y0,
-		lay.subbar_rect.x1, lay.subbar_rect.y1,
-		0, subline, 0xFF9CD4FFu);
+	{
+		char sub_trunc[160];
+		of_panel_truncate_text(subline, (int)(lay.subbar_rect.x1 - lay.subbar_rect.x0), 0, sub_trunc, sizeof(sub_trunc));
+		openforge_ui_draw_str_box(
+			0, font_index,
+			lay.subbar_rect.x0, lay.subbar_rect.y0,
+			lay.subbar_rect.x1, lay.subbar_rect.y1,
+			0, sub_trunc, 0xFF9CD4FFu);
+	}
 
 	for (vis = 0; vis < lay.max_visible_rows; vis++)
 	{

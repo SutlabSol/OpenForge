@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_ENV_STUDIO.H
  *
- * Phase 3: World & Environment Studio (Sky, Fog, Lighting, Lightmaps, Sound, Weather).
+ * World & Environment Studio (Sky, Fog, Lighting, Lightmaps, Sound, Weather).
  * All edits apply live in-engine and bake natively into vanilla CE v609 .map files.
  */
 

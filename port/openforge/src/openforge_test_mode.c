@@ -554,6 +554,8 @@ int openforge_test_mode_return_to_editor(void)
 
 int openforge_test_mode_toggle(void)
 {
+	if (s_test_state.restore_pending)
+		return 0;
 	if (openforge_test_mode_from_editor_active())
 		return openforge_test_mode_return_to_editor();
 	if (g_forge_session_enabled && !forge_is_main_menu_active())

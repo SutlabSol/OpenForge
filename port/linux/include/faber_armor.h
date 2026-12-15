@@ -11,12 +11,15 @@
 #pragma once
 
 #include "cseries/cseries.h"
+#include "math/real_math.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define FABER_ARMOR_REGION_SLOTS 8
+#define FABER_VISOR_STYLE_COUNT 16
+#define FABER_ARMOR_FX_COUNT 16
 
 enum faber_armor_species
 {
@@ -54,6 +57,8 @@ struct faber_armor_loadout
 	byte primary_color;                     /* 0..17 */
 	byte secondary_color;                   /* 0..17 */
 	byte visor_color;                       /* 0..17 */
+	byte visor_style;                       /* 0..15 FaberOnline Season 2 metallic visor style */
+	byte armor_fx;                          /* 0..15 FaberOnline Mythic Armor Effect */
 	char custom_pack_id[32];                /* Optional community .ocetags pack ID */
 };
 

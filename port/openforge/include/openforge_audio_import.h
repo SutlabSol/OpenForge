@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_AUDIO_IMPORT.H
  *
- * Phase 4: WAV (8/16/24-bit PCM) & OGG Vorbis -> Xbox IMA ADPCM importer,
+ * WAV (8/16/24-bit PCM) & OGG Vorbis -> Xbox IMA ADPCM importer,
  * 30 Hz lip-sync mouth_data generator, SDL3 live audition, and self-contained
  * CE v609 'snd!' / 'lsnd' tag baker.
  */

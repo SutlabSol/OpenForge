@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_PACKS.H
  *
- * Phase 6: Content-Addressed Zstd Community Asset Pack (.ofpack) Store,
+ * Content-Addressed Zstd Community Asset Pack (.ofpack) Store,
  * Shared Dedup Cache (shared.ofti / shared.oftp), Catalog Browser & Creator
  * Pack Exporter UI.
  */

@@ -64,6 +64,10 @@ int openforge_faberlive_set_local_armor(char const *armor_line);
 int openforge_faberlive_request_lobby_armor(char const *csv_names);
 int openforge_faberlive_drain_lobby_armor(char *out_buf, size_t cap);
 
+int openforge_faberlive_get_identity(char *out_id, size_t id_sz, char *out_key, size_t key_sz);
+int openforge_faberlive_build_signed_headers(char const *method, char const *path, char const *body,
+	char *out_headers, size_t headers_sz);
+
 #ifdef __cplusplus
 }
 #endif

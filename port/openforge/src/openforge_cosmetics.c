@@ -37,6 +37,8 @@
 #include <stdint.h>
 #include <string.h>
 
+extern long hud_get_font_index(void);
+extern unsigned long system_milliseconds(void);
 extern boolean rasterizer_bitmap_new(struct bitmap_data *bitmap);
 extern void draw_quad(rectangle2d *rectangle, pixel32 color);
 extern void openforge_ui_draw_str(int large, long font, short x, short y, char const *ascii, uint32_t argb);
@@ -44,6 +46,7 @@ extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, 
 extern void platform_video_window_size(int *width, int *height);
 extern long player_control_get_unit_index(short player_index);
 extern int config_boolean(char const *name);
+extern char const *config_string(char const *name);
 
 extern unsigned char *openforge_cosmetics_decode_png_file(char const *path, unsigned long *out_w, unsigned long *out_h);
 extern unsigned char *openforge_cosmetics_compose_emblem_64(
@@ -787,10 +790,34 @@ void openforge_main_menu_faberlive_clear_hover(void)
 int openforge_main_menu_faberlive_pill_visible(void)
 {
 #ifdef HALO_WINDOWS
-	return (openforge_faberlive_is_ready() || openforge_faberlive_is_hub_managed()) ? 1 : 0;
+	/* the child corner nameplate: hidden under FaberOnline's overlay (its own
+	chrome) and by Settings > Social; the scoreboard's card stays */
+	if (openforge_faberlive_is_hub_managed())
+		return 0;
+	if (!config_boolean("display.nameplate_enabled") || !config_boolean("social.main_menu_ui") ||
+		!config_boolean("social.enabled"))
+	{
+		return 0;
+	}
+	return openforge_faberlive_is_ready() ? 1 : 0;
 #else
 	return 0;
 #endif
+}
+
+/* display.nameplate_corner (Settings > Social), else the corner FaberOnline's
+cosmetics name while the setting is its default */
+static int of_nameplate_corner(int profile_corner)
+{
+	char const *corner = config_string("display.nameplate_corner");
+
+	if (corner && !strcmp(corner, "top_left"))
+		return 1;
+	if (corner && !strcmp(corner, "bottom_left"))
+		return 2;
+	if (corner && !strcmp(corner, "bottom_right"))
+		return 3;
+	return (profile_corner >= 0 && profile_corner <= 3) ? profile_corner : 0;
 }
 
 static void of_draw_nameplate_card(
@@ -1017,7 +1044,7 @@ void openforge_main_menu_faberlive_draw(short vp_w, short vp_h, long font_index)
 			card_w = (short)(vp_w - 28);
 	}
 
-	corner = s_prof.nameplate_corner;
+	corner = of_nameplate_corner(s_prof.nameplate_corner);
 	if (corner == 1)
 	{
 		x0 = 12;

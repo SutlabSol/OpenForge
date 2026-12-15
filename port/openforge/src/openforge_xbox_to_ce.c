@@ -2114,8 +2114,9 @@ static int of_transcode_one_bsp(
 	int32_t lm_count;
 	uint32_t lm_va;
 	uint32_t lm_off;
-	uint32_t total_uncomp = 0;
+	uint64_t total_uncomp = 0;
 	int32_t lmi, mi;
+	uint64_t ce_bsp_size64;
 	uint32_t ce_bsp_size;
 	uint32_t ce_bsp_va;
 	uint8_t *bsp;
@@ -2142,7 +2143,7 @@ static int of_transcode_one_bsp(
 	xb_root_va = r_u32(ctx->xb + file_off + 0x00u);
 	if (r_u32(ctx->xb + file_off + 0x14u) != OF_SBSP_SIG ||
 		xb_root_va < xb_va + OF_STRUCTURE_BSP_HEADER_BYTES ||
-		xb_root_va - xb_va + OF_STRUCTURE_BSP_BYTES > xb_size)
+		(uint64_t)(xb_root_va - xb_va) + OF_STRUCTURE_BSP_BYTES > xb_size)
 	{
 		snprintf(err_buf, err_buf_sz, "invalid Xbox BSP header");
 		return 0;
@@ -2150,7 +2151,7 @@ static int of_transcode_one_bsp(
 	xb_root_off = xb_root_va - xb_va;
 	lm_count = r_s32(ctx->xb + file_off + xb_root_off + 0x104u);
 	lm_va = r_u32(ctx->xb + file_off + xb_root_off + 0x108u);
-	if (lm_count > 0 && (lm_va < xb_va || lm_va - xb_va + (uint32_t)lm_count * 0x20u > xb_size))
+	if (lm_count > 0 && (lm_va < xb_va || (uint64_t)(lm_va - xb_va) + (uint64_t)(uint32_t)lm_count * 0x20u > xb_size))
 	{
 		snprintf(err_buf, err_buf_sz, "invalid Xbox BSP lightmaps block");
 		return 0;
@@ -2167,7 +2168,7 @@ static int of_transcode_one_bsp(
 		uint32_t mat_off;
 		if (mat_cnt <= 0)
 			continue;
-		if (mat_va < xb_va || mat_va - xb_va + (uint32_t)mat_cnt * 0x100u > xb_size)
+		if (mat_va < xb_va || (uint64_t)(mat_va - xb_va) + (uint64_t)(uint32_t)mat_cnt * 0x100u > xb_size)
 		{
 			snprintf(err_buf, err_buf_sz, "invalid Xbox BSP materials block");
 			return 0;
@@ -2179,16 +2180,26 @@ static int of_transcode_one_bsp(
 			int32_t vc = r_s32(mat + 0xB4u);
 			int32_t lvc = has_bm ? vc : 0;
 			if (vc > 0)
-				total_uncomp += OF_ALIGN_UP((uint32_t)vc * env_vsz + (uint32_t)lvc * lm_vsz, 16u);
+			{
+				uint64_t add_b = (uint64_t)(uint32_t)vc * env_vsz + (uint64_t)(uint32_t)lvc * lm_vsz;
+				uint64_t aligned = (add_b + 15ULL) & ~15ULL;
+				if (aligned > (uint64_t)OF_CE_CACHE_CAP - total_uncomp)
+				{
+					snprintf(err_buf, err_buf_sz, "CE BSP exceeds 23 MB cache capacity");
+					return 0;
+				}
+				total_uncomp += aligned;
+			}
 		}
 	}
 
-	ce_bsp_size = OF_ALIGN_UP(xb_size + total_uncomp, 32u);
-	if (ce_bsp_size >= OF_CE_CACHE_CAP - 0x40000u)
+	ce_bsp_size64 = (((uint64_t)xb_size + total_uncomp) + 31ULL) & ~31ULL;
+	if (ce_bsp_size64 >= (uint64_t)(OF_CE_CACHE_CAP - 0x40000u))
 	{
 		snprintf(err_buf, err_buf_sz, "CE BSP exceeds 23 MB cache capacity");
 		return 0;
 	}
+	ce_bsp_size = (uint32_t)ce_bsp_size64;
 	ce_bsp_va = OF_CE_TAG_BASE + OF_CE_CACHE_CAP - ce_bsp_size;
 
 	bsp = (uint8_t *)calloc(1, ce_bsp_size);
@@ -2225,7 +2236,8 @@ static int of_transcode_one_bsp(
 			int32_t lvc = has_bm ? vc : 0;
 			uint32_t comp_sz = r_u32(mat_src + 0xECu);
 			uint32_t comp_va = r_u32(mat_src + 0xF8u);
-			uint32_t dst_bytes = (uint32_t)vc * env_vsz + (uint32_t)lvc * lm_vsz;
+			uint64_t dst_bytes64 = (vc > 0) ? ((uint64_t)(uint32_t)vc * env_vsz + (uint64_t)(uint32_t)lvc * lm_vsz) : 0ULL;
+			uint32_t dst_bytes = (dst_bytes64 <= (uint64_t)(ce_bsp_size - write_cursor)) ? (uint32_t)dst_bytes64 : 0u;
 			uint32_t vi;
 
 			/* Zero compressed vertex buffer runtime handles & compressed_vertex_data */
@@ -2245,11 +2257,11 @@ static int of_transcode_one_bsp(
 
 			if (vc > 0 && dst_bytes > 0)
 			{
-				uint32_t need_comp = (uint32_t)vc * c_env_vsz + (uint32_t)lvc * c_lm_vsz;
+				uint64_t need_comp = (uint64_t)(uint32_t)vc * c_env_vsz + (uint64_t)(uint32_t)lvc * c_lm_vsz;
 				uint8_t *dst_env = bsp + write_cursor;
 				uint8_t *dst_lm = dst_env + (uint32_t)vc * env_vsz;
 
-				if (comp_va >= xb_va && comp_va - xb_va + need_comp <= xb_size && comp_sz >= need_comp)
+				if (comp_va >= xb_va && (uint64_t)(comp_va - xb_va) + need_comp <= xb_size && (uint64_t)comp_sz >= need_comp)
 				{
 					uint8_t const *src_env = ctx->xb + file_off + (comp_va - xb_va);
 					uint8_t const *src_lm = src_env + (uint32_t)vc * c_env_vsz;
@@ -2335,7 +2347,7 @@ static int of_convert_xbox_model_part(
 	if (node_limit <= 0)
 		node_limit = 1;
 
-	if (tri_type != 1 || tri_cnt < 1 || vtx_cnt < 3 ||
+	if (tri_type != 1 || tri_cnt < 1 || tri_cnt > 0x1FFFFFFF || vtx_cnt < 3 || vtx_cnt > 65535 ||
 		!of_xb_va_to_off(ctx, tb_hw_va, 12u, &tb_off) ||
 		!of_xb_va_to_off(ctx, vb_hw_va, 12u, &vb_off))
 	{
@@ -2345,6 +2357,8 @@ static int of_convert_xbox_model_part(
 	vb_data_va = r_u32(ctx->xb + vb_off + 4u);
 	vtx_stride = (vtx_type == _rasterizer_vertex_type_model_compressed) ? 32u : 68u;
 	ic = (uint32_t)tri_cnt + 2u;
+	if ((uint64_t)vtx_cnt * vtx_stride > ctx->xb_size || (uint64_t)(ic + 2u) * 2u > ctx->xb_size)
+		return 0;
 
 	if (!of_xb_va_to_off(ctx, vb_data_va, (uint32_t)vtx_cnt * vtx_stride, &v_off) ||
 		!of_xb_va_to_off(ctx, ib_data_va, ic * 2u, &i_off))
@@ -2558,7 +2572,8 @@ static int of_repack_schema(
 					if ((root_group == 'mode' || root_group == 'mod2') &&
 						def == ctx->mode_geom_def && field->name && strcmp(field->name, "parts") == 0)
 					{
-						if (cnt > 0 && of_xb_va_to_off(ctx, va, (uint32_t)cnt * 0x68u, &child_src_off))
+						if (cnt > 0 && (uint64_t)(uint32_t)cnt * 0x84u <= 0x4000000ULL &&
+							of_xb_va_to_off(ctx, va, (uint32_t)cnt * 0x68u, &child_src_off))
 						{
 							uint32_t child_dst_off = of_buf_alloc(&ctx->tag_buf, (uint32_t)cnt * 0x84u, 4u);
 							int32_t pi;
@@ -2586,6 +2601,7 @@ static int of_repack_schema(
 					}
 
 					if (cnt <= 0 || !child || child->size <= 0 ||
+						(uint64_t)(uint32_t)cnt * (uint64_t)(uint32_t)child->size > ctx->xb_size ||
 						!of_xb_va_to_off(ctx, va, (uint32_t)cnt * (uint32_t)child->size, &child_src_off))
 					{
 						w_s32(ctx->tag_buf.data + df + 0u, 0);
@@ -2702,14 +2718,16 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 	if ((uint64_t)tag_off + tag_sz > xbox_raw_size)
 	{
 		uLongf dst_len;
+		uint64_t tag_end64 = (uint64_t)tag_off + (uint64_t)tag_sz;
+		uint64_t req_len64;
 		decomp_len = r_u32(xbox_raw + 0x08u);
-		if (decomp_len < tag_off + tag_sz)
-			decomp_len = tag_off + tag_sz;
-		if (decomp_len < OF_HEADER_SIZE || decomp_len > 512u * 1024u * 1024u)
+		req_len64 = ((uint64_t)decomp_len < tag_end64) ? tag_end64 : (uint64_t)decomp_len;
+		if (req_len64 < OF_HEADER_SIZE || req_len64 > 512ULL * 1024ULL * 1024ULL)
 		{
-			snprintf(err_buf, err_buf_sz, "invalid compressed Xbox map length %lu", (unsigned long)decomp_len);
+			snprintf(err_buf, err_buf_sz, "invalid compressed Xbox map length %llu", (unsigned long long)req_len64);
 			return 0;
 		}
+		decomp_len = (uint32_t)req_len64;
 		decomp_alloc = (uint8_t *)malloc(decomp_len);
 		if (!decomp_alloc)
 		{
@@ -2720,7 +2738,7 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 		dst_len = (uLongf)(decomp_len - OF_HEADER_SIZE);
 		if (uncompress(decomp_alloc + OF_HEADER_SIZE, &dst_len,
 				xbox_raw + OF_HEADER_SIZE, (uLong)(xbox_raw_size - OF_HEADER_SIZE)) != Z_OK ||
-			OF_HEADER_SIZE + (uint32_t)dst_len < tag_off + tag_sz)
+			(uint64_t)OF_HEADER_SIZE + (uint64_t)dst_len < tag_end64)
 		{
 			free(decomp_alloc);
 			snprintf(err_buf, err_buf_sz, "zlib decompression of Xbox map failed");
@@ -3097,14 +3115,19 @@ struct of_mem_ctx
 	uint32_t size;
 };
 
-static int of_mem_read(void *context, uint32_t offset, uint32_t size, void *buffer)
+static int of_mem_read(void *context, uint64_t offset, uint32_t size, void *buffer)
 {
 	struct of_mem_ctx const *m = (struct of_mem_ctx const *)context;
 	if (!m || !m->data || offset > m->size || size > m->size - offset)
 		return 0;
 	if (size > 0)
-		memcpy(buffer, m->data + offset, size);
+		memcpy(buffer, m->data + (size_t)offset, size);
 	return 1;
+}
+
+static int of_mcc_mem_read(void *context, uint32_t offset, uint32_t size, void *buffer)
+{
+	return of_mem_read(context, (uint64_t)offset, size, buffer);
 }
 
 extern void *openforge_host_valloc(void *addr, size_t size);
@@ -3116,12 +3139,19 @@ struct of_file_ctx
 	struct cache_file_source src;
 };
 
-static int of_file_read(void *context, uint32_t offset, uint32_t size, void *buffer)
+static int of_file_read(void *context, uint64_t offset, uint32_t size, void *buffer)
 {
 	struct of_file_ctx *fc = (struct of_file_ctx *)context;
 	if (!fc || !fc->f)
 		return 0;
-	return fseek(fc->f, (long)offset, SEEK_SET) == 0 && fread(buffer, 1, size, fc->f) == size;
+#ifdef _WIN32
+	if (_fseeki64(fc->f, (__int64)offset, SEEK_SET) != 0)
+		return 0;
+#else
+	if (fseeko(fc->f, (off_t)offset, SEEK_SET) != 0)
+		return 0;
+#endif
+	return fread(buffer, 1, size, fc->f) == size;
 }
 
 static int of_try_open_res_map(
@@ -3271,11 +3301,11 @@ int openforge_validate_ce_map_buffer_ex(
 
 	tag_cache = (uint8_t *)openforge_host_valloc(
 		(void *)CUSTOM_EDITION_TAG_CACHE_ADDRESS,
-		CUSTOM_EDITION_TAG_CACHE_BYTES);
+		STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES);
 	if (tag_cache)
 		used_valloc = 1;
 	else
-		tag_cache = (uint8_t *)malloc(CUSTOM_EDITION_TAG_CACHE_BYTES);
+		tag_cache = (uint8_t *)malloc(STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES);
 
 	if (!tag_cache)
 	{
@@ -3284,7 +3314,7 @@ int openforge_validate_ce_map_buffer_ex(
 	}
 
 	memset(&load_rep, 0, sizeof(load_rep));
-	st = custom_edition_cache_load(&src, res_maps, tag_cache, CUSTOM_EDITION_TAG_CACHE_BYTES, &load_rep);
+	st = custom_edition_cache_load(&src, res_maps, tag_cache, STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES, &load_rep);
 	if (st != _cache_file_status_ok)
 	{
 		snprintf(err_buf, err_buf_sz, "custom_edition_cache_load failed: %s (tag=%ld loc=0x%lX)",
@@ -3367,7 +3397,7 @@ int openforge_validate_ce_map_buffer_ex(
 		if (!tag_validate_custom_edition_tags(
 				tag_cache,
 				(long)loaded_sz,
-				CUSTOM_EDITION_TAG_CACHE_BYTES,
+				STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES,
 				ranges,
 				1,
 				label ? label : id.name))
@@ -3392,8 +3422,8 @@ int openforge_validate_ce_map_buffer_ex(
 				uint32_t baddr = r_u32(bref + 0x08u);
 				uint32_t bhandle = r_u32(bref + 0x1Cu);
 				uint32_t dst_off;
-				if (baddr < CUSTOM_EDITION_TAG_CACHE_ADDRESS ||
-					(uint64_t)(baddr - CUSTOM_EDITION_TAG_CACHE_ADDRESS) + (uint64_t)bsz > (uint64_t)CUSTOM_EDITION_TAG_CACHE_BYTES)
+				if (baddr < CUSTOM_EDITION_TAG_CACHE_ADDRESS + loaded_sz ||
+					(uint64_t)(baddr - CUSTOM_EDITION_TAG_CACHE_ADDRESS) + (uint64_t)bsz > (uint64_t)STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES)
 				{
 					snprintf(err_buf, err_buf_sz, "BSP %ld address/size out of bounds", (long)bi);
 					goto cleanup;
@@ -3523,7 +3553,7 @@ int openforge_validate_mcc_map_buffer(
 	mctx.data = mcc_buf;
 	mctx.size = mcc_size;
 	src.context = &mctx;
-	src.read = of_mem_read;
+	src.read = of_mcc_mem_read;
 	src.size = mcc_size;
 	memset(&rep, 0, sizeof(rep));
 	st = mcc_cache_inspect(&src, &rep);

@@ -42,37 +42,57 @@ struct stdio_source
 
 static int stdio_read(
 	void *context,
-	uint32_t offset,
+	uint64_t offset,
 	uint32_t size,
 	void *buffer)
 {
 	FILE *file = context;
 
-	return fseek(file, (long)offset, SEEK_SET) == 0 && fread(buffer, 1, size, file) == size;
+	if (size == 0)
+		return 1;
+#ifdef _WIN32
+	if (_fseeki64(file, (int64_t)offset, SEEK_SET) != 0)
+		return 0;
+#else
+	if (fseeko(file, (off_t)offset, SEEK_SET) != 0)
+		return 0;
+#endif
+	return fread(buffer, 1, size, file) == size;
 }
 
-/* opens `path` as a source, returning zero when it cannot be read or is
-larger than 2 GB, beyond any map and beyond what fseek can address here */
+/* opens `path` as a 64-bit source, returning zero when it cannot be read */
 static int stdio_source_open(
 	struct stdio_source *source,
 	char const *path)
 {
-	long size;
+	uint64_t size = 0;
+#ifdef _WIN32
+	int64_t end_pos;
+#else
+	off_t end_pos;
+#endif
 
 	source->file = fopen(path, "rb");
 	if (!source->file)
 	{
 		return 0;
 	}
-	if (fseek(source->file, 0, SEEK_END) != 0 || (size = ftell(source->file)) < 0)
+#ifdef _WIN32
+	if (_fseeki64(source->file, 0, SEEK_END) != 0 || (end_pos = _ftelli64(source->file)) < 0 ||
+		_fseeki64(source->file, 0, SEEK_SET) != 0)
+#else
+	if (fseeko(source->file, 0, SEEK_END) != 0 || (end_pos = ftello(source->file)) < 0 ||
+		fseeko(source->file, 0, SEEK_SET) != 0)
+#endif
 	{
 		fclose(source->file);
 		source->file = NULL;
 		return 0;
 	}
+	size = (uint64_t)end_pos;
 	source->source.context = source->file;
 	source->source.read = stdio_read;
-	source->source.size = (uint32_t)size;
+	source->source.size = size;
 
 	return 1;
 }
@@ -132,7 +152,7 @@ static void print_identity(
 	struct cache_file_identity const *identity)
 {
 	printf("format: %s\n", cache_file_format_describe(identity->format));
-	printf("file_size: 0x%" PRIx32 "\n", identity->file_size);
+	printf("file_size: 0x%" PRIx64 "\n", identity->file_size);
 	if (identity->format == _cache_file_format_resource_map)
 	{
 		printf("resource_map_type: %s\n", resource_map_type_describe(identity->resource_map_type));
@@ -186,11 +206,19 @@ static int report_custom_edition_cache(
 	};
 	struct resource_map *resource_maps[NUMBER_OF_RESOURCE_MAP_TYPES];
 	struct custom_edition_load_report report;
-	uint32_t tag_cache_bytes = CUSTOM_EDITION_TAG_CACHE_BYTES;
+	struct cache_file_identity id;
+	uint32_t tag_cache_bytes = STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES;
 	uint32_t needed;
 	uint8_t *tag_cache;
 	enum cache_file_status status;
 	int type;
+
+	if (cache_file_identify(source, &id) == _cache_file_status_ok &&
+		id.format == _cache_file_format_ocem_cache &&
+		id.tag_data_size > tag_cache_bytes)
+	{
+		tag_cache_bytes = id.tag_data_size;
+	}
 
 	memset(resource_sources, 0, sizeof(resource_sources));
 	memset(resource_maps, 0, sizeof(resource_maps));

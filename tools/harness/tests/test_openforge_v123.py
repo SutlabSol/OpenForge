@@ -26,6 +26,7 @@ def generated(fault=None):
         function(hud, "hud_clamp01"),
         function(hud, "hud_smoothstep"),
         function(hud, "hud_absf"),
+        function(hud, "hud_sqrtf"),
         function(hud, "openforge_monitor_hud_resolve_theme"),
         function(hud, "openforge_monitor_hud_generate_rgba"),
         function(ui, "p_clamp"),
@@ -51,3 +52,34 @@ def test_openforge_v123_negative_control(control):
     before, after, case = NEGATIVE_CONTROLS[control]
     status, output = run(build("openforge_v123", generated((before, after))), case)
     assert status == CHECK_FAILED, f"fault ({control}) passed '{case}': {output}"
+
+
+@pytest.mark.parametrize("fname,blue_dom", [
+    ("monitor_hud_blue.png", True),
+    ("monitor_hud_yellow.png", False),
+])
+def test_monitor_hud_png_assets(fname, blue_dom):
+    from PIL import Image
+
+    img_path = Path(__file__).resolve().parents[3] / "port/openforge/assets/ui" / fname
+    assert img_path.is_file(), f"Missing generated visor PNG: {img_path}"
+    with Image.open(img_path) as im:
+        assert im.mode == "RGBA"
+        w, h = im.size
+        assert (w, h) == (1920, 1080)
+        assert im.getpixel((w // 2, h // 2))[3] == 0
+        # Keep HUD corners (radar, shield, forge counter, ammo) clear
+        assert im.getpixel((int(w * 0.11), int(h * 0.80)))[3] == 0
+        assert im.getpixel((int(w * 0.86), int(h * 0.11)))[3] == 0
+        assert im.getpixel((int(w * 0.86), int(h * 0.20)))[3] == 0
+        assert im.getpixel((int(w * 0.12), int(h * 0.11)))[3] == 0
+        row = [im.getpixel((x, h // 2)) for x in range(w // 2)]
+        peak = max(row, key=lambda px: px[3])
+        assert peak[3] > 160
+        if blue_dom:
+            assert peak[2] > peak[0]
+        else:
+            assert peak[0] > peak[2]
+        for y in (120, 540, 960):
+            for x in range(0, w // 2, 24):
+                assert im.getpixel((x, y)) == im.getpixel((w - 1 - x, y))

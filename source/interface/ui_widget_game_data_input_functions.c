@@ -2350,9 +2350,21 @@ static void player_profile_edit_select_menu_update_extended_description(
 	}
 	if (index != NONE)
 	{
+		short picture_index = index;
 		description_child = list_widget->parameters.list.extended_description->child;
 		description_child->parameters.text_box.string_list_index = index;
-		description_child->next->animation.current_frame_index = index;
+		/* port: clamp picture frame cleanly for extra profile rows (e.g. SOCIAL) */
+		if (child && child->name && !strcmp(child->name, "social_profile_item"))
+			picture_index = 6;
+		else if (child && child->name && !strcmp(child->name, "about_item"))
+			picture_index = 8;
+		if (description_child->next)
+		{
+			if (description_child->next->animation.number_of_sprite_frames > 0 &&
+				picture_index >= description_child->next->animation.number_of_sprite_frames)
+				picture_index = (short)(description_child->next->animation.number_of_sprite_frames - 1);
+			description_child->next->animation.current_frame_index = picture_index;
+		}
 	}
 	return;
 }

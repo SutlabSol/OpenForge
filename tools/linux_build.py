@@ -295,7 +295,7 @@ def common_third_party_objects(abi: str, expat_sources: Sequence[str] = EXPAT_SO
     """third-party libraries built directly with the platform layer's ABI
     (tomlc17, expat, kcp, opus, monocypher, zlib, musl-math)"""
     plain = " ".join([abi, "-std=gnu11", "-w"])
-    expat = " ".join([abi, "-std=gnu11", f"-I{EXPAT_DIR}", "-w"])
+    expat = " ".join([abi, "-std=gnu11", "-DXML_STATIC", f"-I{EXPAT_DIR}", "-w"])
     zlib = " ".join([abi, "-std=gnu11", *ZLIB_DEFINES, "-w"])
     opus = opus_cflags(abi)
     musl = musl_math_cflags(abi)
@@ -658,6 +658,10 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                 add_object(source, posix_cflags, posix=True)
             elif source.name in ("updater.c", "server_mode.c"):
                 add_object(source, f"{platform_cflags} {updater_defines(getattr(sln, 'port_release', False))}")
+            elif source.name == "ocem_zstd.c":
+                add_object(source, f"{platform_cflags} -Iport/third_party/zstd/lib -Iport/third_party/zstd/lib/common -w")
+            elif source.name == "ocem_codecs.c":
+                add_object(source, f"{platform_cflags} -w")
             else:
                 add_object(source, platform_cflags)
         for source in embedded_assets:

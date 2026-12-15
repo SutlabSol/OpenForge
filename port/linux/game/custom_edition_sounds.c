@@ -27,6 +27,8 @@ Xbox ADPCM framing is shared with the mixer in port/linux/src/xbox_adpcm.h.
 #include "sound/sound_definitions.h"
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
+#include "ocem_cache.h"
+#include "ocem_codecs.h"
 
 #define STB_VORBIS_NO_STDIO
 #define STB_VORBIS_NO_PUSHDATA_API
@@ -43,6 +45,7 @@ Xbox ADPCM framing is shared with the mixer in port/linux/src/xbox_adpcm.h.
 #define SOUND_COMPRESSION_NONE 0
 #define SOUND_COMPRESSION_XBOX_ADPCM 1
 #define SOUND_COMPRESSION_OGG_VORBIS 3
+#define SOUND_COMPRESSION_OCEM_OPUS 4
 
 /* the decoded buffer grows by this much at a time */
 #define DECODED_GROWTH 0x100000
@@ -375,6 +378,7 @@ static boolean permutation_needs_conversion(
 	struct sound_permutation const *permutation)
 {
 	return permutation->compression == SOUND_COMPRESSION_OGG_VORBIS ||
+		permutation->compression == SOUND_COMPRESSION_OCEM_OPUS ||
 		permutation->compression == SOUND_COMPRESSION_NONE ||
 		(sound->encoding == 0 && sound->sample_rate != 0);
 }
@@ -395,16 +399,56 @@ static boolean permutation_convert(
 	byte *data;
 	long offset = NONE;
 
-	/* (the loader checked the samples lie in the file; none at all is no sound) */
-	if (permutation->samples.size <= 0 || permutation->samples.size > MAXIMUM_SAMPLES_BYTES ||
-		!(data = malloc(permutation->samples.size)))
+	if (permutation->compression == SOUND_COMPRESSION_OCEM_OPUS)
 	{
-		return FALSE;
+		uint32_t page_id = (uint32_t)permutation->samples.file_offset;
+		int16_t *opus_pcm = NULL;
+		uint32_t opus_frames = 0;
+		int opus_rate = 0;
+		int opus_ch = 0;
+
+		if (ocem_active_decode_audio_page(page_id, &opus_pcm, &opus_frames, &opus_rate, &opus_ch) && opus_pcm)
+		{
+			frames.count = (long)opus_frames;
+			frames.channels = opus_ch;
+			frames.rate = opus_rate;
+			frames.samples = frames_allocate(frames.count, frames.channels);
+			if (frames.samples)
+			{
+				memcpy(frames.samples, opus_pcm, (size_t)frames.count * (size_t)frames.channels * sizeof(short));
+				decoded = TRUE;
+			}
+			ocem_free(opus_pcm);
+		}
+		else
+		{
+			uint8_t *raw_buf = NULL;
+			uint32_t raw_bytes = 0;
+			int raw_rate = 0;
+			int raw_ch = 0;
+			uint16_t raw_flags = 0;
+
+			if (ocem_active_read_audio_page_raw(page_id, &raw_buf, &raw_bytes, &raw_rate, &raw_ch, &raw_flags) && raw_buf)
+			{
+				if (raw_bytes >= 4U && memcmp(raw_buf, "OggS", 4) == 0)
+					decoded = vorbis_decode(raw_buf, (long)raw_bytes, &frames);
+				ocem_free(raw_buf);
+			}
+		}
 	}
-	custom_edition_cache_read(NONE, permutation->samples.file_offset, permutation->samples.size, data);
-	decoded = samples_decode(data, permutation->samples.size, permutation->compression, FALSE,
-		channels, rate, &frames);
-	free(data);
+	else
+	{
+		/* (the loader checked the samples lie in the file; none at all is no sound) */
+		if (permutation->samples.size <= 0 || permutation->samples.size > MAXIMUM_SAMPLES_BYTES ||
+			!(data = malloc(permutation->samples.size)))
+		{
+			return FALSE;
+		}
+		custom_edition_cache_read(NONE, permutation->samples.file_offset, permutation->samples.size, data);
+		decoded = samples_decode(data, permutation->samples.size, permutation->compression, FALSE,
+			channels, rate, &frames);
+		free(data);
+	}
 
 	if (decoded && frames_conform(&frames, channels, playable_rate(sound)))
 	{

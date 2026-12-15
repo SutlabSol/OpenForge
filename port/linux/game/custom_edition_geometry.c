@@ -35,6 +35,11 @@ Edition vertices (docs/custom_edition_caches.md).
 #include "custom_edition_cache.h"
 #include "model_geometry_types.h"
 #include "mods.h"
+#include "ocem_profile.h"
+#include "ocem_format.h"
+#include "ocem_model.h"
+#include "ocem_tag_ext.h"
+#include "ocem_cache.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -279,6 +284,91 @@ static long part_nodes_used(
 	return count;
 }
 
+static boolean omdl_decode_part_to_uncompressed(
+	struct ocem_model_table const *omdl,
+	struct ocem_model_part_desc const *desc,
+	struct model_vertex_uncompressed *out_verts,
+	word *out_strip)
+{
+	struct ocem_decoded_model_vertex *decoded;
+	uint32_t i;
+
+	if (!omdl || !desc || !out_verts || !out_strip)
+		return FALSE;
+	decoded = (struct ocem_decoded_model_vertex *)malloc(
+		(size_t)desc->vertex_count * sizeof(*decoded) + 1U);
+	if (!decoded)
+		return FALSE;
+	if (!ocem_model_decode_part_vertices(omdl, desc, decoded) ||
+		!ocem_model_decode_part_indices(omdl, desc, out_strip))
+	{
+		free(decoded);
+		return FALSE;
+	}
+	for (i = 0U; i < desc->vertex_count; i++)
+	{
+		out_verts[i].position.x = decoded[i].position[0];
+		out_verts[i].position.y = decoded[i].position[1];
+		out_verts[i].position.z = decoded[i].position[2];
+		out_verts[i].normal.i = decoded[i].normal[0];
+		out_verts[i].normal.j = decoded[i].normal[1];
+		out_verts[i].normal.k = decoded[i].normal[2];
+		out_verts[i].binormal.i = decoded[i].binormal[0];
+		out_verts[i].binormal.j = decoded[i].binormal[1];
+		out_verts[i].binormal.k = decoded[i].binormal[2];
+		out_verts[i].tangent.i = decoded[i].tangent[0];
+		out_verts[i].tangent.j = decoded[i].tangent[1];
+		out_verts[i].tangent.k = decoded[i].tangent[2];
+		out_verts[i].texcoord.x = decoded[i].texcoord[0];
+		out_verts[i].texcoord.y = decoded[i].texcoord[1];
+		out_verts[i].nodes[0] = (short)decoded[i].nodes[0];
+		out_verts[i].nodes[1] = (short)decoded[i].nodes[1];
+		out_verts[i].node_weights[0] = decoded[i].node_weights[0];
+		out_verts[i].node_weights[1] = decoded[i].node_weights[1];
+	}
+	free(decoded);
+	return TRUE;
+}
+
+static boolean omdl_apply_rig_palette_to_part(
+	int32_t tag_index,
+	long geometry_index,
+	long part_index,
+	struct custom_edition_model_part *part_copy)
+{
+	struct ocem_tag_ext_table const *ext_table = ocem_active_tag_ext_table();
+	struct ocem_tag_ext_record_view const *rig_rec;
+	uint16_t rig_nodes[OCEM_MAX_MODEL_NODES_EXT];
+	uint16_t rig_count = 0U;
+	uint16_t k;
+
+	if (!ext_table || !part_copy || part_copy->local_node_count > 0)
+		return FALSE;
+	rig_rec = ocem_tag_ext_find(ext_table, (uint32_t)tag_index, OCEM_EXT_TYPE_MODEL_RIG);
+	if (!rig_rec ||
+		!ocem_tag_ext_find_model_rig_palette(
+			ext_table,
+			rig_rec,
+			(uint16_t)geometry_index,
+			(uint16_t)part_index,
+			rig_nodes,
+			OCEM_MAX_MODEL_NODES_EXT,
+			&rig_count) ||
+		rig_count == 0U ||
+		rig_count > MAXIMUM_NODES_PER_MODEL_GEOMETRY_PART)
+	{
+		return FALSE;
+	}
+	part_copy->local_node_count = (byte)rig_count;
+	for (k = 0U; k < rig_count; k++)
+	{
+		if (rig_nodes[k] > 255U)
+			return FALSE;
+		part_copy->local_node_indices[k] = (byte)rig_nodes[k];
+	}
+	return TRUE;
+}
+
 /* Halo PC skins a model's nodes all at once; this build's renderer at most
 RASTERIZER_MAXIMUM_NODES_PER_MODEL - 1, so a model of more is drawn a part's
 own nodes at a time (local nodes). A model of more whose parts have none is
@@ -310,11 +400,15 @@ static boolean model_local_nodes_make(
 					&geometry->parts,
 					part_index,
 					struct custom_edition_model_part);
-				struct model_vertex_uncompressed *vertices =
-					(struct model_vertex_uncompressed *)(model_data + part->vertex_offset);
+				struct model_vertex_uncompressed *vertices;
 				byte nodes[MAXIMUM_NODES_PER_MODEL_GEOMETRY_PART];
-				long count = part_nodes_used(model, part, vertices, nodes);
+				long count;
 				long vertex_index;
+
+				if ((part->flags & OCEM_MODEL_PART_FLAG_OMDL) != 0UL)
+					return FALSE;
+				vertices = (struct model_vertex_uncompressed *)(model_data + part->vertex_offset);
+				count = part_nodes_used(model, part, vertices, nodes);
 
 				if (count == NONE)
 					return FALSE;
@@ -421,11 +515,13 @@ renderer skins at once must have local nodes (each part few enough). Adds
 what its parts need to `totals`. */
 static boolean custom_edition_model_verify(
 	struct model const *model,
+	int32_t tag_index,
 	char const *name,
 	struct custom_edition_load_report const *report,
 	byte const *model_data,
 	struct model_geometry_totals *totals)
 {
+	struct ocem_model_table const *omdl = ocem_active_model_table();
 	long geometry_index;
 
 	if (model->nodes.count < 1 || model->nodes.count > MAXIMUM_NODES_PER_MODEL ||
@@ -454,13 +550,54 @@ static boolean custom_edition_model_verify(
 				&geometry->parts,
 				part_index,
 				struct custom_edition_model_part);
+			boolean part_ok;
 
-			if (!custom_edition_model_part_verify(
-				model,
-				part,
-				geometry->parts.count,
-				(struct model_vertex_uncompressed const *)(model_data + part->vertex_offset),
-				(word const *)(model_data + report->model_index_data_offset + part->strip_offset)))
+			if ((part->flags & OCEM_MODEL_PART_FLAG_OMDL) != 0UL)
+			{
+				struct custom_edition_model_part part_copy = *part;
+				struct ocem_model_part_desc const *desc = omdl ?
+					ocem_model_find_part(omdl, (uint32_t)tag_index, (uint16_t)geometry_index, (uint16_t)part_index) : NULL;
+				struct model_vertex_uncompressed *tmp_verts;
+				word *tmp_strip;
+
+				if (!desc ||
+					desc->vertex_count != (uint32_t)part->vertex_count ||
+					desc->index_count != (uint32_t)part->strip_triangle_count + 2U)
+				{
+					error(
+						_error_silent,
+						"custom edition: missing or mismatched OMDL part %ld of geometry %ld of model '%s'",
+						part_index,
+						geometry_index,
+						name);
+					return FALSE;
+				}
+				if (TEST_FLAG(model->flags, _gbxmodel_parts_have_local_nodes_bit) && part_copy.local_node_count == 0)
+					omdl_apply_rig_palette_to_part(tag_index, geometry_index, part_index, &part_copy);
+				tmp_verts = (struct model_vertex_uncompressed *)malloc(
+					(size_t)desc->vertex_count * sizeof(*tmp_verts) + 1U);
+				tmp_strip = (word *)malloc((size_t)desc->index_count * sizeof(*tmp_strip) + 1U);
+				if (!tmp_verts || !tmp_strip || !omdl_decode_part_to_uncompressed(omdl, desc, tmp_verts, tmp_strip))
+				{
+					if (tmp_verts) free(tmp_verts);
+					if (tmp_strip) free(tmp_strip);
+					return FALSE;
+				}
+				part_ok = custom_edition_model_part_verify(model, &part_copy, geometry->parts.count, tmp_verts, tmp_strip);
+				free(tmp_verts);
+				free(tmp_strip);
+			}
+			else
+			{
+				part_ok = custom_edition_model_part_verify(
+					model,
+					part,
+					geometry->parts.count,
+					(struct model_vertex_uncompressed const *)(model_data + part->vertex_offset),
+					(word const *)(model_data + report->model_index_data_offset + part->strip_offset));
+			}
+
+			if (!part_ok)
 			{
 				error(
 					_error_silent,
@@ -551,7 +688,7 @@ static boolean custom_edition_model_part_convert(
 		source->vertex_count * uncompressed_vertex_size);
 	csmemcpy(strip, source_strip, strip_index_count * sizeof(*strip));
 
-	part->flags = source->flags & ~FLAG(_model_geometry_part_local_nodes_bit);
+	part->flags = source->flags & ~(FLAG(_model_geometry_part_local_nodes_bit) | OCEM_MODEL_PART_FLAG_OMDL);
 	part->shader_index = source->shader_index;
 	part->previous_part_index = source->previous_part_index;
 	part->next_part_index = source->next_part_index;
@@ -586,6 +723,7 @@ Custom Edition's size to this build's in place, and records them in the
 globals; the geometry goes to `*vertices` and `*strips`, which advance. */
 static boolean custom_edition_model_convert(
 	struct model *model,
+	int32_t tag_index,
 	struct custom_edition_load_report const *report,
 	byte const *model_data,
 	struct model_vertex_uncompressed *scratch,
@@ -593,6 +731,7 @@ static boolean custom_edition_model_convert(
 	word **strips)
 {
 	struct custom_edition_geometry_globals *globals = &custom_edition_geometry_globals;
+	struct ocem_model_table const *omdl = ocem_active_model_table();
 	boolean local_nodes = TEST_FLAG(model->flags, _gbxmodel_parts_have_local_nodes_bit);
 	/* (the renderer skins with the model's nodes, or a part's own when the
 	model has more than it skins at once) */
@@ -619,8 +758,11 @@ static boolean custom_edition_model_convert(
 				&geometry->parts,
 				part_index,
 				struct model_geometry_part);
+			boolean conv_ok;
 
 			globals->model_parts[globals->model_part_count++] = part;
+			if ((source.flags & OCEM_MODEL_PART_FLAG_OMDL) != 0UL && local_nodes && source.local_node_count == 0)
+				omdl_apply_rig_palette_to_part(tag_index, geometry_index, part_index, &source);
 			/* a part with local nodes names its centroid's nodes among them
 			too, and the renderer places a transparent part by them */
 			if (local_nodes)
@@ -628,15 +770,53 @@ static boolean custom_edition_model_convert(
 				source.centroid_primary_node_index = part_model_node(&source, source.centroid_primary_node_index);
 				source.centroid_secondary_node_index = part_model_node(&source, source.centroid_secondary_node_index);
 			}
-			if (!custom_edition_model_part_convert(
-				part,
-				&source,
-				local_nodes && !part_palettes,
-				(struct model_vertex_uncompressed const *)(model_data + source.vertex_offset),
-				(word const *)(model_data + report->model_index_data_offset + source.strip_offset),
-				scratch,
-				*vertices,
-				*strips))
+			if ((source.flags & OCEM_MODEL_PART_FLAG_OMDL) != 0UL)
+			{
+				struct ocem_model_part_desc const *desc = omdl ?
+					ocem_model_find_part(omdl, (uint32_t)tag_index, (uint16_t)geometry_index, (uint16_t)part_index) : NULL;
+				struct model_vertex_uncompressed *tmp_verts;
+				word *tmp_strip;
+
+				if (!desc ||
+					desc->vertex_count != (uint32_t)source.vertex_count ||
+					desc->index_count != (uint32_t)source.strip_triangle_count + 2U)
+				{
+					return FALSE;
+				}
+				tmp_verts = (struct model_vertex_uncompressed *)malloc(
+					(size_t)desc->vertex_count * sizeof(*tmp_verts) + 1U);
+				tmp_strip = (word *)malloc((size_t)desc->index_count * sizeof(*tmp_strip) + 1U);
+				if (!tmp_verts || !tmp_strip || !omdl_decode_part_to_uncompressed(omdl, desc, tmp_verts, tmp_strip))
+				{
+					if (tmp_verts) free(tmp_verts);
+					if (tmp_strip) free(tmp_strip);
+					return FALSE;
+				}
+				conv_ok = custom_edition_model_part_convert(
+					part,
+					&source,
+					local_nodes && !part_palettes,
+					tmp_verts,
+					tmp_strip,
+					scratch,
+					*vertices,
+					*strips);
+				free(tmp_verts);
+				free(tmp_strip);
+			}
+			else
+			{
+				conv_ok = custom_edition_model_part_convert(
+					part,
+					&source,
+					local_nodes && !part_palettes,
+					(struct model_vertex_uncompressed const *)(model_data + source.vertex_offset),
+					(word const *)(model_data + report->model_index_data_offset + source.strip_offset),
+					scratch,
+					*vertices,
+					*strips);
+			}
+			if (!conv_ok)
 			{
 				return FALSE;
 			}
@@ -810,6 +990,7 @@ boolean custom_edition_models_convert(
 		custom_edition_model_part_shaders_bound(model, custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index));
 		if (!custom_edition_model_verify(
 			model,
+			tag_index,
 			custom_edition_cache_tag_name(tag_cache, loaded_bytes, tag_index),
 			report,
 			model_data,
@@ -840,7 +1021,7 @@ boolean custom_edition_models_convert(
 	while (success &&
 		(model = custom_edition_cache_tag_next(tag_cache, loaded_bytes, GBXMODEL_GROUP_TAG, sizeof(*model), &tag_index)) != NULL)
 	{
-		success = custom_edition_model_convert(model, report, model_data, scratch, &vertices, &strips);
+		success = custom_edition_model_convert(model, tag_index, report, model_data, scratch, &vertices, &strips);
 		if (!success)
 		{
 			error(
@@ -951,6 +1132,13 @@ boolean custom_edition_structure_bsp_load(
 			long vertex_count = material->vertices.count;
 			long lightmap_vertex_count = material->lightmap_vertices.count;
 
+			if (ocem_active_is_open() &&
+				(ocem_active_feature_flags() & OCEM_FLAG_STRIPPED_BSP) != 0U &&
+				material->uncompressed_vertex_data.size == 0)
+			{
+				vertex_count = 0;
+				lightmap_vertex_count = 0;
+			}
 			csmemset(&material->vertices, 0, sizeof(material->vertices));
 			csmemset(&material->lightmap_vertices, 0, sizeof(material->lightmap_vertices));
 			material->vertices.type = _rasterizer_vertex_type_environment_compressed;
@@ -1026,6 +1214,7 @@ void custom_edition_structure_bsp_unload(
 {
 	struct custom_edition_geometry_globals *globals = &custom_edition_geometry_globals;
 
+	ocem_active_unload_bsp();
 	if (globals->structure_bsp)
 	{
 		structure_bsp_buffers_release(globals->structure_bsp);

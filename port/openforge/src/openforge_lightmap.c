@@ -44,7 +44,7 @@
 extern uint32_t openforge_cb_active_tag_base(void);
 extern int openforge_cb_active_is_mcc(void);
 #define OF_CE_TAG_BASE openforge_cb_active_tag_base()
-#define OF_LM_MAX_PAGES 256
+#define OF_LM_MAX_PAGES 512
 
 /* From port/linux/src/xgpu.h */
 extern void xgpu_texture_cache_invalidate_address(void const *address);

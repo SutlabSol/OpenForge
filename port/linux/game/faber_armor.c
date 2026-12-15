@@ -709,7 +709,13 @@ void faber_armor_load_profile_line(char const *line)
 {
 	struct faber_armor_loadout parsed;
 
-	faber_armor_initialize();
+	if (!line || strncmp(line, "ARMOR:", 6) != 0)
+		return;
+	if (!s_armor_initialized)
+	{
+		reset_loadout_defaults(&s_profile_loadout);
+		s_armor_initialized = TRUE;
+	}
 	if (!parse_armor_line_to_struct(line, &parsed))
 		return;
 	s_profile_loadout = parsed;
@@ -722,11 +728,21 @@ void faber_armor_load_profile_line(char const *line)
 	}
 }
 
+static size_t append_clamped(size_t pos, size_t cap, int written)
+{
+	if (written <= 0 || pos >= cap)
+		return (pos < cap) ? pos : (cap > 0 ? cap - 1 : 0);
+	if ((size_t)written >= cap - pos)
+		return cap - 1;
+	return pos + (size_t)written;
+}
+
 size_t faber_armor_append_profile_line(char *buf, size_t pos, size_t cap)
 {
+	int n;
 	if (!buf || pos >= cap)
 		return pos;
-	return pos + (size_t)snprintf(
+	n = snprintf(
 		buf + pos,
 		cap - pos,
 		"ARMOR:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d\n",
@@ -744,14 +760,16 @@ size_t faber_armor_append_profile_line(char *buf, size_t pos, size_t cap)
 		(int)s_profile_loadout.region_perms[5],
 		(int)s_profile_loadout.region_perms[6],
 		(int)s_profile_loadout.region_perms[7]);
+	return append_clamped(pos, cap, n);
 }
 
 size_t faber_armor_append_json(struct faber_armor_loadout const *lo, char *buf, size_t pos, size_t cap)
 {
 	struct faber_armor_loadout const *a = lo ? lo : &s_profile_loadout;
+	int n;
 	if (!buf || pos >= cap)
 		return pos;
-	return pos + (size_t)snprintf(
+	n = snprintf(
 		buf + pos,
 		cap - pos,
 		"  \"armor_loadout\": {\n"
@@ -769,6 +787,7 @@ size_t faber_armor_append_json(struct faber_armor_loadout const *lo, char *buf, 
 		(int)a->region_perms[2], (int)a->region_perms[3],
 		(int)a->region_perms[4], (int)a->region_perms[5],
 		(int)a->region_perms[6], (int)a->region_perms[7]);
+	return append_clamped(pos, cap, n);
 }
 
 /* ---------- Remote peer cosmetics cache */

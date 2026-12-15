@@ -27,6 +27,8 @@ against the file or buffer it refers to before it is used.
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../include/ocem_profile.h"
+
 /* ---------- constants */
 
 #define CACHE_FILE_HEADER_BYTES 0x800
@@ -35,21 +37,23 @@ against the file or buffer it refers to before it is used.
 
 #define CACHE_FILE_VERSION_XBOX 5
 #define CACHE_FILE_VERSION_CUSTOM_EDITION 609
+#define CACHE_FILE_VERSION_OCEM 0x4F430261L
+#define CACHE_FILE_VERSION_CHIMERA_ZSTD 0x861A0261L
 
-/* Halo PC and Custom Edition keep tag data at a fixed address, as the Xbox
+/* Stock Halo PC and Custom Edition keep tag data at a fixed address, as the Xbox
 does at 0x803A6000: 0x40440000, above a 0x440000-byte game state at
 0x40000000, with 23 MB of room (OpenSauce cache_constants.hpp). Every map
-examined puts its structure BSPs at the top of that room. */
+examined puts its structure BSPs at the top of that room. OCEM containers scale
+the reservation by profile via OCEM_TAG_CACHE_BYTES. */
+#define STOCK_CUSTOM_EDITION_TAG_CACHE_BYTES 0x01700000UL
 #define CUSTOM_EDITION_TAG_CACHE_ADDRESS 0x40440000UL
-#define CUSTOM_EDITION_TAG_CACHE_BYTES 0x01700000UL
+#define CUSTOM_EDITION_TAG_CACHE_BYTES OCEM_TAG_CACHE_BYTES
 
 /* Computed on the loaded CE weapon HUD number element (runtime_flags). */
 #define CUSTOM_EDITION_HUD_HALF_DIGIT_ADVANCE 0x0002
 /* the largest map: Halo PC's were 384 MiB, and Invader builds larger ones
-that Chimera runs. This build reads a map by its offsets, so the map need
-only fit before the sounds it decodes in the combined offset space
-(custom_edition_cache.c) */
-#define CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES 0x30000000UL
+that Chimera runs; OCEMU supports up to 1024 MiB local containers. */
+#define CUSTOM_EDITION_CACHE_FILE_MAXIMUM_BYTES ((uint32_t)OCEM_CACHE_FILE_MAX_BYTES)
 
 enum cache_file_format
 {
@@ -61,6 +65,7 @@ enum cache_file_format
 	_cache_file_format_other_cache,
 	_cache_file_format_custom_edition_cache,
 	_cache_file_format_resource_map,
+	_cache_file_format_ocem_cache,
 
 	NUMBER_OF_CACHE_FILE_FORMATS
 };
@@ -142,6 +147,7 @@ enum cache_file_status
 	_cache_file_status_bad_resource_layout,
 	_cache_file_status_bad_resource_data_range,
 	_cache_file_status_tag_cache_overflow,
+	_cache_file_status_unsupported_profile,
 
 	NUMBER_OF_CACHE_FILE_STATUSES
 };
@@ -152,7 +158,7 @@ enum cache_file_status
 every byte was read. */
 typedef int (*cache_file_read_proc)(
 	void *context,
-	uint32_t offset,
+	uint64_t offset,
 	uint32_t size,
 	void *buffer);
 
@@ -160,13 +166,13 @@ struct cache_file_source
 {
 	void *context;
 	cache_file_read_proc read;
-	uint32_t size;
+	uint64_t size;
 };
 
 struct cache_file_identity
 {
 	enum cache_file_format format;
-	uint32_t file_size;
+	uint64_t file_size;
 
 	/* cache files */
 	int32_t version;
@@ -175,6 +181,8 @@ struct cache_file_identity
 	uint32_t tag_data_offset;
 	uint32_t tag_data_size;
 	int16_t scenario_type;
+	uint16_t ocem_min_profile;
+	uint32_t ocem_feature_flags;
 	uint32_t checksum;
 	char name[CACHE_FILE_STRING_BYTES];
 	char build[CACHE_FILE_STRING_BYTES];
@@ -463,6 +471,11 @@ void *custom_edition_cache_tag_get(
 	uint32_t handle,
 	uint32_t group_tag,
 	uint32_t definition_bytes);
+
+void *custom_edition_cache_shader_at_index(
+	uint8_t *tag_cache,
+	uint32_t loaded_bytes,
+	uint32_t tag_index_or_handle);
 
 /* The element `element_index` of `element_bytes` bytes of the tag block at
 `block`, in a tag of a tag cache custom_edition_cache_load filled, or NULL

@@ -125,6 +125,7 @@ symbols in this file:
 #include "rasterizer/xbox/rasterizer_xbox_models.h"
 #include "held_weapon_lighting.h" /* port: port/linux/game/held_weapon_lighting.c */
 #include "modern_shadows.h" /* port: receiver-specific shadow maps */
+#include "ocem_pbr.h" /* port: port/linux/game/ocem_pbr.c */
 #include "view_fov.h" /* port: port/linux/game/view_fov.c */
 
 /* ---------- constants */
@@ -1218,6 +1219,8 @@ void rasterizer_model_draw_environment_shader(
 			1,
 			shader_environment->environment.diffuse.base_map.index,
 			shader_permutation_index);
+		if (ocem_pbr_has_active_shaders()) /* port: OCEM v2 SHADER_PBR albedo override */
+			ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_ALBEDO, 0);
 		IDirect3DDevice8_SetTextureStageState(
 			global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(
@@ -1235,6 +1238,8 @@ void rasterizer_model_draw_environment_shader(
 			2,
 			shader_environment->environment.diffuse.primary_detail_map.index,
 			shader_permutation_index);
+		if (ocem_pbr_has_active_shaders()) /* port: OCEM v2 SHADER_PBR detail override */
+			ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_DETAIL, 1);
 		IDirect3DDevice8_SetTextureStageState(
 			global_d3d_device, 1, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 		IDirect3DDevice8_SetTextureStageState(
@@ -1875,6 +1880,8 @@ void _rasterizer_model_draw(
 					1,
 					shader_model->model.base_map.index,
 					shader_permutation_index);
+				if (ocem_pbr_has_active_shaders()) /* port: OCEM v2 SHADER_PBR albedo override */
+					ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_ALBEDO, 0);
 				IDirect3DDevice8_SetTextureStageState(
 					global_d3d_device, 0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 				IDirect3DDevice8_SetTextureStageState(
@@ -1892,6 +1899,8 @@ void _rasterizer_model_draw(
 					2,
 					shader_model->model.detail_map.index,
 					shader_permutation_index);
+				if (ocem_pbr_has_active_shaders()) /* port: OCEM v2 SHADER_PBR detail override */
+					ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_DETAIL, 1);
 				IDirect3DDevice8_SetTextureStageState(
 					global_d3d_device, 1, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 				IDirect3DDevice8_SetTextureStageState(
@@ -1909,6 +1918,11 @@ void _rasterizer_model_draw(
 					1,
 					shader_model->model.multipurpose_map.index,
 					shader_permutation_index);
+				if (ocem_pbr_has_active_shaders()) /* port: OCEM v2 SHADER_PBR ORM/specular override */
+				{
+					if (!ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_ORM, 2))
+						ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_SPECULAR, 2);
+				}
 				SetTextureStageStateSmart(
 					2, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
 				SetTextureStageStateSmart(
@@ -2144,6 +2158,18 @@ void _rasterizer_model_draw(
 				parallel.blue =
 					shader_model->model.parallel_tint_color.blue*
 					local_parameters->lighting.reflection_tint_color.blue;
+				/* port: OCEM v2 SHADER_PBR soso diffuse/self-illum/reflection modulation */
+				if (ocem_pbr_has_active_shaders())
+				{
+					ocem_pbr_apply_model_shader(
+						shader,
+						(boolean)(shader_model->model.reflection_cube_map.index != NONE),
+						reflection_fraction,
+						&diffuse_change_color,
+						&self_illumination_color,
+						&perpendicular,
+						&parallel);
+				}
 #ifdef OPENFORGE_BUILD
 				/* port: purely visual local player custom FaberOnline weapon/armor skin & visor tint */
 				openforge_cosmetics_apply_local_model_skin(

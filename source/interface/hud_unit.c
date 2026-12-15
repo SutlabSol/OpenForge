@@ -916,8 +916,12 @@ void hud_render_unit_interface(
 			{
 				struct unit_hud_interface_definition *hud_definition =
 					unit_hud_interface_definition_get(unit_hud_indices[unit_count]);
+				/* port: hide stock shield/health bar frames in Forge Monitor mode; keep radar visible */
+				boolean hide_monitor_unit_bars =
+					local_player_index == 0 && openforge_monitor_mode_active();
 
-				if (hud_definition->background.interface_bitmap.index != NONE)
+				if (!hide_monitor_unit_bars &&
+					hud_definition->background.interface_bitmap.index != NONE)
 				{
 					short draw_flags = 0;
 
@@ -937,7 +941,8 @@ void hud_render_unit_interface(
 						NONE);
 				}
 
-				if (game_engine_has_shield(player_index) &&
+				if (!hide_monitor_unit_bars &&
+					game_engine_has_shield(player_index) &&
 					!TEST_FLAG(
 						unit_hud_globals->script_flags,
 						_hud_panel_shield_dont_show_bit))
@@ -1057,7 +1062,8 @@ void hud_render_unit_interface(
 					}
 				}
 
-				if (!TEST_FLAG(
+				if (!hide_monitor_unit_bars &&
+					!TEST_FLAG(
 					unit_hud_globals->script_flags,
 					_hud_panel_health_dont_show_bit))
 				{

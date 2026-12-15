@@ -2398,12 +2398,12 @@ void forge_runtime_init(void)
 	forge_snap_points_load_all();
 }
 
-/* ============================================================================
+/*
  * NATIVE XBOX MAP TAG LOADER & .OCETAGS CUSTOM TAG LOADER
  * Default tags are loaded natively from Xbox maps (using OpenCE's exact tag
  * schema & hardware vertex/triangle/texture registration).
  * Extra custom tags are loaded natively from .ocetags in custom_tags/.
- * ============================================================================ */
+*/
 
 #define FORGE_MAX_HW_PARTS       48
 #define FORGE_MAX_DYNAMIC_TAGS   256
@@ -4275,6 +4275,15 @@ static void xbox_collect_schema_dependencies(
 							xbox_visit_tag_index(cl, ref_idx & 0xFFFF);
 					}
 				}
+				else if (field->type == _tag_schema_tag_index)
+				{
+					if (f_off + 4u <= elem_off + elem_size)
+					{
+						int32_t ref_idx = *(int32_t const *)(cl->tag_buf + f_off);
+						if (ref_idx != -1 && (ref_idx & 0xFFFF) < cl->tag_count)
+							xbox_visit_tag_index(cl, ref_idx & 0xFFFF);
+					}
+				}
 			}
 		}
 	}
@@ -5840,7 +5849,7 @@ static long load_native_ce_or_mcc_tag_from_file(
 					for (k = 0; k < cnt && elems; k++)
 					{
 						uint8_t *el = elems + (size_t)k * 0xB4u + 0x24u;
-						uint8_t mflags = el[0x4Cu];
+						uint8_t mflags = el[0x44u];
 						unsigned m_use = (source_format == _openforge_fmt_mcc_v13 && (mflags & 0x20u))
 							? OF_MCC_CH_ORDINARY
 							: OF_MCC_CH_HUD_METER;
@@ -5867,7 +5876,7 @@ static long load_native_ce_or_mcc_tag_from_file(
 					for (n = 0; n < (int)(sizeof(s_met_offs) / sizeof(s_met_offs[0])); n++)
 					{
 						uint8_t *el = rb + s_met_offs[n];
-						uint8_t mflags = el[0x4Cu];
+						uint8_t mflags = el[0x44u];
 						unsigned m_use = (source_format == _openforge_fmt_mcc_v13 && (mflags & 0x20u))
 							? OF_MCC_CH_ORDINARY
 							: OF_MCC_CH_HUD_METER;
@@ -5882,7 +5891,7 @@ static long load_native_ce_or_mcc_tag_from_file(
 					for (k = 0; k < cnt && elems; k++)
 					{
 						uint8_t *am = elems + (size_t)k * 0x144u;
-						uint8_t mflags = am[0x7Cu + 0x4Cu];
+						uint8_t mflags = am[0x7Cu + 0x44u];
 						unsigned m_use = (source_format == _openforge_fmt_mcc_v13 && (mflags & 0x20u))
 							? OF_MCC_CH_ORDINARY
 							: OF_MCC_CH_HUD_METER;
@@ -6020,7 +6029,6 @@ static long load_native_ce_or_mcc_tag_from_file(
 				}
 			}
 		}
-		free(bitm_jobs);
 	}
 
 	for (i = 0; i < cl.order_count; i++)
@@ -6069,7 +6077,7 @@ static long load_native_ce_or_mcc_tag_from_file(
 						if (sbuf)
 						{
 							if (source_format == _openforge_fmt_mcc_v13)
-								read_ok = mcc_forge_browser_read_media(mcc_rt, 1, tname, (unsigned long)pm_i, is_ext,
+								read_ok = mcc_forge_browser_read_sound_media(mcc_rt, tname, (unsigned long)pr_i, (unsigned long)pm_i, is_ext,
 									(unsigned long)perm->samples.file_offset, (unsigned long)perm->samples.size, sbuf);
 							else if (is_ext)
 							{
@@ -6096,6 +6104,10 @@ static long load_native_ce_or_mcc_tag_from_file(
 							free(sbuf);
 							perm->samples.size = 0;
 						}
+					}
+					else
+					{
+						perm->samples.size = 0;
 					}
 				}
 			}
@@ -6132,7 +6144,11 @@ static long load_native_ce_or_mcc_tag_from_file(
 					continue;
 				new_parts = (uint8_t *)forge_rt_track_alloc(calloc((size_t)part_cnt, 104u));
 				if (!new_parts)
+				{
+					*(int32_t *)(gptr + 36u) = 0;
+					*(void **)(gptr + 40u) = NULL;
 					continue;
+				}
 
 				for (p_idx = 0; p_idx < part_cnt; p_idx++)
 				{
@@ -6420,7 +6436,17 @@ static long load_native_ce_or_mcc_tag_from_file(
 			if (cl.cloned_roots[abs_idx] && grp == 'bitm')
 				of_mcc_hud_normalize_runtime_tag('bitm', cl.cloned_roots[abs_idx], tname, &lk);
 		}
+		if (bitm_jobs)
+		{
+			for (i = 0; i < bitm_job_count; i++)
+			{
+				struct rt_bitm_job const *jb = &bitm_jobs[i];
+				if (jb->bgrp && jb->usage != 0u)
+					of_mcc_hud_normalize_runtime_tag('bitm', (uint8_t *)jb->bgrp, jb->src_tag_name, &lk);
+			}
+		}
 	}
+	free(bitm_jobs);
 
 	root_handle = cl.runtime_handles[root_abs_idx];
 	if (root_handle != NONE &&
@@ -7268,7 +7294,7 @@ static long load_native_ocetags_package_from_json(
 		}
 
 		alloc_sz = (decoded_len > 4096u) ? (decoded_len + 256u) : 4096u;
-		pt->tag_buf = (uint8_t *)calloc(1, alloc_sz);
+		pt->tag_buf = (uint8_t *)forge_rt_track_alloc(calloc(1, alloc_sz));
 		if (!pt->tag_buf)
 		{
 			free(decoded);
@@ -7343,8 +7369,7 @@ static long load_native_ocetags_package_from_json(
 				tag_source_is_xbox = 1;
 			}
 
-			*(uint32_t *)(pt->tag_buf + 0x38u) = 0; /* clear processed_pixel_data.size */
-			*(void **)(pt->tag_buf + 0x44u) = NULL;
+			memset(pt->tag_buf + 0x30u, 0, 20u); /* clear bitmap_group.pixel_data (tag_data) */
 
 			/* Check if any shader_model ('soso') uses this bitmap as multipurpose_map (+0xBC + 12 = +0xC8)
 			 * without also using it as base_map (+0xB0), detail_map (+0xE8), or reflection_cube_map (+0x170) */
@@ -8069,9 +8094,9 @@ static long load_native_ocetags_package_from_json(
 				for (a = 0; a < anim_cnt; a++)
 				{
 					uint8_t *an = anim_base + (size_t)a * 180u;
-					int16_t nc = *(int16_t const *)(an + 0x3Au);
+					int16_t nc = *(int16_t const *)(an + 0x2Cu);
 					if (nc < 0 || nc > 64 || (node_cnt > 0 && nc > node_cnt))
-						*(int16_t *)(an + 0x3Au) = (int16_t)((node_cnt > 0 && node_cnt <= 64) ? node_cnt : 1);
+						*(int16_t *)(an + 0x2Cu) = (int16_t)((node_cnt > 0 && node_cnt <= 64) ? node_cnt : 1);
 				}
 			}
 		}
@@ -8547,7 +8572,7 @@ static long load_native_ocetags_package_runtime(
 													free(comp_buf);
 													free(json_buf);
 													fclose(fp);
-													CloseHandle(h);
+													FindClose(h);
 													return hdl;
 												}
 											}
@@ -8580,7 +8605,7 @@ static long load_native_ocetags_package_runtime(
 											{
 												free(json_buf);
 												fclose(fp);
-												CloseHandle(h);
+												FindClose(h);
 												return hdl;
 											}
 										}
@@ -8593,7 +8618,7 @@ static long load_native_ocetags_package_runtime(
 					}
 				}
 			} while (FindNextFileA(h, &fd));
-			CloseHandle(h);
+			FindClose(h);
 		}
 	}
 #else
@@ -9152,9 +9177,10 @@ void forge_trigger_save_map_action(void)
 	{
 		char const *cur = forge_get_active_map_name();
 		char const *slash = cur ? strrchr(cur, '\\') : NULL;
+		char const *raw;
 		if (!slash && cur)
 			slash = strrchr(cur, '/');
-		char const *raw = slash ? (slash + 1) : ((cur && cur[0]) ? cur : "custom");
+		raw = slash ? (slash + 1) : ((cur && cur[0]) ? cur : "custom");
 		if (mcc_cache_level_name() != NULL)
 			snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%.20s_forge", raw);
 		else
@@ -9283,6 +9309,38 @@ static int forge_host_move_replace_atomic(char const *src_path, char const *dst_
 #endif
 }
 
+static void forge_resolve_atomic_host_path(char const *path, char *out, size_t out_size)
+{
+	char norm[512];
+	char d_xbox[512];
+	size_t i;
+
+	if (!path || !out || out_size == 0)
+		return;
+	for (i = 0; path[i] && i + 1 < sizeof(norm); i++)
+		norm[i] = (path[i] == '\\') ? '/' : path[i];
+	norm[i] = '\0';
+
+	if ((norm[0] == 'd' || norm[0] == 'D' ||
+		 norm[0] == 'h' || norm[0] == 'H' ||
+		 norm[0] == 'z' || norm[0] == 'Z' ||
+		 norm[0] == 't' || norm[0] == 'T' ||
+		 norm[0] == 'u' || norm[0] == 'U') &&
+		norm[1] == ':' && norm[2] == '/')
+	{
+		platform_translate_path(path, out, (unsigned long)out_size);
+		return;
+	}
+	if (norm[0] == '/' ||
+		(((norm[0] >= 'A' && norm[0] <= 'Z') || (norm[0] >= 'a' && norm[0] <= 'z')) && norm[1] == ':'))
+	{
+		snprintf(out, out_size, "%s", norm);
+		return;
+	}
+	snprintf(d_xbox, sizeof(d_xbox), "d:\\%s", norm);
+	platform_translate_path(d_xbox, out, (unsigned long)out_size);
+}
+
 static int forge_atomic_write_txt_with_prev(
 	char const *txt_path,
 	char const *header,
@@ -9290,6 +9348,7 @@ static int forge_atomic_write_txt_with_prev(
 	char const *body,
 	size_t body_len)
 {
+	char host_txt[520];
 	char tmp_path[528];
 	char prev_path[528];
 	FILE *f;
@@ -9298,8 +9357,9 @@ static int forge_atomic_write_txt_with_prev(
 
 	if (!txt_path || !txt_path[0] || !header || !body)
 		return 0;
-	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", txt_path);
-	snprintf(prev_path, sizeof(prev_path), "%s.prev", txt_path);
+	forge_resolve_atomic_host_path(txt_path, host_txt, sizeof(host_txt));
+	snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", host_txt);
+	snprintf(prev_path, sizeof(prev_path), "%s.prev", host_txt);
 
 	f = fopen(tmp_path, "wb");
 	if (!f)
@@ -9318,7 +9378,7 @@ static int forge_atomic_write_txt_with_prev(
 		return 0;
 	}
 
-	f = fopen(txt_path, "rb");
+	f = fopen(host_txt, "rb");
 	if (f)
 	{
 		has_existing = 1;
@@ -9326,16 +9386,16 @@ static int forge_atomic_write_txt_with_prev(
 	}
 	if (has_existing)
 	{
-		if (forge_host_move_replace_atomic(txt_path, prev_path, 0) != 0)
+		if (forge_host_move_replace_atomic(host_txt, prev_path, 0) != 0)
 		{
 			remove(tmp_path);
 			return 0;
 		}
 	}
-	if (forge_host_move_replace_atomic(tmp_path, txt_path, 1) != 0)
+	if (forge_host_move_replace_atomic(tmp_path, host_txt, 1) != 0)
 	{
 		if (has_existing)
-			(void)forge_host_move_replace_atomic(prev_path, txt_path, 0);
+			(void)forge_host_move_replace_atomic(prev_path, host_txt, 0);
 		remove(tmp_path);
 		return 0;
 	}
@@ -10952,7 +11012,7 @@ long forge_level_baked_open(char const *scenario_name)
 			char scratch[1024];
 
 			port_tag_profiles_baked_scratch_path(scratch, sizeof(scratch));
-			if (!forge_file_part_copy(f, offset, size, scratch) || !port_tag_profiles_baked_unpack(scratch, id))
+			if (!f || !forge_file_part_copy(f, offset, size, scratch) || !port_tag_profiles_baked_unpack(scratch, id))
 				platform_log("Forge: the tags saved in %s cannot be read", scenario_name);
 			remove(scratch);
 		}
@@ -11181,15 +11241,16 @@ static void forge_saved_default_edits_apply(struct scenario *scen, char const *t
 	{
 		size_t block;
 		uint32_t size;
+		uint32_t group;
 	} const blocks[8] = {
-		{ offsetof(struct scenario, scenery), 72u },
-		{ offsetof(struct scenario, bipeds), 120u },
-		{ offsetof(struct scenario, vehicles), 120u },
-		{ offsetof(struct scenario, equipment), 40u },
-		{ offsetof(struct scenario, weapons), 92u },
-		{ offsetof(struct scenario, machines), 64u },
-		{ offsetof(struct scenario, controls), 64u },
-		{ offsetof(struct scenario, light_fixtures), 88u }
+		{ offsetof(struct scenario, scenery), 72u, 'scen' },
+		{ offsetof(struct scenario, bipeds), 120u, 'bipd' },
+		{ offsetof(struct scenario, vehicles), 120u, 'vehi' },
+		{ offsetof(struct scenario, equipment), 40u, 'eqip' },
+		{ offsetof(struct scenario, weapons), 92u, 'weap' },
+		{ offsetof(struct scenario, machines), 64u, 'mach' },
+		{ offsetof(struct scenario, controls), 64u, 'ctrl' },
+		{ offsetof(struct scenario, light_fixtures), 88u, 'lifi' }
 	};
 	char const *cur = text;
 	int line_index = 0, made = 0;
@@ -11202,92 +11263,97 @@ static void forge_saved_default_edits_apply(struct scenario *scen, char const *t
 	{
 		unsigned int grp = 0;
 		int deleted = 0;
-		float ox, oy, oz, nx, ny, nz, nyaw, npitch, nroll;
+		float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+		float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+		float nyaw = 0.0f, npitch = 0.0f, nroll = 0.0f;
 
-		if (!strncmp(cur, "DEFAULT_EDIT|", 13) &&
-			sscanf(cur + 13, "%u|%d|%f|%f|%f|%f|%f|%f|%f|%f|%f", &grp, &deleted, &ox, &oy, &oz, &nx, &ny, &nz, &nyaw,
-				&npitch, &nroll) != 11)
+		if (!strncmp(cur, "DEFAULT_EDIT|", 13))
 		{
-			line_index++;
-		}
-		else if (!strncmp(cur, "DEFAULT_EDIT|", 13))
-		{
-			uint8_t *best = NULL;
-			int best_netgame = 0;
-			float best_d2 = 36.0f;
-			size_t b;
-			long i;
-
-			for (b = 0; b < sizeof(blocks) / sizeof(blocks[0]); b++)
+			if (sscanf(cur + 13, "%u|%d|%f|%f|%f|%f|%f|%f|%f|%f|%f", &grp, &deleted, &ox, &oy, &oz, &nx, &ny, &nz, &nyaw,
+					&npitch, &nroll) == 11)
 			{
-				struct tag_block const *block = (struct tag_block const *)((uint8_t const *)scen + blocks[b].block);
+				uint8_t *best = NULL;
+				int best_netgame = 0;
+				float best_d2 = 36.0f;
+				size_t b;
+				long i;
 
-				for (i = 0; block->address && i < block->count; i++)
+				for (b = 0; b < sizeof(blocks) / sizeof(blocks[0]); b++)
 				{
-					uint8_t *element = (uint8_t *)block->address + (size_t)i * blocks[b].size;
-					struct scenario_object_datum const *placement = (struct scenario_object_datum const *)element;
-					float dx = placement->position.x - ox, dy = placement->position.y - oy, dz = placement->position.z - oz;
-					float d2 = dx * dx + dy * dy + dz * dz;
+					struct tag_block const *block = (struct tag_block const *)((uint8_t const *)scen + blocks[b].block);
 
-					if (placement->palette_entry_index >= 0 && d2 < best_d2)
+					if (grp != 0u && grp != blocks[b].group)
+						continue;
+					for (i = 0; block->address && i < block->count; i++)
 					{
-						best_d2 = d2;
-						best = element;
-						best_netgame = 0;
+						uint8_t *element = (uint8_t *)block->address + (size_t)i * blocks[b].size;
+						struct scenario_object_datum const *placement = (struct scenario_object_datum const *)element;
+						float dx = placement->position.x - ox, dy = placement->position.y - oy, dz = placement->position.z - oz;
+						float d2 = dx * dx + dy * dy + dz * dz;
+
+						if (placement->palette_entry_index >= 0 && d2 < best_d2)
+						{
+							best_d2 = d2;
+							best = element;
+							best_netgame = 0;
+						}
 					}
 				}
-			}
-			for (i = 0; scen->netgame_equipment.address && i < scen->netgame_equipment.count; i++)
-			{
-				struct scenario_netgame_equipment *equipment =
-					(struct scenario_netgame_equipment *)scen->netgame_equipment.address + i;
-				float dx = equipment->position.x - ox, dy = equipment->position.y - oy, dz = equipment->position.z - oz;
-				float d2 = dx * dx + dy * dy + dz * dz;
+				if (grp == 0u || grp == 'eqip' || grp == 'itmc')
+				{
+					for (i = 0; scen->netgame_equipment.address && i < scen->netgame_equipment.count; i++)
+					{
+						struct scenario_netgame_equipment *equipment =
+							(struct scenario_netgame_equipment *)scen->netgame_equipment.address + i;
+						float dx = equipment->position.x - ox, dy = equipment->position.y - oy, dz = equipment->position.z - oz;
+						float d2 = dx * dx + dy * dy + dz * dz;
 
-				if (equipment->item_collection.index != NONE && d2 <= best_d2)
-				{
-					best_d2 = d2;
-					best = (uint8_t *)equipment;
-					best_netgame = 1;
+						if (equipment->item_collection.index != NONE && d2 <= best_d2)
+						{
+							best_d2 = d2;
+							best = (uint8_t *)equipment;
+							best_netgame = 1;
+						}
+					}
 				}
-			}
-			if (best && !best_netgame)
-			{
-				struct scenario_object_datum *placement = (struct scenario_object_datum *)best;
+				if (best && !best_netgame)
+				{
+					struct scenario_object_datum *placement = (struct scenario_object_datum *)best;
 
-				if (deleted)
-					placement->palette_entry_index = NONE;
-				else
-				{
-					placement->position.x = nx;
-					placement->position.y = ny;
-					placement->position.z = nz;
-					placement->rotation.yaw = nyaw;
-					placement->rotation.pitch = npitch;
-					placement->rotation.roll = nroll;
+					if (deleted)
+						placement->palette_entry_index = NONE;
+					else
+					{
+						placement->position.x = nx;
+						placement->position.y = ny;
+						placement->position.z = nz;
+						placement->rotation.yaw = nyaw;
+						placement->rotation.pitch = npitch;
+						placement->rotation.roll = nroll;
+					}
 				}
-			}
-			else if (best)
-			{
-				struct scenario_netgame_equipment *equipment = (struct scenario_netgame_equipment *)best;
+				else if (best)
+				{
+					struct scenario_netgame_equipment *equipment = (struct scenario_netgame_equipment *)best;
 
-				if (deleted)
-				{
-					memset(equipment->game_type, 0, sizeof(equipment->game_type));
-					equipment->item_collection.index = NONE;
+					if (deleted)
+					{
+						memset(equipment->game_type, 0, sizeof(equipment->game_type));
+						equipment->item_collection.index = NONE;
+					}
+					else
+					{
+						equipment->position.x = nx;
+						equipment->position.y = ny;
+						equipment->position.z = nz;
+						equipment->facing = nyaw;
+					}
 				}
-				else
+				if (best)
 				{
-					equipment->position.x = nx;
-					equipment->position.y = ny;
-					equipment->position.z = nz;
-					equipment->facing = nyaw;
+					s_default_edit_in_scenario[line_index] = 1;
+					made++;
 				}
-			}
-			if (best)
-			{
-				s_default_edit_in_scenario[line_index] = 1;
-				made++;
 			}
 			line_index++;
 		}
@@ -11354,13 +11420,13 @@ static void forge_saved_markers_apply(char const *text)
 			int steam = -1;
 			unsigned int sgflags = 0;
 
+			memset(sp, 0, sizeof(*sp));
 			if (sscanf(cur + 6, "%f|%f|%f|%f|%d|%u", &sp->x, &sp->y, &sp->z, &sp->yaw, &steam, &sgflags) >= 5 &&
 				forge_valid_coord(sp->x) && forge_valid_coord(sp->y) && forge_valid_coord(sp->z) &&
 				forge_valid_angle(sp->yaw))
 			{
 				int smode = (sgflags & 1u) ? 1 : (sgflags & 2u) ? 2 : (sgflags & 4u) ? 3 :
 					(sgflags & 8u) ? 4 : (sgflags & 16u) ? 5 : 12;
-				memset(sp, 0, sizeof(*sp));
 				if (steam == 2)
 				{
 					sp->team_index = 2;
@@ -11577,7 +11643,9 @@ static void forge_SyncScenarioTagsWithLoadedMap(void)
 			s_catalog_origin = _forge_origin_map;
 			add_catalog_entry(grp, cat_id, 0, tpath,
 				grp == FORGE_GROUP_AI_SPAWN || forge_catalog_category_split(cat_id) ? "" : "[MAP]");
-			/* Dropped .ocetags packages & Loose HEK 'blam' tags folder auto-import */
+		}
+	}
+	/* Dropped .ocetags packages & Loose HEK 'blam' tags folder auto-import */
 	s_catalog_origin = _forge_origin_custom;
 	forge_scan_ocetags_folders_into_catalog();
 	{
@@ -11603,8 +11671,6 @@ static void forge_SyncScenarioTagsWithLoadedMap(void)
 	}
 
 	s_catalog_origin = _forge_origin_builtin;
-		}
-	}
 	forge_catalog_folders_rebuild();
 }
 
@@ -12210,11 +12276,11 @@ void forge_load_saved_map_state_if_present(char const *map_name)
 	}
 }
 
-/* ============================================================================
+/*
  * MONITOR ("characters\monitor\monitor") & NATIVE MODEL RENDERER
  * - Renders 343 Guilty Spark ("characters\monitor\monitor") and 3D Spawn Menu
  *   previews directly through OpenCE's native orig_render_model!
- * ============================================================================ */
+*/
 
 /* the next draw_native_object_model_at's colors and armor, as the tag's (not a
 real object's, which has its own): set by forge_model_look_use, gone once drawn */
@@ -12224,6 +12290,7 @@ static struct
 	float colors[4][3];
 	int colored[4];
 	short forced_shader;
+	int hide_plasma_shield;
 } s_model_look;
 
 static void forge_model_look_use(long object_definition, char const *actor_path)
@@ -12372,7 +12439,8 @@ static int draw_native_object_model_at(
 		}
 	}
 
-	function_values[0] = 1.0f;
+	/* Hide Sentinel energy shield (spla intensity_exponent_source = function_values[0]) without touching tags */
+	function_values[0] = (is_monitor >= 2 || (s_model_look.active && s_model_look.hide_plasma_shield)) ? 0.0f : 1.0f;
 	function_values[1] = 1.0f;
 	function_values[2] = 1.0f;
 	function_values[3] = 1.0f;
@@ -12412,6 +12480,7 @@ static int draw_native_object_model_at(
 		s_model_look.active ? s_model_look.forced_shader : 0,
 		is_preview ? (flags | (1u << 3)) /* _render_model_first_person_bit */ : flags);
 	s_model_look.active = 0;
+	s_model_look.hide_plasma_shield = 0;
 	return 1;
 }
 
@@ -12513,7 +12582,7 @@ static long get_or_create_translucent_marker_shader(int color_preset, int is_hig
 			pix[i] = argb;
 		bitmap_rebuild(bmp);
 
-		bgrp = (struct bitmap_group *)calloc(1, sizeof(struct bitmap_group));
+		bgrp = (struct bitmap_group *)forge_rt_track_alloc(calloc(1, sizeof(struct bitmap_group)));
 		if (!bgrp)
 			return NONE;
 		bgrp->bitmaps.count = 1;
@@ -12531,7 +12600,7 @@ static long get_or_create_translucent_marker_shader(int color_preset, int is_hig
 	if (!tmpl_ptr)
 		return NONE;
 
-	soso_def = (uint8_t *)calloc(1, 512);
+	soso_def = (uint8_t *)forge_rt_track_alloc(calloc(1, 512));
 	if (!soso_def)
 		return NONE;
 	memcpy(soso_def, tmpl_ptr, 440);
@@ -12656,6 +12725,8 @@ static void forge_markers_write_missing(char const *markers_dir)
 		offset += 8;
 		if (offset + packed_size > size)
 			break;
+		if (!name[0] || strstr(name, "..") != NULL || strchr(name, '/') != NULL || strchr(name, '\\') != NULL)
+			continue;
 		snprintf(mpath, sizeof(mpath), "%s/%s", markers_dir, name);
 		chk = fopen(mpath, "rb");
 		if (chk)
@@ -14109,7 +14180,7 @@ static int forge_ensure_sentinel_ocetags_extracted(void)
 
 static long forge_resolve_avatar_bipd(int avatar_id, int *out_effective_avatar)
 {
-	int want_sentinel = (avatar_id == _forge_avatar_sentinel || avatar_id == _forge_avatar_sentinel_major) ? 1 : 0;
+	int want_sentinel = (avatar_id == _forge_avatar_sentinel) ? 1 : 0;
 	uint32_t actual_grp = 'bipd';
 
 	if (want_sentinel)
@@ -14143,7 +14214,6 @@ char const *forge_monitor_avatar_name(int avatar_id)
 	switch (avatar_id)
 	{
 	case _forge_avatar_sentinel:       return "FORERUNNER SENTINEL";
-	case _forge_avatar_sentinel_major: return "SENTINEL MAJOR (GOLD)";
 	case _forge_avatar_guilty_spark:
 	default:                           return "343 GUILTY SPARK";
 	}
@@ -14163,7 +14233,7 @@ char const *forge_monitor_hud_mode_name(int hud_mode)
 
 int forge_monitor_avatar_is_available(int avatar_id)
 {
-	if (avatar_id == _forge_avatar_sentinel || avatar_id == _forge_avatar_sentinel_major)
+	if (avatar_id == _forge_avatar_sentinel)
 	{
 		if (s_sentinel_avail_cached >= 0)
 			return s_sentinel_avail_cached;
@@ -14178,7 +14248,7 @@ int forge_monitor_avatar_is_available(int avatar_id)
 
 char const *forge_monitor_avatar_donor_label(int avatar_id)
 {
-	if (avatar_id == _forge_avatar_sentinel || avatar_id == _forge_avatar_sentinel_major)
+	if (avatar_id == _forge_avatar_sentinel)
 	{
 		int i;
 		int is_dyn = 0;
@@ -14215,6 +14285,7 @@ static void forge_set_monitor_look_colors(int effective_avatar)
 {
 	memset(&s_model_look, 0, sizeof(s_model_look));
 	s_model_look.active = 1;
+	s_model_look.hide_plasma_shield = (effective_avatar == _forge_avatar_sentinel) ? 1 : 0;
 	s_model_look.colored[0] = 1;
 	s_model_look.colored[1] = 1;
 	s_model_look.colored[2] = 1;
@@ -14223,11 +14294,6 @@ static void forge_set_monitor_look_colors(int effective_avatar)
 	{
 		s_model_look.colors[0][0] = 0.78f; s_model_look.colors[0][1] = 0.80f; s_model_look.colors[0][2] = 0.84f;
 		s_model_look.colors[1][0] = 0.95f; s_model_look.colors[1][1] = 0.80f; s_model_look.colors[1][2] = 0.30f;
-	}
-	else if (effective_avatar == _forge_avatar_sentinel_major)
-	{
-		s_model_look.colors[0][0] = 1.0f; s_model_look.colors[0][1] = 0.76f; s_model_look.colors[0][2] = 0.16f;
-		s_model_look.colors[1][0] = 1.0f; s_model_look.colors[1][1] = 0.90f; s_model_look.colors[1][2] = 0.40f;
 	}
 	else
 	{
@@ -14436,7 +14502,16 @@ int forge_monitor_render_player_unit(long object_index, void const *lighting_ptr
 		return 1;
 
 	if (object_index == player_control_get_unit_index(0))
+	{
 		req_avatar = g_forge.monitor_avatar;
+	}
+	else
+	{
+		int p_abs = (int)((uint32_t)unit->unit.player_index & 0xFFFFu);
+		req_avatar = (p_abs >= 0 && p_abs < 128)
+			? (int)g_forge.player_monitor_avatar[p_abs]
+			: _forge_avatar_guilty_spark;
+	}
 	avatar_handle = forge_resolve_avatar_bipd(req_avatar, &eff_avatar);
 	if (avatar_handle == NONE)
 		return 0;
@@ -14525,15 +14600,13 @@ int forge_monitor_render_player_unit(long object_index, void const *lighting_ptr
 			&pos,
 			&fwd,
 			&up,
-			1,
+			eff_avatar + 1,
 			0,
 			flags);
 	}
 }
 
-/* =========================================================================
- * MANIFEST.BIN AND THE DONOR MAP .OCETAGS EXTRACTOR
- * ========================================================================= */
+/* MANIFEST.BIN AND THE DONOR MAP .OCETAGS EXTRACTOR */
 
 #define FORGE_MANIFEST_MAGIC 0x464E4D4Fu /* 'OMNF' */
 
@@ -14614,12 +14687,15 @@ struct forge_str_builder
 	char *buf;
 	size_t len;
 	size_t cap;
+	int failed;
 };
 
 static int fsb_append_bytes(struct forge_str_builder *sb, char const *s, size_t slen)
 {
 	if (!sb || !s || slen == 0)
 		return 1;
+	if (sb->failed)
+		return 0;
 	if (sb->len + slen + 1u > sb->cap)
 	{
 		size_t ncap = sb->cap ? sb->cap * 2u : 8192u;
@@ -14628,7 +14704,10 @@ static int fsb_append_bytes(struct forge_str_builder *sb, char const *s, size_t 
 			ncap *= 2u;
 		nb = (char *)realloc(sb->buf, ncap);
 		if (!nb)
+		{
+			sb->failed = 1;
 			return 0;
+		}
 		sb->buf = nb;
 		sb->cap = ncap;
 	}
@@ -15679,7 +15758,7 @@ int forge_extract_tag_from_donor_map_to_ocetags(
 	free(closure);
 	forge_donor_map_close(&ctx);
 
-	if (!sb.buf || sb.len < 32u)
+	if (sb.failed || !sb.buf || sb.len < 32u)
 	{
 		free(sb.buf);
 		return 0;
@@ -15856,9 +15935,7 @@ static void forge_fabb_rebase_schema(
 	}
 }
 
-/* =========================================================================
- * SNAP POINTS: PER TAG, AND THE BOX OF THE TAG'S MODEL THEIR PRESETS MEASURE
- * ========================================================================= */
+/* SNAP POINTS: PER TAG, AND THE BOX OF THE TAG'S MODEL THEIR PRESETS MEASURE */
 
 /* the box of the model of the tag being given snap points: the Tag Injector's
 preview's (forge_snap_points_bounds_set) or a stock tag's, read from its map

@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_TOOLS.C
  *
- * Phase 6: Symmetry Mode, Multi-Select & .oftpl Prefabs, and
+ * Symmetry Mode, Multi-Select & .oftpl Prefabs, and
  * Terrain-Conform Procedural Scatter Brush.
  */
 
@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <xtl.h>
+__declspec(dllimport) BOOL __stdcall FindClose(HANDLE);
 
 #undef fopen
 #undef fread
@@ -659,7 +660,7 @@ void openforge_tools_scan_prefabs(void)
 				s_prefab_count++;
 		}
 	} while (FindNextFileA(h, &fd));
-	CloseHandle(h);
+	FindClose(h);
 }
 
 int openforge_tools_prefab_count(void) { return s_prefab_count; }

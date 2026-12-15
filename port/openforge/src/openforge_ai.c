@@ -4987,6 +4987,27 @@ static void forge_ai_dropped_weapons_delete(void)
 
 /* (a map with no AI and no spawns has nothing to stop or start, but the AI
 still counts as held: the first spawn placed there shows its model at once) */
+void forge_ai_level_reset(void)
+{
+	free(s_built.randoms);
+	free(s_built.encounters);
+	free(s_built.squads);
+	free(s_built.locations);
+	free(s_built.palette);
+	free(s_built.firing_positions);
+	free(s_built.move_positions);
+	memset(&s_built, 0, sizeof(s_built));
+	free(s_saved.entries);
+	free(s_saved.actors);
+	memset(&s_saved, 0, sizeof(s_saved));
+	s_markers_scanned = 0;
+	s_ai_held = 0;
+	s_ai_units_placed_logged = 0;
+	s_held_scenario = NULL;
+	s_held_encounter_count = 0;
+	forge_ai_goals_reset();
+}
+
 void forge_ai_forge_mode_changed(int forge_mode)
 {
 	if (game_connection() == _game_connection_network_client || !forge_ai_map_editable())

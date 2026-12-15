@@ -26,10 +26,12 @@ Custom Edition tag window and initializes it after the page's settings.
 */
 
 #include "platform.h"
+#include "ocem_profile.h"
 #include "port_config.h"
 #include "../game/cache_file_formats.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -50,6 +52,8 @@ static unsigned long block_page_count[CONTIGUOUS_PAGE_COUNT];
 static BOOL arena_reserved = FALSE;
 static pthread_mutex_t arena_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *custom_edition_tag_cache = NULL;
+static unsigned long custom_edition_tag_cache_reserved_bytes = 0;
+static unsigned long custom_edition_tag_cache_committed_bytes = 0;
 
 static int protection_to_host(DWORD protect)
 {
@@ -93,45 +97,192 @@ static void contiguous_arena_reserve(void)
 #endif
 }
 
-/* The Custom Edition tag cache, reserved before anything else can map into
-it (its pages are backed as they are touched); only when Custom Edition maps
-may run, as it takes 23 MB of the address space. */
+/* Reserve the CE/OCEM tag cache window early before SDL delay-loads or ASLR
+places anything in 0x40440000..0x60440000. On PC UNLIMITED with
+OCEM_MCC_SHARED_WINDOW, hold it un-committed so zero RAM is used idle and
+MCC's 0x50000000 window can share it mutually exclusively. */
+#if OCEM_MCC_SHARED_WINDOW
+__attribute__((constructor(101)))
+static void custom_edition_tag_cache_reserve(void)
+{
+	void *wanted = (void *)CUSTOM_EDITION_TAG_CACHE_ADDRESS;
+	unsigned long target = CUSTOM_EDITION_TAG_CACHE_BYTES;
+	void *result;
+
+	result = mmap(wanted, target, PROT_NONE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	if (result != wanted)
+	{
+		if (result != MAP_FAILED)
+			munmap(result, target);
+		target = OCEM_TAG_CACHE_FALLBACK_BYTES;
+		result = mmap(wanted, target, PROT_NONE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	}
+	if (result == wanted)
+	{
+		custom_edition_tag_cache = result;
+		custom_edition_tag_cache_reserved_bytes = target;
+		custom_edition_tag_cache_committed_bytes = 0;
+	}
+	else
+	{
+		if (result != MAP_FAILED)
+			munmap(result, target);
+		platform_log("cannot reserve Custom Edition/OCEM tag cache at %p (%s)",
+			wanted, strerror(errno));
+	}
+}
+#else
 __attribute__((constructor(102)))
 static void custom_edition_tag_cache_reserve(void)
 {
 	void *wanted = (void *)CUSTOM_EDITION_TAG_CACHE_ADDRESS;
+	unsigned long target = CUSTOM_EDITION_TAG_CACHE_BYTES;
 	void *result;
 
 #ifdef HALO_WEB
 	/* (and the settings are not read before the page's are in place:
 	port/web/src/web_main.c) */
 	(void)wanted;
+	(void)target;
 	(void)result;
 	return;
 #endif
 	if (!config_boolean("game.custom_edition"))
 		return;
-	result = mmap(wanted, CUSTOM_EDITION_TAG_CACHE_BYTES, PROT_READ | PROT_WRITE,
+	result = mmap(wanted, target, PROT_READ | PROT_WRITE,
 		MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	if (result != wanted)
+	{
+		if (result != MAP_FAILED)
+			munmap(result, target);
+		target = OCEM_TAG_CACHE_FALLBACK_BYTES;
+		result = mmap(wanted, target, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+	}
 	if (result == wanted)
 	{
 		custom_edition_tag_cache = result;
+		custom_edition_tag_cache_reserved_bytes = target;
+		custom_edition_tag_cache_committed_bytes = target;
 	}
 	else
 	{
 		if (result != MAP_FAILED)
-			munmap(result, CUSTOM_EDITION_TAG_CACHE_BYTES);
+			munmap(result, target);
 		platform_log("cannot reserve the Custom Edition tag cache at %p (%s): Custom Edition maps cannot run",
 			wanted, strerror(errno));
 	}
 }
+#endif
 
 void *halo_custom_edition_tag_cache(void)
 {
 #ifdef HALO_WEB
 	return web_custom_edition_tag_cache();
 #else
+	if (!custom_edition_tag_cache || !config_boolean("game.custom_edition"))
+		return NULL;
 	return custom_edition_tag_cache;
+#endif
+}
+
+unsigned long halo_custom_edition_tag_cache_capacity(void)
+{
+#ifdef HALO_WEB
+	return web_custom_edition_tag_cache() ? CUSTOM_EDITION_TAG_CACHE_BYTES : 0UL;
+#else
+	if (!halo_custom_edition_tag_cache())
+		return 0UL;
+	return custom_edition_tag_cache_reserved_bytes;
+#endif
+}
+
+void *halo_custom_edition_tag_cache_commit(unsigned long bytes)
+{
+#ifdef HALO_WEB
+	return bytes <= CUSTOM_EDITION_TAG_CACHE_BYTES ? web_custom_edition_tag_cache() : NULL;
+#else
+	unsigned long aligned = (bytes + 0xFFFFUL) & ~0xFFFFUL;
+
+	if (aligned < bytes || aligned > custom_edition_tag_cache_reserved_bytes)
+		aligned = bytes;
+	if (!halo_custom_edition_tag_cache() || !aligned || aligned > custom_edition_tag_cache_reserved_bytes)
+		return NULL;
+#if OCEM_MCC_SHARED_WINDOW
+	if (custom_edition_tag_cache_committed_bytes > 0)
+		halo_custom_edition_tag_cache_decommit();
+	if (mmap(custom_edition_tag_cache, aligned, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != custom_edition_tag_cache)
+	{
+		return NULL;
+	}
+	custom_edition_tag_cache_committed_bytes = aligned;
+#endif
+	return custom_edition_tag_cache;
+#endif
+}
+
+void halo_custom_edition_tag_cache_decommit(void)
+{
+#if OCEM_MCC_SHARED_WINDOW && !defined(HALO_WEB)
+	if (custom_edition_tag_cache && custom_edition_tag_cache_committed_bytes > 0)
+	{
+		mmap(custom_edition_tag_cache, custom_edition_tag_cache_committed_bytes, PROT_NONE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+		custom_edition_tag_cache_committed_bytes = 0;
+	}
+#endif
+}
+
+int halo_ce_window_contains(unsigned long address, unsigned long size)
+{
+	unsigned long base = CUSTOM_EDITION_TAG_CACHE_ADDRESS;
+	unsigned long cap = custom_edition_tag_cache_reserved_bytes;
+
+	if (!custom_edition_tag_cache || !cap || address < base)
+		return 0;
+	return address - base <= cap && size <= cap - (address - base);
+}
+
+void *halo_ce_window_subcommit(unsigned long address, unsigned long size)
+{
+#if defined(HALO_WEB)
+	(void)address;
+	(void)size;
+	return NULL;
+#else
+	void *ptr = (void *)(uintptr_t)address;
+
+	if (!halo_ce_window_contains(address, size))
+		return NULL;
+	/* reject if a CE/OCEM tag cache allocation is actively using pages here */
+	if (custom_edition_tag_cache_committed_bytes > 0 &&
+		address < CUSTOM_EDITION_TAG_CACHE_ADDRESS + custom_edition_tag_cache_committed_bytes)
+	{
+		return NULL;
+	}
+	if (mmap(ptr, size, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) != ptr)
+	{
+		return NULL;
+	}
+	return ptr;
+#endif
+}
+
+void halo_ce_window_subdecommit(unsigned long address, unsigned long size)
+{
+#if !defined(HALO_WEB)
+	if (halo_ce_window_contains(address, size))
+	{
+		mmap((void *)(uintptr_t)address, size, PROT_NONE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+	}
+#else
+	(void)address;
+	(void)size;
 #endif
 }
 

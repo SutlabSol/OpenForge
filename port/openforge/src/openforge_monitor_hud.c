@@ -14,19 +14,27 @@
 #include "bitmaps/bitmap_group.h"
 #include "bitmaps/bitmaps.h"
 #include "rasterizer/rasterizer.h"
+#include "rasterizer/xbox/rasterizer_xbox_state.h"
 #include "halo_menus.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-#define OF_MON_HUD_TEX_W 512
-#define OF_MON_HUD_TEX_H 288
+#define OF_MON_HUD_FALLBACK_W 512
+#define OF_MON_HUD_FALLBACK_H 288
+
+#ifdef _WIN32
+__declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void *hModule, char *lpFilename, unsigned long nSize);
+#endif
 
 extern boolean rasterizer_bitmap_new(struct bitmap_data *bitmap);
 extern int forge_is_main_menu_active(void);
 extern boolean ui_widgets_active(void);
+extern unsigned char *openforge_cosmetics_decode_png_file(char const *path, unsigned long *out_w, unsigned long *out_h);
 
 static unsigned char *s_hud_rgba = NULL;
+static unsigned long s_hud_tex_w = 0;
+static unsigned long s_hud_tex_h = 0;
 static int s_hud_rgba_theme = -1;
 static struct bitmap_data s_hud_bmp;
 static unsigned char s_hud_dummy[16];
@@ -57,6 +65,18 @@ static float hud_absf(float x)
 	return (x < 0.0f) ? -x : x;
 }
 
+static float hud_sqrtf(float x)
+{
+	float s;
+	int i;
+	if (x <= 0.0f)
+		return 0.0f;
+	s = (x > 1.0f) ? x : 1.0f;
+	for (i = 0; i < 8; i++)
+		s = 0.5f * (s + x / s);
+	return s;
+}
+
 int openforge_monitor_hud_resolve_theme(
 	int session_enabled,
 	int editor_mode,
@@ -78,7 +98,7 @@ int openforge_monitor_hud_resolve_theme(
 	if (hud_mode == 2) /* _forge_monitor_hud_yellow */
 		return OF_MON_HUD_THEME_YELLOW;
 
-	/* _forge_monitor_hud_auto: Blue for 343 Guilty Spark (0), Yellow for Sentinels (1/2) */
+	/* _forge_monitor_hud_auto: Blue for 343 Guilty Spark (0), Yellow for Sentinel (1) */
 	return (monitor_avatar == 0) ? OF_MON_HUD_THEME_BLUE : OF_MON_HUD_THEME_YELLOW;
 }
 
@@ -88,8 +108,13 @@ void openforge_monitor_hud_generate_rgba(
 	int height,
 	int theme)
 {
-	float line_r, line_g, line_b;
+	float core_r, core_g, core_b;
 	float haze_r, haze_g, haze_b;
+	float aspect;
+	float r_inner = 0.540f;
+	float r_outer = 0.590f;
+	float r_wash_end = 0.666f;
+	float px_unit;
 	int x, y;
 
 	if (!rgba_out || width <= 0 || height <= 0)
@@ -97,13 +122,13 @@ void openforge_monitor_hud_generate_rgba(
 
 	if (theme == OF_MON_HUD_THEME_YELLOW)
 	{
-		line_r = 255.0f; line_g = 232.0f; line_b = 110.0f;
-		haze_r = 245.0f; haze_g = 178.0f; haze_b = 36.0f;
+		core_r = 255.0f; core_g = 236.0f; core_b = 138.0f;
+		haze_r = 235.0f; haze_g = 165.0f; haze_b = 24.0f;
 	}
 	else if (theme == OF_MON_HUD_THEME_BLUE)
 	{
-		line_r = 148.0f; line_g = 230.0f; line_b = 255.0f;
-		haze_r = 46.0f;  haze_g = 168.0f; haze_b = 255.0f;
+		core_r = 185.0f; core_g = 240.0f; core_b = 255.0f;
+		haze_r = 34.0f;  haze_g = 148.0f; haze_b = 245.0f;
 	}
 	else
 	{
@@ -111,55 +136,55 @@ void openforge_monitor_hud_generate_rgba(
 		return;
 	}
 
+	aspect = (float)width / (float)height;
+	px_unit = 1.0f / (float)height;
+
 	for (y = 0; y < height; y++)
 	{
-		float v = ((float)y + 0.5f) / (float)height;
-		float vy = (v - 0.5f) * 2.0f;
-		float curve = vy * vy;
-		/* Symmetric left/right dual arcs curving inward toward top/bottom, wider at equator */
-		float r_inner = 0.78f - 0.22f * curve;
-		float r_outer = r_inner + 0.062f;
+		float dy = ((float)y + 0.5f) / (float)height - 0.5f;
+		float ady = hud_absf(dy);
 
 		for (x = 0; x < width; x++)
 		{
-			float u = ((float)x + 0.5f) / (float)width;
-			float ax = (u < 0.5f) ? ((0.5f - u) * 2.0f) : ((u - 0.5f) * 2.0f);
-			float d_in = hud_absf(ax - r_inner);
-			float d_out = hud_absf(ax - r_outer);
+			float dx = (((float)x + 0.5f) / (float)width - 0.5f) * aspect;
+			float adx = hud_absf(dx);
+			float r = hud_sqrtf(dx * dx + dy * dy);
+			float tan_ang = ady / (adx > 0.0001f ? adx : 0.0001f);
+			/* tan(54 deg) ~= 1.3764, tan(72 deg) ~= 3.0777 */
+			float arc_env = 1.0f - hud_smoothstep(1.3764f, 3.0777f, tan_ang);
+			float d_in = hud_absf(r - r_inner);
+			float d_out = hud_absf(r - r_outer);
 			float d_arc = (d_in < d_out) ? d_in : d_out;
-			float line_core = 1.0f - hud_smoothstep(0.0020f, 0.0065f, d_arc);
-			float line_glow = (1.0f - hud_smoothstep(0.003f, 0.018f, d_arc)) * 0.42f;
+			float line_core = (1.0f - hud_smoothstep(1.0f * px_unit, 2.6f * px_unit, d_arc)) * arc_env;
+			float line_glow = (1.0f - hud_smoothstep(1.8f * px_unit, 10.5f * px_unit, d_arc)) * 0.40f * arc_env;
 			float between_a = 0.0f;
 			float outer_wash_a = 0.0f;
 			float total_a, r_col, g_col, b_col, line_mix;
 			unsigned char *px = rgba_out + ((size_t)y * (size_t)width + (size_t)x) * 4u;
 
-			/* Keep center 100% clean so gameplay reticle and central HUD stay crisp */
-			if (ax < r_inner - 0.025f)
+			/* Keep center and HUD corners completely transparent */
+			if (r < r_inner - 0.025f || r > r_wash_end)
 			{
 				px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 0;
 				continue;
 			}
 
-			/* Subtle haze strictly between the two concentric curved radii */
-			if (ax >= r_inner && ax <= r_outer)
+			if (r >= r_inner && r <= r_outer)
 			{
-				float span_t = (ax - r_inner) / (r_outer - r_inner);
-				float mid_bell = 1.0f - hud_absf(span_t * 2.0f - 1.0f) * 0.35f;
-				between_a = 0.14f * mid_bell;
+				float span_t = (r - r_inner) / (r_outer - r_inner);
+				float bevel = hud_absf(span_t * 2.0f - 1.0f) * 0.50f + 0.50f;
+				between_a = 0.145f * bevel * arc_env;
 			}
 
-			/* Luminous wash immediately outside the outer arc, fading cleanly to transparent at edge */
-			if (ax > r_outer)
+			if (r > r_outer)
 			{
-				float denom = 1.0f - r_outer;
-				float t = (denom > 0.02f) ? hud_clamp01((ax - r_outer) / denom) : 1.0f;
-				float fade = 1.0f - hud_smoothstep(0.0f, 0.96f, t);
-				outer_wash_a = 0.24f * fade * fade;
+				float t = hud_clamp01((r - r_outer) / (r_wash_end - r_outer));
+				float fade = 1.0f - hud_smoothstep(0.0f, 1.0f, t);
+				outer_wash_a = 0.22f * fade * fade * arc_env;
 			}
 
-			line_mix = hud_clamp01(line_core * 0.78f + line_glow * 0.45f);
-			total_a = hud_clamp01(between_a + outer_wash_a + line_core * 0.62f + line_glow * 0.28f);
+			line_mix = hud_clamp01(line_core * 0.85f + line_glow * 0.45f);
+			total_a = hud_clamp01(between_a + outer_wash_a + line_core * 0.62f + line_glow * 0.26f);
 
 			if (total_a <= 0.001f)
 			{
@@ -167,9 +192,9 @@ void openforge_monitor_hud_generate_rgba(
 				continue;
 			}
 
-			r_col = haze_r + (line_r - haze_r) * line_mix;
-			g_col = haze_g + (line_g - haze_g) * line_mix;
-			b_col = haze_b + (line_b - haze_b) * line_mix;
+			r_col = haze_r + (core_r - haze_r) * line_mix;
+			g_col = haze_g + (core_g - haze_g) * line_mix;
+			b_col = haze_b + (core_b - haze_b) * line_mix;
 
 			{
 				int ri = (int)(r_col + 0.5f);
@@ -209,6 +234,45 @@ static int of_mon_hud_ensure_bitmap_slot(void)
 	return 0;
 }
 
+static unsigned char *of_mon_hud_load_png(int theme, unsigned long *out_w, unsigned long *out_h)
+{
+	char const *fname = (theme == OF_MON_HUD_THEME_YELLOW) ? "monitor_hud_yellow.png" : "monitor_hud_blue.png";
+	char path[512];
+	unsigned char *rgba;
+
+	if (out_w) *out_w = 0;
+	if (out_h) *out_h = 0;
+
+	snprintf(path, sizeof(path), "OpenForge/ui/%s", fname);
+	rgba = openforge_cosmetics_decode_png_file(path, out_w, out_h);
+	if (rgba)
+		return rgba;
+
+#ifdef _WIN32
+	{
+		char exe[512];
+		unsigned long len = GetModuleFileNameA(NULL, exe, sizeof(exe));
+		if (len > 0 && len < sizeof(exe))
+		{
+			char *slash = strrchr(exe, '\\');
+			if (!slash)
+				slash = strrchr(exe, '/');
+			if (slash)
+			{
+				*slash = '\0';
+				snprintf(path, sizeof(path), "%s/OpenForge/ui/%s", exe, fname);
+				rgba = openforge_cosmetics_decode_png_file(path, out_w, out_h);
+				if (rgba)
+					return rgba;
+			}
+		}
+	}
+#endif
+
+	snprintf(path, sizeof(path), "port/openforge/assets/ui/%s", fname);
+	return openforge_cosmetics_decode_png_file(path, out_w, out_h);
+}
+
 void openforge_monitor_hud_render(short width, short height)
 {
 	int theme;
@@ -240,17 +304,26 @@ void openforge_monitor_hud_render(short width, short height)
 	if (theme == OF_MON_HUD_THEME_OFF)
 		return;
 
-	if (!s_hud_rgba)
+	if (!s_hud_rgba || s_hud_rgba_theme != theme)
 	{
-		s_hud_rgba = (unsigned char *)malloc((size_t)OF_MON_HUD_TEX_W * (size_t)OF_MON_HUD_TEX_H * 4u);
-		if (!s_hud_rgba)
-			return;
-		s_hud_rgba_theme = -1;
-	}
+		unsigned char *next_rgba = NULL;
+		unsigned long nw = 0, nh = 0;
 
-	if (s_hud_rgba_theme != theme)
-	{
-		openforge_monitor_hud_generate_rgba(s_hud_rgba, OF_MON_HUD_TEX_W, OF_MON_HUD_TEX_H, theme);
+		next_rgba = of_mon_hud_load_png(theme, &nw, &nh);
+		if (!next_rgba || nw == 0 || nh == 0)
+		{
+			nw = OF_MON_HUD_FALLBACK_W;
+			nh = OF_MON_HUD_FALLBACK_H;
+			next_rgba = (unsigned char *)malloc((size_t)nw * (size_t)nh * 4u);
+			if (!next_rgba)
+				return;
+			openforge_monitor_hud_generate_rgba(next_rgba, (int)nw, (int)nh, theme);
+		}
+		if (s_hud_rgba)
+			free(s_hud_rgba);
+		s_hud_rgba = next_rgba;
+		s_hud_tex_w = nw;
+		s_hud_tex_h = nh;
 		s_hud_rgba_theme = theme;
 		s_hud_uploaded_theme = -1;
 	}
@@ -260,8 +333,7 @@ void openforge_monitor_hud_render(short width, short height)
 	{
 		if (!of_mon_hud_ensure_bitmap_slot())
 			return;
-		halo_menus_art_register_rgba(s_hud_bmp.hardware_format, s_hud_rgba,
-			(unsigned long)OF_MON_HUD_TEX_W, (unsigned long)OF_MON_HUD_TEX_H);
+		halo_menus_art_register_rgba(s_hud_bmp.hardware_format, s_hud_rgba, s_hud_tex_w, s_hud_tex_h);
 		s_hud_forget_gen = forget_gen;
 		s_hud_uploaded_theme = theme;
 	}

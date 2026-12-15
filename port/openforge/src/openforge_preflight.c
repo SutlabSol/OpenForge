@@ -1,8 +1,8 @@
 /*
  * OPENFORGE_PREFLIGHT.C
  *
- * Phase 6: Vanilla Compatibility Preflight Audit, Pure-C Deflate ZIP
- * Campaign Packager, and Unified 4-Tab [F10] Phase 6 Studio Modal.
+ * Vanilla Compatibility Preflight Audit, Pure-C Deflate ZIP
+ * Campaign Packager, and Unified 4-Tab [U] Studio Modal.
  */
 
 #include "cseries.h"
@@ -15,7 +15,11 @@
 #include "openforge_packs.h"
 #include "openforge_tools.h"
 #include "openforge_preflight.h"
+#include "openforge_ui_panels.h"
 #include "zlib_prefixed.h"
+
+extern void openforge_ui_draw_str_box_vcenter(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
+extern void openforge_ui_draw_rect(short x0, short y0, short x1, short y1, uint32_t argb);
 
 #include <direct.h>
 #include <stdio.h>
@@ -677,7 +681,7 @@ int openforge_preflight_package_campaign_zip(
 	return 1;
 }
 
-/* ---------- Unified [F10] Phase 6 Studio Modal */
+/* ---------- Unified [U] Studio Modal */
 
 static struct
 {
@@ -691,7 +695,7 @@ static struct
 } s_p6;
 
 static char const *const s_p6_tabs[4] = {
-	"ASSET PACKS", "SYMMETRY & PREFABS", "SCATTER BRUSH", "PREFLIGHT & ZIP"
+	"VAULT", "TOOLS", "SCATTER", "PREFLIGHT"
 };
 
 static int p6_tab_rows(int tab)
@@ -858,15 +862,30 @@ void openforge_phase6_studio_input(int up, int down, int left, int right, int ta
 	}
 }
 
+static void p6_draw_subbar_pill(struct of_rect const *r, long font_index, char const *text)
+{
+	char trunc[180];
+	if (!r || r->x1 <= r->x0 || r->y1 <= r->y0)
+		return;
+	openforge_ui_draw_rect(r->x0, r->y0, r->x1, r->y1, 0x78061428u);
+	openforge_ui_draw_rect(r->x0, r->y0, r->x1, (short)(r->y0 + 1), 0x602896FFu);
+	openforge_ui_draw_rect(r->x0, (short)(r->y1 - 1), r->x1, r->y1, 0x602896FFu);
+	openforge_ui_draw_rect(r->x0, r->y0, (short)(r->x0 + 1), r->y1, 0x602896FFu);
+	openforge_ui_draw_rect((short)(r->x1 - 1), r->y0, r->x1, r->y1, 0x602896FFu);
+	if (text && text[0])
+	{
+		of_panel_fit_text(text, (int)(r->x1 - r->x0) - 16, 0, font_index, trunc, sizeof(trunc));
+		openforge_ui_draw_str_box_vcenter(0, font_index, (short)(r->x0 + 8), r->y0,
+			(short)(r->x1 - 8), r->y1, 2, trunc, 0xFFB8E2FFu);
+	}
+}
+
 void openforge_phase6_studio_draw(short win_x0, short win_y0, short win_x1, short win_y1, long font_index)
 {
-	short box_w = 560, box_h = 392;
-	short px0 = (short)((win_x0 + win_x1 - box_w) / 2);
-	short py0 = (short)((win_y0 + win_y1 - box_h) / 2);
-	short px1 = (short)(px0 + box_w), py1 = (short)(py0 + box_h);
-	short tab_w = (short)((box_w - 28) / 4);
+	struct of_panel_layout lay;
 	struct openforge_tools_state const *ts = openforge_tools_get();
 	struct openforge_pack_vault_stats pstats;
+	char hdr_right[48], subbar_txt[180];
 	int i, rows;
 
 	if (!s_p6.has_report)
@@ -876,23 +895,27 @@ void openforge_phase6_studio_draw(short win_x0, short win_y0, short win_x1, shor
 	}
 	openforge_packs_get_stats(&pstats);
 
-	openforge_ui_draw_panel_box(px0, py0, box_w, box_h);
-	openforge_ui_draw_str(1, font_index, (short)(px0 + 16), (short)(py0 + 5),
-		"OPENFORGE VAULT, TOOLS & PREFLIGHT [F10]", 0xFFFFFFFFu);
+	of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1, OF_PANEL_LEFT_COMPACT, 4, 0, 1, &lay);
+	snprintf(hdr_right, sizeof(hdr_right), "TAB %d / 4", s_p6.tab + 1);
+	of_panel_draw_frame(&lay, font_index,
+		"VAULT, TOOLS & PREFLIGHT [U]", hdr_right,
+		s_p6_tabs, s_p6.tab,
+		s_p6.status[0] ? s_p6.status : NULL,
+		"[Q/E] TAB   [UP/DOWN] SELECT   [LEFT/RIGHT] ADJUST   [ENTER] RUN   [U / ESC] CLOSE");
 
-	for (i = 0; i < 4; i++)
-	{
-		openforge_ui_draw_button(font_index, (short)(px0 + 14 + i * tab_w), (short)(py0 + 30),
-			(short)(tab_w - 3), 22, i == s_p6.tab, s_p6_tabs[i]);
-	}
-	openforge_ui_draw_line((short)(px0 + 14), (short)(py0 + 56), (short)(px1 - 14), (short)(py0 + 56), 2);
+	snprintf(subbar_txt, sizeof(subbar_txt),
+		"PACKS: %d (%d ENT)   SYMMETRY: %s   MULTI-SEL: %d   PREFLIGHT: %dP / %dW / %dF",
+		pstats.pack_count, pstats.total_entries,
+		openforge_tools_sym_name(ts->sym_mode),
+		openforge_tools_multiselect_count(),
+		s_p6.report.pass_count, s_p6.report.warn_count, s_p6.report.fail_count);
+	p6_draw_subbar_pill(&lay.subbar_rect, font_index, subbar_txt);
 
 	rows = p6_tab_rows(s_p6.tab);
-	for (i = 0; i < rows; i++)
+	for (i = 0; i < rows && i < lay.max_visible_rows; i++)
 	{
-		short ry = (short)(py0 + 64 + i * 26);
 		int sel = (i == s_p6.row[s_p6.tab]);
-		uint32_t col = sel ? 0xFFFFFFFFu : 0xFF6EC6FFu;
+		uint32_t col = sel ? 0xFFFFFFFFu : 0xFF9AC8FFu;
 		char lbl[96] = "", val[96] = "";
 
 		if (s_p6.tab == 0)
@@ -900,15 +923,15 @@ void openforge_phase6_studio_draw(short win_x0, short win_y0, short win_x1, shor
 			struct openforge_pack_info const *pk = openforge_packs_get(s_p6.sel_pack);
 			switch (i)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "INSTALLED PACK (%d):", pstats.pack_count);
+			case 0: snprintf(lbl, sizeof(lbl), "INSTALLED ASSET PACK (%d):", pstats.pack_count);
 					snprintf(val, sizeof(val), "< %s >", pk ? pk->name : "NONE IN OpenForge\\packs"); break;
-			case 1: snprintf(lbl, sizeof(lbl), "PACK STATE & DEDUP:");
+			case 1: snprintf(lbl, sizeof(lbl), "PACK STATUS & DEDUP:");
 					snprintf(val, sizeof(val), "%s (%lu HITS)", (pk && pk->enabled) ? "ENABLED" : "DISABLED",
 						(unsigned long)pstats.total_dedup_hits); break;
-			case 2: snprintf(lbl, sizeof(lbl), "RESCAN .OFPACK FOLDER [ENTER]");
-					snprintf(val, sizeof(val), "%d ENTRIES", pstats.total_entries); break;
-			case 3: snprintf(lbl, sizeof(lbl), "EXPORT SELECTION AS .OFPACK [ENTER]");
-					snprintf(val, sizeof(val), "creator_pack-v1.0.0.ofpack"); break;
+			case 2: snprintf(lbl, sizeof(lbl), "RESCAN .OFPACK FOLDER:");
+					snprintf(val, sizeof(val), "[ENTER] (%d ENTRIES)", pstats.total_entries); break;
+			case 3: snprintf(lbl, sizeof(lbl), "EXPORT SELECTION AS .OFPACK:");
+					snprintf(val, sizeof(val), "[ENTER] creator_pack"); break;
 			}
 		}
 		else if (s_p6.tab == 1)
@@ -916,69 +939,84 @@ void openforge_phase6_studio_draw(short win_x0, short win_y0, short win_x1, shor
 			struct openforge_prefab const *pf = openforge_tools_prefab_get(s_p6.sel_prefab);
 			switch (i)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "SYMMETRY MODE [K]:"); snprintf(val, sizeof(val), "< %s >", openforge_tools_sym_name(ts->sym_mode)); break;
-			case 1: snprintf(lbl, sizeof(lbl), "FLIP RED/BLUE TEAMS:"); snprintf(val, sizeof(val), "%s", ts->sym_flip_teams ? "ON" : "OFF"); break;
-			case 2: snprintf(lbl, sizeof(lbl), "SET SYMMETRY PIVOT HERE [ENTER]");
-					snprintf(val, sizeof(val), "(%.1f, %.1f)", ts->sym_pivot[0], ts->sym_pivot[1]); break;
-			case 3: snprintf(lbl, sizeof(lbl), "RESET PIVOT TO (0, 0, 0) [ENTER]"); break;
-			case 4: snprintf(lbl, sizeof(lbl), "SAVE MULTI-SELECT [M] AS .OFTPL [ENTER]");
-					snprintf(val, sizeof(val), "%d SELECTED", openforge_tools_multiselect_count()); break;
+			case 0: snprintf(lbl, sizeof(lbl), "SYMMETRY MODE [K]:");
+					snprintf(val, sizeof(val), "< %s >", openforge_tools_sym_name(ts->sym_mode)); break;
+			case 1: snprintf(lbl, sizeof(lbl), "FLIP RED / BLUE TEAMS:");
+					snprintf(val, sizeof(val), "%s", ts->sym_flip_teams ? "ON" : "OFF"); break;
+			case 2: snprintf(lbl, sizeof(lbl), "SET SYMMETRY PIVOT HERE:");
+					snprintf(val, sizeof(val), "[ENTER] (%.1f, %.1f)", ts->sym_pivot[0], ts->sym_pivot[1]); break;
+			case 3: snprintf(lbl, sizeof(lbl), "RESET SYMMETRY PIVOT:");
+					snprintf(val, sizeof(val), "[ENTER] (0, 0, 0)"); break;
+			case 4: snprintf(lbl, sizeof(lbl), "SAVE MULTI-SELECT [M] (.OFTPL):");
+					snprintf(val, sizeof(val), "[ENTER] (%d SELECTED)", openforge_tools_multiselect_count()); break;
 			case 5: snprintf(lbl, sizeof(lbl), "PREFAB TEMPLATE (%d):", openforge_tools_prefab_count());
 					snprintf(val, sizeof(val), "< %s >", pf ? pf->name : "NONE SAVED"); break;
-			case 6: snprintf(lbl, sizeof(lbl), "STAMP PREFAB AT MONITOR [ENTER]"); break;
-			case 7: snprintf(lbl, sizeof(lbl), "DELETE MULTI-SELECTED GROUP [ENTER]"); break;
+			case 6: snprintf(lbl, sizeof(lbl), "STAMP PREFAB AT MONITOR:");
+					snprintf(val, sizeof(val), "[ENTER] STAMP"); break;
+			case 7: snprintf(lbl, sizeof(lbl), "DELETE MULTI-SELECTED GROUP:");
+					snprintf(val, sizeof(val), "[ENTER] DELETE"); break;
 			}
 		}
 		else if (s_p6.tab == 2)
 		{
 			switch (i)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "SCATTER RADIUS:"); snprintf(val, sizeof(val), "%.1f WU", ts->scatter_radius); break;
-			case 1: snprintf(lbl, sizeof(lbl), "SCATTER COUNT:"); snprintf(val, sizeof(val), "%d PROPS", ts->scatter_count); break;
-			case 2: snprintf(lbl, sizeof(lbl), "CONFORM PITCH/ROLL TO TERRAIN:"); snprintf(val, sizeof(val), "%s", ts->scatter_conform ? "ON" : "OFF"); break;
-			case 3: snprintf(lbl, sizeof(lbl), "RANDOMIZE YAW ROTATION:"); snprintf(val, sizeof(val), "%s", ts->scatter_rand_yaw ? "ON" : "OFF"); break;
-			case 4: snprintf(lbl, sizeof(lbl), "MIN SCALE:"); snprintf(val, sizeof(val), "%.2fX", ts->scatter_scale_min); break;
-			case 5: snprintf(lbl, sizeof(lbl), "MAX SCALE:"); snprintf(val, sizeof(val), "%.2fX", ts->scatter_scale_max); break;
-			case 6: snprintf(lbl, sizeof(lbl), "EXECUTE SCATTER BURST AT AIM [ENTER]"); break;
+			case 0: snprintf(lbl, sizeof(lbl), "SCATTER RADIUS:");
+					snprintf(val, sizeof(val), "< %.1f WU >", ts->scatter_radius); break;
+			case 1: snprintf(lbl, sizeof(lbl), "SCATTER COUNT:");
+					snprintf(val, sizeof(val), "< %d PROPS >", ts->scatter_count); break;
+			case 2: snprintf(lbl, sizeof(lbl), "CONFORM TO TERRAIN SLOPE:");
+					snprintf(val, sizeof(val), "%s", ts->scatter_conform ? "ON" : "OFF"); break;
+			case 3: snprintf(lbl, sizeof(lbl), "RANDOMIZE YAW ROTATION:");
+					snprintf(val, sizeof(val), "%s", ts->scatter_rand_yaw ? "ON" : "OFF"); break;
+			case 4: snprintf(lbl, sizeof(lbl), "MINIMUM RANDOM SCALE:");
+					snprintf(val, sizeof(val), "< %.2fX >", ts->scatter_scale_min); break;
+			case 5: snprintf(lbl, sizeof(lbl), "MAXIMUM RANDOM SCALE:");
+					snprintf(val, sizeof(val), "< %.2fX >", ts->scatter_scale_max); break;
+			case 6: snprintf(lbl, sizeof(lbl), "EXECUTE SCATTER BURST AT AIM:");
+					snprintf(val, sizeof(val), "[ENTER] SCATTER"); break;
 			}
 		}
 		else
 		{
 			switch (i)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "RUN VANILLA PREFLIGHT AUDIT [ENTER]");
-					snprintf(val, sizeof(val), "%d PASS / %d WARN / %d FAIL",
+			case 0: snprintf(lbl, sizeof(lbl), "RUN VANILLA PREFLIGHT AUDIT:");
+					snprintf(val, sizeof(val), "[ENTER] %dP / %dW / %dF",
 						s_p6.report.pass_count, s_p6.report.warn_count, s_p6.report.fail_count); break;
-			case 1: snprintf(lbl, sizeof(lbl), "PACKAGE CAMPAIGN ZIP [ENTER]");
-					snprintf(val, sizeof(val), "custom_maps -> exports/"); break;
-			case 2: snprintf(lbl, sizeof(lbl), "PACKAGE CAMPAIGN ZIP + ui.map [ENTER]"); break;
+			case 1: snprintf(lbl, sizeof(lbl), "PACKAGE CAMPAIGN ZIP:");
+					snprintf(val, sizeof(val), "[ENTER] exports/"); break;
+			case 2: snprintf(lbl, sizeof(lbl), "PACKAGE CAMPAIGN ZIP + ui.map:");
+					snprintf(val, sizeof(val), "[ENTER] WITH UI"); break;
 			}
 		}
 
-		openforge_ui_draw_row_bar(sel, (short)(px0 + 16), ry, (short)(px1 - 16), (short)(ry + 24));
-		openforge_ui_draw_str_box(1, font_index, (short)(px0 + 24), (short)(ry + 2), (short)(px0 + 340), (short)(ry + 24), 0, lbl, col);
-		if (val[0])
-			openforge_ui_draw_str_box(0, font_index, (short)(px0 + 335), (short)(ry + 3), (short)(px1 - 24), (short)(ry + 24), 1, val, col);
+		of_panel_draw_row(&lay, font_index, i, sel, lbl, val, col);
 	}
 
-	/* Live Preflight Audit list underneath when Tab 3 is active */
+	/* Live Preflight Audit breakdown cleanly fitted inside list_rect below action rows */
 	if (s_p6.tab == 3)
 	{
-		for (i = 0; i < s_p6.report.check_count && i < 7; i++)
+		short ay0 = (short)(lay.list_rect.y0 + rows * lay.row_height + 6);
+		if (ay0 + 22 <= lay.list_rect.y1)
 		{
-			struct openforge_preflight_check const *c = &s_p6.report.checks[i];
-			short ay = (short)(py0 + 150 + i * 24);
-			uint32_t acol = c->status == OF_CHECK_PASS ? 0xFF60FF90u : (c->status == OF_CHECK_WARN ? 0xFFFFD060u : 0xFFFF5050u);
-			char line[180];
-			snprintf(line, sizeof(line), "[%s] %s: %s",
-				c->status == OF_CHECK_PASS ? "PASS" : (c->status == OF_CHECK_WARN ? "WARN" : "FAIL"),
-				c->label, c->detail);
-			openforge_ui_draw_str_box(0, font_index, (short)(px0 + 20), ay, (short)(px1 - 20), (short)(ay + 22), 0, line, acol);
+			openforge_ui_draw_line(lay.list_rect.x0, (short)(ay0 - 3), (short)(lay.scrollbar_rect.x0 - 2), (short)(ay0 - 3), 1);
+			for (i = 0; i < s_p6.report.check_count; i++)
+			{
+				struct openforge_preflight_check const *c = &s_p6.report.checks[i];
+				short row_h = (lay.row_height > 24) ? (short)(lay.row_height - 4) : (short)22;
+				short ry0 = (short)(ay0 + i * (row_h + 2));
+				short ry1 = (short)(ry0 + row_h);
+				uint32_t acol = c->status == OF_CHECK_PASS ? 0xFF60FF90u : (c->status == OF_CHECK_WARN ? 0xFFFFD060u : 0xFFFF5050u);
+				char line[180], fit[180];
+				if (ry1 > lay.list_rect.y1)
+					break;
+				snprintf(line, sizeof(line), "[%s] %s: %s",
+					c->status == OF_CHECK_PASS ? "PASS" : (c->status == OF_CHECK_WARN ? "WARN" : "FAIL"),
+					c->label, c->detail);
+				of_panel_fit_text(line, (int)(lay.scrollbar_rect.x0 - lay.label_x0) - 8, 0, font_index, fit, sizeof(fit));
+				openforge_ui_draw_str_box_vcenter(0, font_index, lay.label_x0, ry0, (short)(lay.scrollbar_rect.x0 - 4), ry1, 0, fit, acol);
+			}
 		}
 	}
-
-	if (s_p6.status[0])
-		openforge_ui_draw_str_box(0, font_index, (short)(px0 + 16), (short)(py1 - 52), (short)(px1 - 16), (short)(py1 - 32), 0, s_p6.status, 0xFFFFD060u);
-	openforge_ui_draw_str_box(0, font_index, (short)(px0 + 16), (short)(py1 - 28), (short)(px1 - 16), (short)(py1 - 8), 2,
-		"[Q/E] TABS  [<-/->] ADJUST  [K] SYMMETRY  [M] MULTI-SEL  [ESC] BACK", 0xFFFFFFFFu);
 }

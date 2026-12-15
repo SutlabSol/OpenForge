@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_MISSION.C
  *
- * Phase 4: Campaign Mission Builder, 7-tab [F8] Mission Studio modal,
+ * Campaign Mission Builder, 7-tab [F8] Mission Studio modal,
  * Local-only [B] Cutscene Preview, 3D Trigger/Camera/AI/Dropship wireframes,
  * Multi-BSP Navigation, .ofproj serialization, and Native CE v609 Scenario Baker.
  */
@@ -27,6 +27,7 @@
 #include "openforge_stock_mission.h"
 #include "openforge_hs_gen.h"
 #include "openforge_profiles.h"
+#include "openforge_cache_builder.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -61,14 +62,6 @@ struct forge_byte_buf
 #include "physics/collisions.h"
 #include "render/render.h"
 
-extern int32_t openforge_cb_import_donor_tag_ex(
-	struct forge_byte_buf *out,
-	uint32_t *io_tag_data_offset,
-	uint32_t scnr_off,
-	uint32_t group_tag,
-	char const *tag_path,
-	char const *donor_map_path_or_null,
-	uint32_t reserve_flags);
 extern int32_t openforge_cb_alloc_custom_tag(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,
@@ -118,14 +111,6 @@ extern int32_t openforge_cb_out_find_tag(
 	uint32_t tag_data_offset,
 	uint32_t group_tag,
 	char const *tag_path);
-extern int32_t openforge_cb_import_donor_tag_ex(
-	struct forge_byte_buf *out,
-	uint32_t *io_tag_data_offset,
-	uint32_t scnr_off,
-	uint32_t group_tag,
-	char const *tag_path,
-	char const *donor_map_path_or_null,
-	uint32_t flags);
 extern int32_t openforge_cb_clone_tag(
 	uint8_t **io_buf,
 	uint32_t *io_size,
@@ -158,6 +143,8 @@ extern boolean render_camera_world_to_screen(
 
 static struct openforge_mission_state s_mission;
 static int s_mission_inited = 0;
+
+static int mission_tab_row_count(int tab);
 
 /* Local-only cutscene preview state */
 static struct
@@ -2507,10 +2494,12 @@ void openforge_mission_debug_draw(short win_x0, short win_y0, short win_x1, shor
 	char l1[96], l2[96], l3[96];
 	static char const *const s_lnm[3] = { "SELECTED", "ALL", "OFF" };
 
+	extern int openforge_monitor_mode_active(void);
+
 	if (!s_debug_active) return;
 	ensure_mission_init();
 	px0 = (short)(win_x1 - pw - 12);
-	py0 = (short)(win_y0 + 154);
+	py0 = (short)(win_y0 + (openforge_monitor_mode_active() ? 112 : 154));
 	if (px0 < win_x0 + 8) px0 = (short)(win_x0 + 8);
 	if (py0 + ph > win_y1 - 80) ph = (short)(win_y1 - 80 - py0);
 	if (ph < 48) return;
@@ -5283,12 +5272,14 @@ int openforge_mission_parse_ofproj_line(char const *line)
    vehicle_load_magic, recording_play_and_delete) resolve with zero engine errors. */
 static void of_mission_ensure_named_vehicle(
 	struct forge_byte_buf *out,
-	uint32_t tag_data_offset,
-	uint32_t scnr_foff,
+	uint32_t *io_tag_data_offset,
+	uint32_t *io_scnr_foff,
 	char const *obj_name,
 	float const pos[3],
 	char const *preferred_tag_substr)
 {
+	uint32_t tag_data_offset;
+	uint32_t scnr_foff;
 	uint32_t on_cnt, on_va, on_foff;
 	uint32_t vp_cnt, vp_va, vp_foff;
 	uint32_t veh_cnt, veh_eo, eo;
@@ -5297,8 +5288,10 @@ static void of_mission_ensure_named_vehicle(
 	int existing_empty_name_idx = -1;
 	int matched_preferred = 0;
 
-	if (!out || !out->data || !obj_name || !obj_name[0])
+	if (!out || !out->data || !io_tag_data_offset || !io_scnr_foff || !obj_name || !obj_name[0])
 		return;
+	tag_data_offset = *io_tag_data_offset;
+	scnr_foff = *io_scnr_foff;
 
 	on_cnt = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x00u);
 	on_va  = m_r32(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, object_names) + 0x04u);
@@ -5351,6 +5344,8 @@ static void of_mission_ensure_named_vehicle(
 			if (vtag < 0)
 				return;
 			scnr_foff = tag_data_offset + scnr_rel;
+			*io_tag_data_offset = tag_data_offset;
+			*io_scnr_foff = scnr_foff;
 		}
 		if (openforge_cb_ensure_palette(out, tag_data_offset, scnr_foff,
 				(uint32_t)offsetof(struct scenario, vehicle_palette), vtag) < 0)
@@ -6605,7 +6600,7 @@ int openforge_mission_bake_into_ce(
 		if (openforge_stock_mission_route_bound_to_stock(i))
 		{
 			if (r->vehicle_object_name[0])
-				of_mission_ensure_named_vehicle(out, tag_data_offset, scnr_foff, r->vehicle_object_name, r->waypoints[0].pos,
+				of_mission_ensure_named_vehicle(out, &tag_data_offset, &scnr_foff, r->vehicle_object_name, r->waypoints[0].pos,
 					r->is_flying ? NULL : "warthog");
 			continue;
 		}
@@ -6635,7 +6630,7 @@ int openforge_mission_bake_into_ce(
 		}
 		free(stream);
 		if (r->vehicle_object_name[0])
-			of_mission_ensure_named_vehicle(out, tag_data_offset, scnr_foff, r->vehicle_object_name, r->waypoints[0].pos,
+			of_mission_ensure_named_vehicle(out, &tag_data_offset, &scnr_foff, r->vehicle_object_name, r->waypoints[0].pos,
 				r->is_flying ? NULL : "warthog");
 	}
 
@@ -6781,7 +6776,7 @@ int openforge_mission_bake_into_ce(
 					if (sq->diff[d].enabled && sq->diff[d].vehicle_tag_path[0])
 						pref = sq->diff[d].vehicle_tag_path;
 				of_mission_ensure_named_vehicle(
-					out, tag_data_offset, scnr_foff, sq->crew_vehicle_name,
+					out, &tag_data_offset, &scnr_foff, sq->crew_vehicle_name,
 					sq->starts[0].active ? sq->starts[0].pos : e->fire_pos[0].pos,
 					pref ? pref : "warthog");
 			}

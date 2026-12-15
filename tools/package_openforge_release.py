@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.24.0"
+    return "1.28.3"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,30 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.28.3:\n"
+        "- Release Hygiene & Test Portability: synced README Co-Op Forge protocol version (0x4F460006), made external .ocemu sample path env-configurable via OPENFORGE_TEST_OCEMU in test_ocem_container.py, and shipped verified --release --portable Windows x86 archives with FaberOnlineLite.dll v5.2.1\n\n"
+        "New in v1.28.2:\n"
+        "- FaberOnline & HaloStats v5.2.1 Sync: updated bundled FaberOnlineLite.dll runtime & loader initialization cleanup/hub sign-in verification, signed GET /api/social?action=poll and action=profile requests with Content-Type omission & percent-encoded query args, and #Room chat channel (/room <slug>) & UI drawer card clamping\n"
+        "- Armor Profile Load & Expat Build Fixes: initialized armor defaults before applying profile lines to prevent later overrides, clamped armor serialization lengths, and defined -DXML_STATIC across Expat/Windows platform objects to eliminate LNK4217 warnings\n\n"
+        "New in v1.28.1:\n"
+        "- Bug Sweep & Stability Fixes: fixed CE map transcoder/validator upper-bound and 64-bit size checks, .ofproj atomic backup/CRC sequencing, dynamic schema DFS stacks, Tag GC tombstone overlap/pointer checks, MCC HUD meter flag offsets & cloned bitmaps, MCC sound permutation reader, runtime FindClose handle leaks, Main Menu teardown & Test Mode F6 re-entry guard, multi-BSP Environment Studio baseline recapture, Forge history locked-delete & copied-volume resets, social text bounds measurement, and in-place UI text truncation aliasing\n"
+        "- Zero Warnings & Code Hygiene: eliminated all compiler warnings across OpenForge C modules, added standalone regression harness tests (test_openforge_bug_sweep.py), and cleaned stale AI milestone/banner comments with verified zero code changes\n\n"
+        "New in v1.28.0:\n"
+        "- Full OCEM v2 (.ocem / .ocemu) Runtime Parity: ported OBVH 1:1 quantized BVH2 collision (raycasts, pill sweeps, sphere & collision features), OMDL quantized high-poly model geometry, OEXT sidecar extensions (MODEL_RIG extended node palettes & SHADER_PBR materials including Mantle CS Slot 6 Lightmaps across all 3 environment lightmap bind sites), OTEX dynamic texture page streaming & BCn/RGBA decoding, OAUD Opus/PCM audio pages, STOCK_DEDUP BLAKE2b verification, HI_RES_LM_UV OMSH unpacking, and standalone ocem_verify_test validation\n\n"
+        "New in v1.27.0:\n"
+        "- Uniform FaberOnline v5.1.0+ & FaberCE Parity: integrated the canonical frozen FaberOnlineLite SDK (port/faberlite_sdk/), Hub/Overlay suppression and launchpad exit gates (HALO_FABERLIVE_OVERLAY=1, HALO_EXTERNAL_LAUNCHPAD=1, HALO_UPDATE_AUTO=false, HALO_DISABLE_SELF_UPDATE=1), Settings > Edit Profile > SOCIAL menu tab, and uniform config.toml/environment keys (social.*, stats.*, display.nameplate_*)\n"
+        "- In-Game Social Roster, Unified Chat & Service Record Modal: ported the collapsible S O C I A L drawer (Friends/Online/Lobby/Requests, presence heartbeat, invite toasts, remote profile inspect), unified [G]/[C]/[F] channels into HUD chat ([U] outside Monitor Mode, /g /c /f), and synchronized lobby biped/armor cosmetics while preserving OpenForge's F6-F9, U, I, F10 screenshot, F11 fullscreen, and F12 hotkeys\n\n"
+        "New in v1.26.1:\n"
+        "- Larger Monitor Optical Visor HUD (+20%) & Clean Monitor Corner: enlarged the dual-arc optical lens overlay radii by 20%, hid the stock shield and health bars in Monitor mode while keeping radar visible, and moved the Forge Counter & Map Cache box up into the top-right slot\n"
+        "- Vault/Preflight ([U]) & Co-Op Wiring ([I]) Rebinds + Compact Studio Layout: rebound [F10]->[U] (preserving F10 screenshots) and [F11]->[I] (preserving F11 fullscreen) with chat/console typing guards, and gave the Vault, Tools & Preflight Studio the compact [F7] left-docked panel layout with full readable tabs and centered text\n"
+        "- [F3] Map Options Alignment, Sentinel Shield & Co-Op Avatar Sync: fixed optical vertical centering and row/arrow spacing across [F3] and Monitor Avatar modals, hid the Sentinel plasma shield cleanly in world and turntable previews, and added 2-player Co-Op Monitor Avatar sync\n\n"
+        "New in v1.26.0:\n"
+        "- OCEM OMSH GPU Mesh & Stripped BSP Rendering: added quantized 20-byte vertex unpacking, octahedral normal/tangent reconstruction, HWM delta-ULEB128 triangle decoding, resident static chunk GPU rendering via OCEM_STATIC_TRIANGLE_BUFFER_SENTINEL with frustum culling & profile-aware LOD, clean stripped-BSP handling without corrupting vanilla maps, and profile-gated lightmap validation (256 Universal / 512 PC UNLIMITED)\n\n"
+        "New in v1.25.0:\n"
+        "- OCEM v1/v2 & OCEMU Container Support: added profile-gated .ocem (Universal: 64 MiB tag cache, 768 MiB container, 524k tris) and .ocemu (PC UNLIMITED: 512 MiB tag cache, 1024 MiB local container, 4.19M tris) container probing, 48-byte TOC parsing with Zstd/BLAKE2b-64 verification, virtual TAG_META / stripped BSP_META routing, lazy virtual tag-cache commitment, Chimera Zstd decompression, and OCEMU-only 32,767-node / 1,024-script HaloScript limits while preserving vanilla OpenCE compatibility\n\n"
+        "New in v1.24.1:\n"
+        "- High-Res Halo-Style Monitor Optical Visor HUD: replaced the low-res pixel fallback with smooth 1920x1080 anti-aliased optical lens PNG overlays (monitor_hud_blue.png & monitor_hud_yellow.png) featuring graduation ticks, inner filament arcs, outer housing brackets, and tighter circular radii that stay completely clear of the radar, health/shield meters, ammo, and Forge cache counter\n"
+        "- Consolidated Monitor Avatar & CE Menu Styling: removed the duplicate Sentinel Major variant (keeping 343 Guilty Spark & Forerunner Sentinel) and restyled FORGE MONITOR AVATAR and [F3] FORGE MAP OPTIONS using real Halo CE pause/row assets at the compact Map Cache font scale\n\n"
         "New in v1.24.0:\n"
         "- Synced Engine Base to OpenCE 1.0.9 (eb443518, build-567): added network version 45 feature negotiation (maintaining v43/v44 crossplay), PCSS Modern Soft shadows & faster shadow precache/loading progress, NVIDIA flashlight shadow fix, optional SDR/HDR Bloom, configurable Draw Distance, expanded energy sword glow pools, Enemy Vehicle Entry, LAN Connect via IP, Kill/Killing Spree/Join-Leave chat notices, Restart Game CE gametype fix, and upstream #793 sidecar bugfixes\n"
         "- OpenForge Integration Guards: kept static C89 compatibility in network_client_manager.c under runtime network versioning, protected Co-Op Forge network versions from vanilla join-feature masks, ordered world Bloom cleanly before the optical visor HUD overlay, and preserved all OpenForge v1.23.0 & FaberOnline v5.1.0 features\n\n"
@@ -296,6 +320,8 @@ def _verify_openforge_runtime_tree(names: set[str]) -> None:
     assert "OpenForge/credits.md" in names, "Archive missing OpenForge/credits.md"
     assert "OpenForge/README_OpenForge.md" in names, "Archive missing OpenForge/README_OpenForge.md"
     assert "OpenForge/ui/openforge_ui.xml" in names, "Archive missing OpenForge/ui/openforge_ui.xml"
+    assert "OpenForge/ui/monitor_hud_blue.png" in names, "Archive missing OpenForge/ui/monitor_hud_blue.png"
+    assert "OpenForge/ui/monitor_hud_yellow.png" in names, "Archive missing OpenForge/ui/monitor_hud_yellow.png"
     assert "OpenForge/tools/openforge_pack.py" in names, "Archive missing OpenForge/tools/openforge_pack.py"
     assert "OpenForge/tools/openforge_pack_gui.py" in names, "Archive missing OpenForge/tools/openforge_pack_gui.py"
     assert "OpenForge/tools/openforge_hub_catalog.py" in names, "Archive missing OpenForge/tools/openforge_hub_catalog.py"
@@ -345,7 +371,10 @@ def _resolve_runtime_file(name: str, fallback: Path) -> Path:
 
 
 def _resolve_faber_lite_dll() -> Path:
-    candidates = [BUILD_WIN / "FaberOnlineLite.dll"]
+    candidates = [
+        BUILD_WIN / "FaberOnlineLite.dll",
+        ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll",
+    ]
     env_dll = os.environ.get("FABERONLINE_LITE_DLL", "").strip()
     if env_dll:
         candidates.append(Path(env_dll))

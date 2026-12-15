@@ -19,10 +19,18 @@ enum
 	_chat_channel_team,
 	/* those riding in the sender's vehicle */
 	_chat_channel_vehicle,
-	NUMBER_OF_CHAT_CHANNELS
+	NUMBER_OF_CHAT_CHANNELS,
+	/* internal online-social channels unified into the native HUD chat */
+	_chat_channel_social_global = NUMBER_OF_CHAT_CHANNELS,
+	_chat_channel_social_clan,
+	_chat_channel_social_friends,
+	NUMBER_OF_ALL_CHAT_CHANNELS
 };
 
 /* ---------- prototypes/NETWORK_CHAT.C */
+
+/* push an online social line ([G] / [C] / [F]) into the native in-game HUD chat */
+void network_chat_push_social(short social_channel, char const *sender_name, char const *body);
 
 /* every frame (main.c): the keys that start typing a line, and those typed */
 void network_chat_update(void);

@@ -121,6 +121,7 @@ OPENFORGE_OBJCOPY_REDEFINES: Dict[str, List[str]] = {
 
 OPENFORGE_NET_OVERRIDE_SOURCES = {
     "source/networking/network_server_message_handler.c",
+    "source/networking/network_server_manager.c",
     "source/networking/network_client_manager.c",
     "port/linux/game/menu_functions.c",
     "port/linux/src/p2p_lobby.c",

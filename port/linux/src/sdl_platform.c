@@ -122,6 +122,10 @@ static BOOL forge_pointer_wanted;
 #endif
 static BOOL scoreboard_pointer_active;
 
+/* the FaberOnline Guide's keys pressed since platform_guide_poll_keys last
+looked (port/linux/game/faber_guide.c) */
+static unsigned int guide_keys_pressed;
+
 /* debug keyboard queue */
 #define KEYSTROKE_QUEUE_SIZE 64
 static struct platform_keystroke keystroke_queue[KEYSTROKE_QUEUE_SIZE];
@@ -152,6 +156,8 @@ void updater_poll(SDL_Window *window);
 void openforge_faberlive_init(void);
 void openforge_faberlive_poll(void);
 int openforge_faberlive_open_guide(int initial_tab);
+int openforge_faberlive_open_auth(void);
+int openforge_faberlive_is_hub_managed(void);
 int forge_is_main_menu_active(void);
 int openforge_packs_active(void);
 int openforge_profiles_active(void);
@@ -2540,6 +2546,21 @@ void platform_pump_events(void)
 				input_state.keys[event.key.scancode] = event.key.down;
 				if (event.key.down)
 					keys_pressed[event.key.scancode] = 1;
+				/* (the Guide's: [Alt+F1] is taken above; F10 stays the screenshot's) */
+				if (event.key.down && !event.key.repeat)
+				{
+					if (event.key.scancode == SDL_SCANCODE_ESCAPE)
+						guide_keys_pressed |= PLATFORM_UI_ED_KEY_ESC;
+					else if (event.key.scancode == SDL_SCANCODE_TAB)
+						guide_keys_pressed |= PLATFORM_UI_ED_KEY_TAB;
+					else if (event.key.scancode == SDL_SCANCODE_F9)
+					{
+						const char *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
+
+						if (!ext_lp || strcmp(ext_lp, "1") != 0)
+							guide_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
+					}
+				}
 			}
 			if (binding_capture == _binding_capture_waiting && event.key.down && !event.key.repeat &&
 				event.key.scancode != SDL_SCANCODE_F11 && event.key.scancode != SDL_SCANCODE_F12)
@@ -2576,8 +2597,10 @@ void platform_pump_events(void)
 				platform_window_set_fullscreen(!platform_window_fullscreen());
 			}
 #endif
+			/* (F9 returns to FaberOnline only when it launched the game with
+			HALO_EXTERNAL_LAUNCHPAD=1; F6 stays Forge's Test Mode) */
 			if (event.key.down && !event.key.repeat &&
-				(event.key.scancode == SDL_SCANCODE_F9 || event.key.scancode == SDL_SCANCODE_F6) &&
+				event.key.scancode == SDL_SCANCODE_F9 &&
 				!halo_server_mode())
 			{
 #if defined(OPENFORGE_BUILD) && defined(_WIN32)
@@ -3226,6 +3249,55 @@ static void screen_keyboard_update(void)
 }
 
 #endif
+unsigned int platform_guide_poll_keys(unsigned int *pressed_out)
+{
+	unsigned int held = 0;
+
+	pthread_mutex_lock(&input_lock);
+	if (input_state.keys[SDL_SCANCODE_F9]) held |= PLATFORM_UI_ED_KEY_F9;
+	if (input_state.keys[SDL_SCANCODE_F10]) held |= PLATFORM_UI_ED_KEY_F10;
+	if (input_state.keys[SDL_SCANCODE_TAB]) held |= PLATFORM_UI_ED_KEY_TAB;
+	if (input_state.keys[SDL_SCANCODE_LSHIFT] || input_state.keys[SDL_SCANCODE_RSHIFT]) held |= PLATFORM_UI_ED_KEY_SHIFT;
+	if (input_state.keys[SDL_SCANCODE_ESCAPE]) held |= PLATFORM_UI_ED_KEY_ESC;
+	if (pressed_out)
+	{
+		*pressed_out = guide_keys_pressed;
+		guide_keys_pressed = 0;
+	}
+	pthread_mutex_unlock(&input_lock);
+	return held;
+}
+
+int platform_overlay_host_active(void)
+{
+#if defined(OPENFORGE_BUILD) && defined(_WIN32)
+	if (openforge_faberlive_is_hub_managed())
+		return 1;
+#endif
+	{
+		const char *overlay = getenv("HALO_FABERLIVE_OVERLAY");
+
+		return (overlay && strcmp(overlay, "1") == 0) ? 1 : 0;
+	}
+}
+
+int platform_overlay_signal_host(int open_guide)
+{
+#if defined(OPENFORGE_BUILD) && defined(_WIN32)
+	return open_guide ? openforge_faberlive_open_guide(0) : openforge_faberlive_open_auth();
+#else
+	(void)open_guide;
+	return 0;
+#endif
+}
+
+BOOL platform_open_web_overlay(const char *url)
+{
+	if (!url || strncmp(url, "https://", 8) != 0)
+		return FALSE;
+	return SDL_OpenURL(url) ? TRUE : FALSE;
+}
+
 void platform_input_read(struct platform_input_state *state, BOOL consume_motion)
 {
 	pthread_mutex_lock(&input_lock);

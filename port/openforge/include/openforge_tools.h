@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_TOOLS.H
  *
- * Phase 6: Symmetry Mode (Mirror X / Mirror Y / Radial 180 + Team Flip),
+ * Symmetry Mode (Mirror X / Mirror Y / Radial 180 + Team Flip),
  * Multi-Select & Reusable Rigid Prefabs (.oftpl), and Terrain-Conform
  * Procedural Scatter Brush.
  */

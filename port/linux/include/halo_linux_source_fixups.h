@@ -60,6 +60,12 @@ int halo_fixed_step(void);
 /* the Custom Edition tag cache window, or NULL unless the
 game.custom_edition setting reserved it (port/linux/src/xbox_memory.c) */
 void *halo_custom_edition_tag_cache(void);
+unsigned long halo_custom_edition_tag_cache_capacity(void);
+void *halo_custom_edition_tag_cache_commit(unsigned long bytes);
+void halo_custom_edition_tag_cache_decommit(void);
+int halo_ce_window_contains(unsigned long address, unsigned long size);
+void *halo_ce_window_subcommit(unsigned long address, unsigned long size);
+void halo_ce_window_subdecommit(unsigned long address, unsigned long size);
 /* where Halo PC keeps the channels of the pixels a Custom Edition bitmap
 just arrived at (an enum custom_edition_channel_order,
 port/linux/game/cache_file_formats.h), which the renderer then samples in
@@ -192,5 +198,8 @@ int forge_sidecar_should_skip_netgame_equipment_spawn(
 float forge_flyable_camera_scale(long unit_index);
 float forge_flyable_lift(long vehicle_index, float stock_factor);
 void forge_flyable_sweep(long vehicle_index);
+
+/* port/openforge/src/openforge_3d_mode.c: non-zero while Forge Monitor mode is active. */
+int openforge_monitor_mode_active(void);
 
 #endif

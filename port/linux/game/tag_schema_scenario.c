@@ -72,6 +72,7 @@ enum
 	NUMBER_OF_CONVERSATION_LINE_ADDRESS_TYPES = 3,
 	/* hs.c */
 	MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO = 19001,
+	MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO_OCEMU = 32767,
 	HS_SYNTAX_DATA_SIZE = 0x38 + MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO * 0x14,
 	HS_SYNTAX_DATA_SIGNATURE = 'd@t@',
 	/* hs.c: the map's globals share the 0x400 globals with the game's 443
@@ -317,8 +318,8 @@ typedef char verify_scenario_size[sizeof(struct scenario) == 0x5B0 ? 1 : -1];
 
 /* the script nodes reached so far, and those still to walk
 (scenario_check_scripts) */
-static unsigned long hs_nodes_reached[(MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO + 31) / 32];
-static short hs_nodes_to_walk[MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO];
+static unsigned long hs_nodes_reached[(MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO_OCEMU + 31) / 32];
+static short hs_nodes_to_walk[MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO_OCEMU];
 
 /* ---------- private code */
 
@@ -473,7 +474,19 @@ static boolean scenario_check_scripts(
 
 	/* (hs.c finds a header that is not its own damaged, and runs no
 	scripts) */
-	if (scenario->hs_syntax_data.size != HS_SYNTAX_DATA_SIZE ||
+	if (tag_validate_ocemu_limits_enabled())
+	{
+		if (nodes->signature != HS_SYNTAX_DATA_SIGNATURE ||
+			nodes->maximum_count <= 0 ||
+			nodes->maximum_count > MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO_OCEMU ||
+			scenario->hs_syntax_data.size != (long)(0x38 + (long)nodes->maximum_count * 0x14) ||
+			nodes->size != sizeof(struct hs_syntax_node) ||
+			nodes->count < 0 || nodes->count > nodes->maximum_count)
+		{
+			return TRUE;
+		}
+	}
+	else if (scenario->hs_syntax_data.size != HS_SYNTAX_DATA_SIZE ||
 		nodes->signature != HS_SYNTAX_DATA_SIGNATURE ||
 		nodes->maximum_count != MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO ||
 		nodes->size != sizeof(struct hs_syntax_node) ||

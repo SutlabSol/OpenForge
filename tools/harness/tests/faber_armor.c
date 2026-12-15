@@ -266,5 +266,31 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
+	if (strcmp(argv[1], "load_before_init_and_clamp") == 0)
+	{
+		struct faber_armor_loadout lo;
+		char small_line[12];
+		char small_json[16];
+		size_t next_pos;
+
+		s_armor_initialized = FALSE;
+		faber_armor_reset_profile_state();
+		faber_armor_load_profile_line("ARMOR:1:3:2:14:8:4:1:2:3:4:0:0:0:0");
+		CHECK(s_armor_initialized, "load_profile_line marks s_armor_initialized");
+		faber_armor_initialize();
+		faber_armor_get_loadout(0, &lo);
+		CHECK(lo.species == 1 && lo.elite_preset == 3 && lo.primary_color == 14,
+			"load_profile_line survives later faber_armor_initialize");
+
+		memset(small_line, 0, sizeof(small_line));
+		next_pos = faber_armor_append_profile_line(small_line, 2, sizeof(small_line));
+		CHECK(next_pos == sizeof(small_line) - 1, "clamped line len=%lu", (unsigned long)next_pos);
+
+		memset(small_json, 0, sizeof(small_json));
+		next_pos = faber_armor_append_json(&lo, small_json, 3, sizeof(small_json));
+		CHECK(next_pos == sizeof(small_json) - 1, "clamped json len=%lu", (unsigned long)next_pos);
+		return 0;
+	}
+
 	return 2;
 }

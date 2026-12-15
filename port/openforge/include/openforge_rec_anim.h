@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_REC_ANIM.H
  *
- * Phase 4: Dropship & Ground Vehicle Route -> Native Halo v4 recorded_animation_definition
+ * Dropship & Ground Vehicle Route -> Native Halo v4 recorded_animation_definition
  * compiler (event stream compatible with source/cutscene/recorded_animation_playback.c
  * and port/linux/game/tag_schema_scenario.c).
  */

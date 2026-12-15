@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_HS_GEN.H
  *
- * Phase 4: Visual Mission Logic -> Clean HaloScript (.hsc) Generator &
+ * Visual Mission Logic -> Clean HaloScript (.hsc) Generator &
  * Self-Contained CE v609 Syntax-Tree Bytecode Compiler (writes hs_syntax_data,
  * hs_scripts, hs_globals, hs_references, and hs_string_constants directly).
  */

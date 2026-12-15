@@ -598,15 +598,21 @@ static boolean custom_edition_forge_sidecar(
 	size_t n;
 	char const *bm;
 
+	static char const *const map_exts[] = { ".map", ".ocem", ".ocemu" };
+	short ext_i;
+
 	if (out_is_mcc_base)
 		*out_is_mcc_base = FALSE;
 
-	csprintf(path, "%s%s.map", folder, name);
-	stream = fopen(path, "rb");
-	if (stream)
+	for (ext_i = 0; ext_i < (short)NUMBEROF(map_exts); ext_i++)
 	{
-		fclose(stream);
-		return FALSE;
+		csprintf(path, "%s%s%s", folder, name, map_exts[ext_i]);
+		stream = fopen(path, "rb");
+		if (stream)
+		{
+			fclose(stream);
+			return FALSE;
+		}
 	}
 	csprintf(path, "%s%s.txt", folder, name);
 	stream = fopen(path, "rb");
@@ -645,7 +651,14 @@ static void custom_edition_map_add(
 	boolean campaign;
 	boolean is_sidecar_only = FALSE;
 	boolean is_mcc_base = FALSE;
+	boolean is_ocem_ext = FALSE;
+	boolean is_ocemu_ext = FALSE;
 	short map_index;
+
+	if (extension && !csstrcasecmp(extension, "ocem"))
+		is_ocem_ext = TRUE;
+	else if (extension && !csstrcasecmp(extension, "ocemu"))
+		is_ocemu_ext = TRUE;
 
 	if (!csstrcasecmp(extension, "txt"))
 	{
@@ -653,7 +666,7 @@ static void custom_edition_map_add(
 			return;
 		is_sidecar_only = TRUE;
 	}
-	else if (csstrcasecmp(extension, "map"))
+	else if (csstrcasecmp(extension, "map") && !is_ocem_ext && !is_ocemu_ext)
 	{
 		return;
 	}
@@ -741,6 +754,22 @@ static void custom_edition_map_add(
 			i++;
 		}
 		map->display_name[6 + i] = 0;
+	}
+	else if (!is_sidecar_only && (is_ocem_ext || is_ocemu_ext))
+	{
+		wchar_t const *prefix = is_ocemu_ext ? L"[OCEM-U] " : L"[OCEM] ";
+		short prefix_len = is_ocemu_ext ? 9 : 7;
+		wchar_t tmp_name[NUMBEROF(map->display_name)];
+		short i = 0;
+
+		csmemcpy(tmp_name, map->display_name, sizeof(tmp_name));
+		csmemcpy(map->display_name, prefix, (size_t)prefix_len * sizeof(wchar_t));
+		while (tmp_name[i] && prefix_len + i + 1 < (short)NUMBEROF(map->display_name))
+		{
+			map->display_name[prefix_len + i] = tmp_name[i];
+			i++;
+		}
+		map->display_name[prefix_len + i] = 0;
 	}
 	custom_edition_map_description_read(map);
 	/* (named for its hash by a build of before: its name given back,
@@ -1085,7 +1114,8 @@ short custom_edition_maps_display_index(
 	if (custom_edition_map_file_path(level_name, path))
 	{
 		char const *file_name = tag_name_strip_path(path);
-		short length = (short)csstrlen(file_name) - (short)(sizeof(".map") - 1);
+		char const *dot = strrchr(file_name, '.');
+		short length = dot ? (short)(dot - file_name) : (short)csstrlen(file_name);
 
 		for (map_index = 0; length > 0 && map_index < globals->map_count; map_index++)
 		{

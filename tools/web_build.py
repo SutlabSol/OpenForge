@@ -247,7 +247,12 @@ def generate_web_build(n: Writer, sln: Any) -> None:
     for source in sorted(platform_dir.glob("*.c")):
         if source.name in WEB_EXCLUDE:
             continue
-        add_object(source, posix_cflags if source.name.startswith("posix_") else platform_cflags)
+        if source.name == "ocem_zstd.c":
+            add_object(source, f"{platform_cflags} -Iport/third_party/zstd/lib -Iport/third_party/zstd/lib/common -w")
+        elif source.name == "ocem_codecs.c":
+            add_object(source, f"{platform_cflags} -w")
+        else:
+            add_object(source, posix_cflags if source.name.startswith("posix_") else platform_cflags)
     for source in hud_assets_build(n, "web", build_dir / "generated" / "hud_hires_assets.c"):
         add_object(source, platform_cflags)
     for source in sorted((PORT_DIR / "src").glob("*.c")):

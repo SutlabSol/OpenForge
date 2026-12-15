@@ -56,6 +56,34 @@ PEAK_BRIGHTNESSES = [("AUTO", "0")] + [(str(nits), str(nits)) for nits in
 # port/linux/src/menu_files.c); key names the row's widgets where two rows set
 # one setting (one for each platform), else the setting's name does
 SCREENS = {
+    "social": {
+        "screen": "social_settings_screen",
+        "header": ("header_social", f"{PE}/social/header_social"),
+        "spacing": 30,
+        "help_font": "ui\\small_ui",
+        "help_top": 346,
+        "help_height": 64,
+        "rows": [
+            ("ONLINE SOCIAL:", "social.enabled", ON_OFF,
+             "Connect to OpenForge online social (friends, chat,\ninvites, presence). OFF cuts all social links.", None),
+            ("STAT TRACKING:", "stats.web_sync", ON_OFF,
+             "Sync campaign, firefight, and multiplayer stats\nto your halostats.cc career profile.", None),
+            ("SOCIAL CHAT:", "social.global_chat", ON_OFF,
+             "Enable global, clan, and friend chat on the main\nmenu and inside the in-game chat feed.", None),
+            ("MAIN MENU SOCIAL UI:", "social.main_menu_ui", ON_OFF,
+             "Show the Chat button, Social tab, and nameplate\non the main menu. OFF hides them while running.", None),
+            ("NAMEPLATE:", "display.nameplate_enabled", ON_OFF,
+             "Show your player nameplate card on the main menu.\nOFF hides the nameplate and tucks the logo up.", None),
+            ("NAMEPLATE CORNER:", "display.nameplate_corner",
+             [("TOP RIGHT", "top_right"), ("TOP LEFT", "top_left"),
+              ("BOTTOM LEFT", "bottom_left"), ("BOTTOM RIGHT", "bottom_right")],
+             "Which corner of the main menu displays your\nplayer nameplate card.", None),
+            ("SHOW PRESENCE:", "social.show_presence", ON_OFF,
+             "Share your current map and activity status with\nonline friends and clanmates.", None),
+            ("PROFANITY FILTER:", "social.profanity_filter", ON_OFF,
+             "Filter profanity in incoming social chat\nmessages.", None),
+        ],
+    },
     "video_settings": {
         "screen": "video_settings_screen",
         "header": ("header_profile_video_settings", f"{PE}/video_settings/header_profile_video_settings"),
@@ -738,6 +766,7 @@ STRING_OVERRIDES = {
         "Choose a window or the full\\nscreen, the frame rate and more.\\n\\nProfile:",
         "Internet play, updates and the\\nmultiplayer HUD.\\n\\nProfile:",
         "Change the current profile's\\nfree-for-all multiplayer color.\\n\\nProfile:",
+        "Online social opt-out, stat tracking,\\nchat, and main menu visibility.\\n\\nProfile:",
         "Halo: Combat Evolved, the Xbox\\ngame, on this computer.\\n\\nProfile:",
     ],
 }
@@ -1239,7 +1268,7 @@ STRING_OVERRIDES.update({
 # menu_tags.c's map_strings); the inserted strings (STRING_INSERTS) are the
 # port's own, the rest of their lists the PC version's
 OVERRIDE_ORIGINALS = {
-    f"{PE}/profile_edit_descriptions": [0, None, None, None, None, None, None, 7, None],
+    f"{PE}/profile_edit_descriptions": [0, None, None, None, None, None, None, 7, None, None],
     f"{MT}/multiplayer_options": [0, 1, 2, 3, None, 5, None, None],
     f"{MT}/multiplayer_option_descriptions": [0, 1, None, None, 4, None, 5],
     "main_menu/gametype_select/var_gametype_banks": [0, None, 2],
@@ -1287,6 +1316,8 @@ WIDGET_PATCHES = {
     # button settings, BITMAP_FRAMES; menu_functions.c's
     # profile_gamepad_layout)
     f"{PE}/profile_edit_extended_desc_pic": {"inputs": ["port gamepad layout preview"]},
+    f"{PE}/profile_edit_select_list": {"insert_before": {
+        f"{PE}/about_item": [f'<child widget="{PE}/social_profile_item"/>']}},
     # (straight to their screens: no "checking for updates" dialog, which
     # asked the PC version's servers)
     f"{MT}/multiplayer_type_join_internet_item": {"set": {"string_index": 6}, "handlers": [

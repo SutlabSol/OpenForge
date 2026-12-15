@@ -10,6 +10,7 @@ COLLISION_FEATURES.C
 #include "collision_bsp_definitions.h"
 #include "render/render_debug.h"
 #include "tag_files/tag_groups.h"
+#include "ocem_bvh.h" /* port: port/linux/game/ocem_bvh.h */
 
 /* ---------- constants */
 
@@ -482,6 +483,16 @@ void collision_bsp_get_features_in_sphere(
 	match_assert("c:\\halo\\SOURCE\\physics\\collision_features.c", 429, features->count[_collision_feature_sphere]>=0 && features->count[_collision_feature_sphere]<=MAXIMUM_COLLISION_FEATURES_PER_TEST);
 	match_assert("c:\\halo\\SOURCE\\physics\\collision_features.c", 430, features->count[_collision_feature_cylinder]>=0 && features->count[_collision_feature_cylinder]<=MAXIMUM_COLLISION_FEATURES_PER_TEST);
 	match_assert("c:\\halo\\SOURCE\\physics\\collision_features.c", 431, features->count[_collision_feature_prism]>=0 && features->count[_collision_feature_prism]<=MAXIMUM_COLLISION_FEATURES_PER_TEST);
+
+	/* port: OCEM 1:1 quantized BVH collision features replace proxy BSP */
+	{
+		struct ocem_bvh const *ocem_bvh = ocem_bvh_get_active(bsp);
+		if (ocem_bvh)
+		{
+			ocem_bvh_get_features_in_sphere(ocem_bvh, result, matrix, height, width, object_index, features);
+			return;
+		}
+	}
 
 	{
 		long feature_index;

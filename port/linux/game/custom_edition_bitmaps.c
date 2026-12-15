@@ -44,6 +44,7 @@ in the loaded map's tags, once the mods' bitmaps are in them.
 #include "cache_file_formats.h"
 #include "custom_edition_cache.h"
 #include "mcc_cache.h"
+#include "ocem_codecs.h"
 
 #include <stdlib.h>
 #include <xtl.h>
@@ -779,6 +780,9 @@ boolean custom_edition_bitmaps_verify(
 	int32_t tag_index = NONE;
 	long bitmap_count = 0;
 	long unswizzled_count = 0;
+	long clamped_count = 0;
+	int max_tex = ocem_config_max_texture_size();
+	unsigned long otex_base = custom_edition_ocem_tex_base();
 
 	while ((group = custom_edition_cache_tag_next(tag_cache, loaded_bytes, BITMAP_GROUP_TAG, sizeof(*group), &tag_index)) != NULL)
 	{
@@ -787,6 +791,36 @@ boolean custom_edition_bitmaps_verify(
 		for (bitmap_index = 0; bitmap_index < group->bitmaps.count; bitmap_index++)
 		{
 			struct bitmap_data *bitmap = TAG_BLOCK_GET_ELEMENT(&group->bitmaps, bitmap_index, struct bitmap_data);
+
+			if (max_tex > 0 &&
+				(unsigned long)bitmap->pixels_offset < otex_base &&
+				bitmap->type == _bitmap_type_2d &&
+				!TEST_FLAG(bitmap->flags, _bitmap_linear_bit) &&
+				bitmap->mipmap_count > 0 &&
+				(bitmap->width > max_tex || bitmap->height > max_tex) &&
+				bitmap_verify(bitmap, FALSE))
+			{
+				boolean was_clamped = FALSE;
+
+				while ((bitmap->width > max_tex || bitmap->height > max_tex) &&
+					bitmap->mipmap_count > 0 &&
+					bitmap->width >= 8 &&
+					bitmap->height >= 8)
+				{
+					long mip0_bytes = bitmap_mipmap_get_pixel_data_size(bitmap, 0);
+
+					if (mip0_bytes <= 0 || mip0_bytes >= bitmap->pixels_size)
+						break;
+					bitmap->pixels_offset += mip0_bytes;
+					bitmap->pixels_size -= mip0_bytes;
+					bitmap->width >>= 1;
+					bitmap->height >>= 1;
+					bitmap->mipmap_count--;
+					was_clamped = TRUE;
+				}
+				if (was_clamped)
+					clamped_count++;
+			}
 
 			if (!bitmap_readable(bitmap))
 			{
@@ -823,6 +857,10 @@ boolean custom_edition_bitmaps_verify(
 			}
 			bitmap_count++;
 		}
+	}
+	if (clamped_count)
+	{
+		error(_error_silent, "ocem: clamped %ld bitmaps to max_texture_size=%d", clamped_count, max_tex);
 	}
 	if (unswizzled_count)
 	{

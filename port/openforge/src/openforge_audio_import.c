@@ -1,7 +1,7 @@
 /*
  * OPENFORGE_AUDIO_IMPORT.C
  *
- * Phase 4: WAV (8/16/24-bit PCM) & OGG Vorbis -> Xbox IMA ADPCM transcoder,
+ * WAV (8/16/24-bit PCM) & OGG Vorbis -> Xbox IMA ADPCM transcoder,
  * 30 Hz RMS lip-sync envelope generator, SDL3 audition player, and self-contained
  * Custom Edition v609 'snd!' / 'lsnd' tag baker.
  */
@@ -76,7 +76,7 @@ extern int32_t openforge_cb_import_donor_tag_ex(
 	uint32_t group_tag,
 	char const *tag_path,
 	char const *donor_map_path_or_null,
-	uint32_t reserve_flags);
+	int flush_raw_now);
 extern int openforge_cb_extract_stock_sound_raw(
 	char const *map_file_path,
 	uint32_t group_tag,

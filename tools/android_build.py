@@ -466,7 +466,12 @@ def generate_android_build(n: Writer, sln: Any) -> None:
     for source in sorted((LINUX_DIR / "src").glob("*.c")):
         if source.name.startswith("posix_") or source.name in guest_excluded:
             continue
-        objects.append(guest_object(source, platform_cflags))
+        if source.name == "ocem_zstd.c":
+            objects.append(guest_object(source, f"{platform_cflags} -Iport/third_party/zstd/lib -Iport/third_party/zstd/lib/common -w"))
+        elif source.name == "ocem_codecs.c":
+            objects.append(guest_object(source, f"{platform_cflags} -w"))
+        else:
+            objects.append(guest_object(source, platform_cflags))
     # the high-res HUD's textures (port/assets/hud; port/linux/src/hud_hires.c)
     for source in hud_assets_build(n, "android", gen_dir / "hud_hires_assets.c"):
         objects.append(guest_object(source, platform_cflags))

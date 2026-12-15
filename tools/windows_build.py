@@ -23,11 +23,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .linux_build import (EXPAT_SOURCES as LINUX_EXPAT_SOURCES, GAME_BASE_FLAGS, LINUX_PROFILE, MBEDTLS_DIR,
-                          MINIUPNPC_DIR, OPTIMISATION, PLATFORM_WARNING_FLAGS, THIRD_PARTY_INCLUDES, WINDOWS_PROFILE,
-                          XDK_INCLUDE, ZLIB_DIR, common_third_party_objects, compile_launcher, configuration_defines,
+                          MINIUPNPC_DIR, MONOCYPHER_DIR, OPTIMISATION, OPUS_DIR, PLATFORM_WARNING_FLAGS,
+                          THIRD_PARTY_INCLUDES, WINDOWS_PROFILE, XDK_INCLUDE, ZLIB_DIR, ZLIB_DEFINES, ZLIB_SOURCES,
+                          common_third_party_objects, compile_launcher, configuration_defines,
                           game_defines_and_includes, game_sources, lto_mode, march_flag, mbedtls_sources,
-                          miniupnpc_sources, pgo_mode, pgo_profile, profile_use_flags, quote_path, updater_defines,
-                          xdk_headers)
+                          miniupnpc_sources, opus_cflags, opus_sources, pgo_mode, pgo_profile, profile_use_flags,
+                          quote_path, updater_defines, xdk_headers)
 from .embed_assets import hud_assets_build, hud_configure_inputs, server_ui_build
 from .ninja_syntax import Writer
 from .openforge_build import (OPENFORGE_DIR, OPENFORGE_NET_OVERRIDE, OPENFORGE_NET_OVERRIDE_SOURCES,
@@ -95,6 +96,7 @@ GAME_FLAGS = list(GAME_BASE_FLAGS)
 PLATFORM_FLAGS = [
     "-std=gnu11",
     "-DHALO_LINUX_PLATFORM_LAYER",
+    "-DXML_STATIC",
     *PLATFORM_WARNING_FLAGS,
     "-Wno-microsoft-enum-forward-reference",
     "-Wno-language-extension-token",
@@ -127,6 +129,8 @@ def windows_configure_inputs() -> List[Path]:
         PORT_DIR / "src",
         LINUX_DIR / "src",
         LINUX_DIR / "game",
+        Path("port/tools/ocem_verify_test.c"),
+        Path("port/faberlite_sdk"),
         *openforge_configure_inputs(),
         *hud_configure_inputs(),
     ]
@@ -365,7 +369,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     # one overrun, as at the first failed assertion; a release build does
     # not, so that an overrun nobody has met cannot end a game)
     abi = " ".join(WINDOWS_ABI_FLAGS + [march_flag(sln)] + configuration_defines(sln)
-                   + ["-DOPENFORGE_BUILD=1", f"-I{OPENFORGE_DIR / 'include'}"]
+                   + ["-DOPENFORGE_BUILD=1", f"-I{OPENFORGE_DIR / 'include'}", "-Iport/faberlite_sdk"]
                    + ([] if getattr(sln, "port_release", False) else ["-fstack-protector-strong"]))
     sdl_include = SDL_DIR / "include"
     libs = " ".join(
@@ -482,10 +486,10 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
             elif source.name in ("openforge_profiles_io.c", "openforge_cosmetics_io.c"):
                 add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
-            elif source.name in ("faber_lite_loader.c", "openforge_migrator.c"):
+            elif source.name == "openforge_migrator.c":
                 add_object(source, f"{win32_cflags} -I{OPENFORGE_DIR / 'include'}")
             elif source.name == "openforge_zstd.c":
-                add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'} -Iport/third_party/zstd/lib -Iport/third_party/zstd/lib/common -w")
+                add_object(source, f"{platform_cflags} -I{OPENFORGE_DIR / 'include'}")
             else:
                 add_object(source, openforge_cflags(game_cflags, ZLIB_DIR))
         replaced = set(config.get("replaced_platform_sources", []))
@@ -500,6 +504,10 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                 add_object(source, f"{win32_cflags} {mbedtls_include}")
             elif source.name in ("updater.c", "server_mode.c"):
                 add_object(source, f"{platform_cflags} {updater_defines(getattr(sln, 'port_release', False))}")
+            elif source.name == "ocem_zstd.c":
+                add_object(source, f"{platform_cflags} -Iport/third_party/zstd/lib -Iport/third_party/zstd/lib/common -w")
+            elif source.name == "ocem_codecs.c":
+                add_object(source, f"{platform_cflags} -w")
             else:
                 add_object(source, platform_cflags)
         miniupnpc_include = f"-I{MINIUPNPC_DIR / 'include'} -DMINIUPNP_STATICLIB"
@@ -525,6 +533,9 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
                                          "-D_CRT_SECURE_NO_WARNINGS", "-w"]))
         for source, cflags in common_third_party_objects(abi, EXPAT_SOURCES):
             add_object(source, cflags)
+        faber_loader_c = Path("port/faberlite_sdk/faber_lite_loader.c")
+        if faber_loader_c.is_file():
+            add_object(faber_loader_c, f"{win32_cflags} -Iport/faberlite_sdk")
 
         n.build(
             outputs=output,
@@ -599,7 +610,9 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     asset_inputs = sorted(p for p in (OPENFORGE_DIR / "assets").rglob("*") if p.is_file()) if (OPENFORGE_DIR / "assets").is_dir() else []
     n.build(outputs=data_stamp, rule="openforge_stage_data", inputs=asset_inputs)
     win_targets = [output, sdl_dll, brokers, masters, timer, data_stamp]
-    faber_lite_src = Path(os.environ.get("FABERONLINE_LITE_DLL", ""))
+    faber_lite_src = Path("port/faberlite_sdk/bin/x86/FaberOnlineLite.dll")
+    if not faber_lite_src.is_file():
+        faber_lite_src = Path(os.environ.get("FABERONLINE_LITE_DLL", ""))
     if not faber_lite_src.is_file():
         faber_lite_src = Path("../FaberSuite/build/windows/FaberOnlineLite.dll")
     if faber_lite_src.is_file():
@@ -607,4 +620,80 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         n.build(outputs=faber_lite_dst, rule="windows_copy", inputs=faber_lite_src)
         win_targets.append(faber_lite_dst)
     n.build(outputs="windows", rule="phony", inputs=win_targets)
+    n.newline()
+    generate_windows_ocem_verify_test(n)
+
+
+def generate_windows_ocem_verify_test(n: Writer) -> None:
+    """Standalone OCEM v1/v2 container validator (PC UNLIMITED & Universal profiles)."""
+    verify_dir = BUILD / "obj_ocem_verify"
+    abi = "--target=i686-pc-windows-msvc"
+    crt_flags = "-D_CRT_SECURE_NO_WARNINGS -D_CRT_NONSTDC_NO_WARNINGS"
+    vendor_objs: List[Path] = []
+
+    def compile_obj(src: Path, out_obj: Path, cflags: str) -> None:
+        n.build(outputs=out_obj, rule="windows_cc", inputs=src, variables={"cflags": cflags})
+
+    mono_src = MONOCYPHER_DIR / "monocypher.c"
+    mono_obj = verify_dir / "vendor" / "monocypher.o"
+    compile_obj(mono_src, mono_obj, f"{abi} -std=gnu11 -O2 -w {crt_flags}")
+    vendor_objs.append(mono_obj)
+
+    zlib_flags = f"{abi} -std=gnu11 -O2 -w {crt_flags} {' '.join(ZLIB_DEFINES)}"
+    for name in ZLIB_SOURCES:
+        zsrc = ZLIB_DIR / name
+        zobj = verify_dir / "vendor" / "zlib" / zsrc.with_suffix(".o").name
+        compile_obj(zsrc, zobj, zlib_flags)
+        vendor_objs.append(zobj)
+
+    opus_flags = f"{opus_cflags(abi)} -w {crt_flags}"
+    for osrc in opus_sources():
+        oobj = verify_dir / "vendor" / "opus" / osrc.with_suffix(".o").name
+        compile_obj(osrc, oobj, opus_flags)
+        vendor_objs.append(oobj)
+
+    zstd_src = LINUX_DIR / "src" / "ocem_zstd.c"
+    zstd_obj = verify_dir / "vendor" / "ocem_zstd.o"
+    compile_obj(
+        zstd_src,
+        zstd_obj,
+        f"{abi} -std=gnu11 -O2 -w {crt_flags} -DOCEM_STANDALONE_TEST=1 "
+        "-iquote port/linux/include -Iport/linux/game -Iport/third_party/zstd -Iport/third_party/zstd/lib",
+    )
+    vendor_objs.append(zstd_obj)
+
+    test_sources = [
+        LINUX_DIR / "src" / "ocem_codecs.c",
+        LINUX_DIR / "game" / "cache_file_formats.c",
+        LINUX_DIR / "game" / "ocem_mesh.c",
+        LINUX_DIR / "game" / "ocem_bvh.c",
+        LINUX_DIR / "game" / "ocem_model.c",
+        LINUX_DIR / "game" / "ocem_tag_ext.c",
+        LINUX_DIR / "game" / "ocem_pbr.c",
+        LINUX_DIR / "game" / "ocem_cache.c",
+        Path("port/tools/ocem_verify_test.c"),
+    ]
+    base_inc = (
+        f"{abi} -std=gnu11 -O2 -w -DOCEM_STANDALONE_TEST=1 {crt_flags} "
+        f"-iquote port/linux/include -Iport/linux/game -Iport/linux/src "
+        f"-I{MONOCYPHER_DIR} -I{ZLIB_DIR} -I{OPUS_DIR / 'include'}"
+    )
+    outputs: List[Path] = []
+    for profile, exe_name in ((1, "ocem_verify_test.exe"), (0, "ocem_verify_test_universal.exe")):
+        p_objs: List[Path] = []
+        p_cflags = f"{base_inc} -DOCEM_BUILD_PROFILE={profile}"
+        for src in test_sources:
+            pobj = verify_dir / f"p{profile}" / f"{src.stem}.o"
+            compile_obj(src, pobj, p_cflags)
+            p_objs.append(pobj)
+        exe_out = BUILD / exe_name
+        n.build(
+            outputs=exe_out,
+            rule="windows_link",
+            inputs=p_objs + vendor_objs,
+            variables={"ldflags": f"{abi} -fuse-ld=lld -O2 -Wl,/SUBSYSTEM:CONSOLE", "libs": ""},
+        )
+        outputs.append(exe_out)
+
+    n.build(outputs="ocem_verify_test", rule="phony", inputs=outputs)
     n.newline()

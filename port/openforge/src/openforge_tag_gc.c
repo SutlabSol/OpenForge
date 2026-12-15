@@ -54,14 +54,6 @@
 extern char const *custom_edition_cache_loaded_path(void);
 extern boolean custom_edition_map_file_path(char const *map_name, char *path);
 extern char const *mcc_cache_level_name(void);
-extern int32_t openforge_cb_import_donor_tag_ex(
-	struct forge_byte_buf *out,
-	uint32_t *io_tag_data_offset,
-	uint32_t scnr_off,
-	uint32_t group_tag,
-	char const *tag_path,
-	char const *donor_map_path_or_null,
-	int flush_raw_now);
 
 /* Declared in port/linux/game/mcc_package.h */
 extern int mcc_package_map_path(char const *name, char path[128]);
@@ -190,13 +182,13 @@ static int tg_read_file(char const *path, uint8_t **out_data, uint32_t *out_size
 	return 1;
 }
 
-static int tg_mem_src_read(void *ctx, uint32_t offset, uint32_t size, void *dst)
+static int tg_mem_src_read(void *ctx, uint64_t offset, uint32_t size, void *dst)
 {
 	struct forge_byte_buf const *b = (struct forge_byte_buf const *)ctx;
-	if (!b || !b->data || (uint64_t)offset + size > b->size)
+	if (!b || !b->data || offset > b->size || size > b->size - offset)
 		return 0;
 	if (size > 0)
-		memcpy(dst, b->data + offset, size);
+		memcpy(dst, b->data + (size_t)offset, size);
 	return 1;
 }
 
@@ -1079,11 +1071,15 @@ static void tg_walk_definition(
 	uint32_t root_foff,
 	int is_external_sound)
 {
-	struct tg_walk_frame stack[128];
+	int stack_cap = 256;
+	struct tg_walk_frame *stack = (struct tg_walk_frame *)malloc((size_t)stack_cap * sizeof(*stack));
 	int sp = 0;
 
-	if (!w || !w->mv || !root_def || root_def->size <= 0 || !root_foff)
+	if (!w || !w->mv || !root_def || root_def->size <= 0 || !root_foff || !stack)
+	{
+		free(stack);
 		return;
+	}
 
 	stack[sp].def = root_def;
 	stack[sp].foff = root_foff;
@@ -1120,7 +1116,13 @@ static void tg_walk_definition(
 
 				if (f->type == _tag_schema_struct && fdef && fdef->size > 0)
 				{
-					if (sp < 128)
+					if (sp >= stack_cap && stack_cap < 16384)
+					{
+						int ncap = stack_cap * 2;
+						struct tg_walk_frame *ns = (struct tg_walk_frame *)realloc(stack, (size_t)ncap * sizeof(*stack));
+						if (ns) { stack = ns; stack_cap = ncap; }
+					}
+					if (sp < stack_cap)
 					{
 						stack[sp].def = fdef;
 						stack[sp].foff = f_off;
@@ -1146,7 +1148,13 @@ static void tg_walk_definition(
 						{
 							if (!w->is_bsp)
 								tg_mark_claim(w, bfoff, (uint32_t)tot);
-							if (sp < 128)
+							if (sp >= stack_cap && stack_cap < 16384)
+							{
+								int ncap = stack_cap * 2;
+								struct tg_walk_frame *ns = (struct tg_walk_frame *)realloc(stack, (size_t)ncap * sizeof(*stack));
+								if (ns) { stack = ns; stack_cap = ncap; }
+							}
+							if (sp < stack_cap)
 							{
 								stack[sp].def = fdef;
 								stack[sp].foff = bfoff;
@@ -1212,6 +1220,7 @@ static void tg_walk_definition(
 			}
 		}
 	}
+	free(stack);
 }
 
 static void tg_walk_whole_map(
@@ -3015,11 +3024,15 @@ static void tg_scrub_refs_in_definition(
 	int is_external_sound,
 	uint8_t const *del_mask)
 {
-	struct tg_walk_frame stack[128];
+	int stack_cap = 256;
+	struct tg_walk_frame *stack = (struct tg_walk_frame *)malloc((size_t)stack_cap * sizeof(*stack));
 	int sp = 0;
 
-	if (!root_def || root_def->size <= 0 || !root_foff)
+	if (!root_def || root_def->size <= 0 || !root_foff || !stack)
+	{
+		free(stack);
 		return;
+	}
 	stack[sp].def = root_def;
 	stack[sp].foff = root_foff;
 	stack[sp].count = 1;
@@ -3052,7 +3065,13 @@ static void tg_scrub_refs_in_definition(
 
 				if (f->type == _tag_schema_struct && fdef && fdef->size > 0)
 				{
-					if (sp < 128)
+					if (sp >= stack_cap && stack_cap < 16384)
+					{
+						int ncap = stack_cap * 2;
+						struct tg_walk_frame *ns = (struct tg_walk_frame *)realloc(stack, (size_t)ncap * sizeof(*stack));
+						if (ns) { stack = ns; stack_cap = ncap; }
+					}
+					if (sp < stack_cap)
 					{
 						stack[sp].def = fdef;
 						stack[sp].foff = f_off;
@@ -3177,6 +3196,7 @@ static void tg_scrub_refs_in_definition(
 			}
 		}
 	}
+	free(stack);
 }
 
 static void tg_scrub_all_deleted_refs(struct tg_map_view *mv, uint8_t const *del_mask)
@@ -3232,10 +3252,14 @@ static void tg_remap_refs_in_definition(
 	uint32_t new_tid,
 	uint32_t new_path_va)
 {
-	struct tg_walk_frame stack[128];
+	int stack_cap = 256;
+	struct tg_walk_frame *stack = (struct tg_walk_frame *)malloc((size_t)stack_cap * sizeof(*stack));
 	int sp = 0;
-	if (!root_def || root_def->size <= 0 || !root_foff)
+	if (!root_def || root_def->size <= 0 || !root_foff || !stack)
+	{
+		free(stack);
 		return;
+	}
 	stack[sp].def = root_def;
 	stack[sp].foff = root_foff;
 	stack[sp].count = 1;
@@ -3268,7 +3292,13 @@ static void tg_remap_refs_in_definition(
 
 				if (f->type == _tag_schema_struct && fdef && fdef->size > 0)
 				{
-					if (sp < 128)
+					if (sp >= stack_cap && stack_cap < 16384)
+					{
+						int ncap = stack_cap * 2;
+						struct tg_walk_frame *ns = (struct tg_walk_frame *)realloc(stack, (size_t)ncap * sizeof(*stack));
+						if (ns) { stack = ns; stack_cap = ncap; }
+					}
+					if (sp < stack_cap)
 					{
 						stack[sp].def = fdef;
 						stack[sp].foff = f_off;
@@ -3327,6 +3357,7 @@ static void tg_remap_refs_in_definition(
 			}
 		}
 	}
+	free(stack);
 }
 
 static int tg_remap_refs_in_buffer_ex(
@@ -3818,7 +3849,7 @@ static uint32_t tg_apply_tier3_model_repack(
 	int vmap_cnt = 0, imap_cnt = 0;
 	uint32_t saved_bytes;
 
-	if (old_msz == 0 || m_off < mv->bsp_end || m_off + old_msz > mv->tag_data_offset || old_vsz > old_msz)
+	if (old_msz == 0 || m_off < mv->bsp_end || (uint64_t)m_off + old_msz > mv->tag_data_offset || old_vsz > old_msz)
 		return 0;
 
 	old_isz = old_msz - old_vsz;
@@ -3890,7 +3921,7 @@ static uint32_t tg_apply_tier3_model_repack(
 				parts[pcnt].vtx_type = vtype;
 				parts[pcnt].vtx_cnt = vcnt;
 				parts[pcnt].vtx_off = voff;
-				parts[pcnt].vtx_bytes = (vcnt > 0) ? ((uint32_t)vcnt * vs) : 0u;
+				parts[pcnt].vtx_bytes = (vcnt > 0 && vcnt <= 65535) ? ((uint32_t)vcnt * vs) : 0u;
 				parts[pcnt].surviving = del_mask[i] ? 0 : 1;
 				if (!del_mask[i])
 					surv_parts++;
@@ -4714,7 +4745,8 @@ int openforge_tag_gc_verify_invariants(
 					if (err) snprintf(err, err_cap, "invariant 4 fail: live tag %ld has out-of-bounds VA 0x%08lX", (long)i, (unsigned long)dva);
 					return 0;
 				}
-				if (tomb_claimed[rel])
+				if (tomb_claimed[rel] || (rel + 3u < mv.tag_data_size &&
+					(tomb_claimed[rel + 1u] || tomb_claimed[rel + 2u] || tomb_claimed[rel + 3u])))
 				{
 					free(live_claimed); free(ptrs.items); free(tomb_claimed);
 					if (err) snprintf(err, err_cap, "invariant 4 fail: live tag %ld overlaps tombstone", (long)i);
@@ -4729,6 +4761,12 @@ int openforge_tag_gc_verify_invariants(
 			{
 				free(live_claimed); free(ptrs.items); free(tomb_claimed);
 				if (err) snprintf(err, err_cap, "invariant 6 fail: out-of-bounds pointer VA 0x%08lX", (unsigned long)va);
+				return 0;
+			}
+			if (tomb_claimed[va - mv.base_va])
+			{
+				free(live_claimed); free(ptrs.items); free(tomb_claimed);
+				if (err) snprintf(err, err_cap, "invariant 5 fail: pointer VA 0x%08lX lands in tombstone", (unsigned long)va);
 				return 0;
 			}
 		}

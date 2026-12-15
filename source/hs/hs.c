@@ -3654,6 +3654,7 @@ holds the external globals and the map's */
 #define MAXIMUM_HS_GLOBALS 0x400
 /* port: the scripts block's maximum (hs_scripts_block) */
 #define MAXIMUM_HS_SCRIPTS_PER_SCENARIO 512
+#define MAXIMUM_HS_SCRIPTS_PER_SCENARIO_OCEMU 1024 /* port: OCEMU PC UNLIMITED only */
 
 /* port: a script node's flags (as hs_compile.c and hs_runtime.c have them) */
 enum
@@ -3687,7 +3688,7 @@ static boolean hs_recompile_pending = FALSE;
 static boolean hs_syntax_data_allocated = FALSE;
 /* port: the map's scripts and global initializers that call a function
 maps may not (hs_scenario_functions_check) */
-static unsigned long hs_scenario_disabled_scripts[BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_HS_SCRIPTS_PER_SCENARIO)];
+static unsigned long hs_scenario_disabled_scripts[BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_HS_SCRIPTS_PER_SCENARIO_OCEMU)];
 static unsigned long hs_scenario_disabled_globals[BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_HS_GLOBALS)];
 /* port: the nodes linked to, then walked (hs_scenario_functions_check) */
 static unsigned long hs_syntax_nodes_marked[BIT_VECTOR_SIZE_IN_LONGS(MAXIMUM_HS_SYNTAX_NODES_PER_SCENARIO)];
@@ -12895,6 +12896,13 @@ static boolean hs_scenario_syntax_data_valid(
 		if (mcc_valid >= 0)
 			return mcc_valid != 0;
 	}
+	/* port: an OCEMU PC UNLIMITED map uses MCC-width syntax capacity */
+	{
+		int ocem_valid = ocem_syntax_scenario_valid(scenario);
+
+		if (ocem_valid >= 0)
+			return ocem_valid != 0;
+	}
 
 	/* (in the loaded map's tag cache: this build's, or a Custom Edition
 	map's, cache_file_tag_cache_contains) */
@@ -13390,6 +13398,10 @@ static void hs_scenario_functions_check(
 	if (mcc_syntax_functions_check(scenario, hs_syntax_data, hs_syntax_node_refusal,
 		hs_scenario_disabled_scripts, hs_scenario_disabled_globals))
 		return;
+	/* port: an OCEMU map's expanded scripts/syntax nodes are checked by mcc_syntax.c */
+	if (ocem_syntax_functions_check(scenario, hs_syntax_data, hs_syntax_node_refusal,
+		hs_scenario_disabled_scripts, hs_scenario_disabled_globals))
+		return;
 	/* port: a downloaded map's are held to tighter rules (map_share.c's
 	map_share_map_downloaded) */
 	hs_scenario_downloaded = map_share_map_downloaded(cache_file_loaded_map_name());
@@ -13533,7 +13545,7 @@ boolean hs_scenario_script_disabled(
 	short script_index)
 {
 	return script_index>=0 &&
-		script_index<MAXIMUM_HS_SCRIPTS_PER_SCENARIO &&
+		script_index<ocem_syntax_max_scripts() && /* port: OCEMU uses 1024 */
 		BIT_VECTOR_TEST_FLAG(hs_scenario_disabled_scripts, script_index);
 }
 
@@ -13554,6 +13566,8 @@ static void hs_allocate(
 	{
 
 		if (mcc_syntax_scenario_valid(scenario) > 0)
+			return;
+		if (ocem_syntax_scenario_valid(scenario) > 0) /* port: OCEMU syntax */
 			return;
 	}
 	/* port: as the map holds it only when it is sound */
@@ -15623,11 +15637,11 @@ boolean hs_scenario_postprocess(
 	hs_scenario_functions_check marks them by has room for). The shipped
 	maps' most is d40's 297 */
 	if (scenario->hs_scripts.count<0 ||
-		scenario->hs_scripts.count>MAXIMUM_HS_SCRIPTS_PER_SCENARIO)
+		scenario->hs_scripts.count>ocem_syntax_max_scripts()) /* port: OCEMU allows 1024 */
 	{
 		error(0, "the scenario has %ld scripts, more than the %d there is room for; its scripts won't run",
 			scenario->hs_scripts.count,
-			MAXIMUM_HS_SCRIPTS_PER_SCENARIO);
+			ocem_syntax_max_scripts());
 		hs_scenario_scripts_disable(scenario);
 	}
 	hs_syntax_data = (struct data_array *)scenario->hs_syntax_data.address;
@@ -16026,7 +16040,7 @@ int hs_port_disabled_script_count(void)
 	short i;
 	if (!scenario)
 		return 0;
-	for (i = 0; i < scenario->hs_scripts.count && i < MAXIMUM_HS_SCRIPTS_PER_SCENARIO; i++)
+	for (i = 0; i < scenario->hs_scripts.count && i < ocem_syntax_max_scripts(); i++) /* port: OCEMU allows 1024 */
 	{
 		if (BIT_VECTOR_TEST_FLAG(hs_scenario_disabled_scripts, i))
 			disabled++;

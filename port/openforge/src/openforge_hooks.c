@@ -247,27 +247,29 @@ static struct forge_widget_instance *fw_named(struct forge_widget_instance *w, c
 	return w ? fw_descendant(w, name, &nth) : NULL;
 }
 
+static int s_had_gameplay_session = 0;
+
 static void fw_text_set_ascii(struct forge_widget_instance *tb, char const *ascii)
 {
 	int i;
+	wchar_t *nb;
 	if (!tb || !ascii)
 		return;
 	tb->parameters.text_box.string_list_index = NONE;
+	nb = (wchar_t *)ui_widget_realloc(tb->parameters.text_box.text, 256 * sizeof(wchar_t), __FILE__, __LINE__);
+	if (nb)
+		tb->parameters.text_box.text = nb;
 	if (tb->definition_tag_index != NONE)
 	{
 		uint8_t *def = (uint8_t *)tag_get('DeLa', tb->definition_tag_index);
 		if (def)
 			*(int32_t *)(def + 0xF8) = NONE;
 	}
-	if (!tb->parameters.text_box.text)
-	{
-		tb->parameters.text_box.text = (wchar_t *)ui_widget_realloc(NULL, 256 * sizeof(wchar_t), __FILE__, __LINE__);
-	}
-	if (tb->parameters.text_box.text)
+	if (nb)
 	{
 		for (i = 0; ascii[i] && i < 254; i++)
-			tb->parameters.text_box.text[i] = (wchar_t)(unsigned char)ascii[i];
-		tb->parameters.text_box.text[i] = 0;
+			nb[i] = (wchar_t)(unsigned char)ascii[i];
+		nb[i] = 0;
 	}
 }
 
@@ -2088,7 +2090,7 @@ boolean pc_menu_event_function_invoke(
 		return res;
 	}
 
-	/* Point 7: Multiplayer Map Select (FORGE MAPS tab works in Standard/Ranked MP & Forge; Forge skips Gametype Select) */
+	/* Multiplayer Map Select (FORGE MAPS tab works in Standard/Ranked MP & Forge; Forge skips Gametype Select) */
 	if (fn_name && strcmp(fn_name, "mp level select") == 0)
 	{
 		boolean res = orig_pc_menu_event_function_invoke(widget_ptr, event_ptr, function_index, widget_deleted);
@@ -2731,7 +2733,7 @@ void pc_menu_game_data_function_invoke(
 
 	orig_pc_menu_game_data_function_invoke(widget_ptr, function);
 
-	/* Point 7: Hide gametype rows on Server Setup screen when hosting a Multiplayer Forge session */
+	/* Hide gametype rows on Server Setup screen when hosting a Multiplayer Forge session */
 	if (g_forge_session_enabled && fn_name && strcmp(fn_name, "server settings update") == 0)
 	{
 		static char const *const gt_rows[] = {
@@ -3173,7 +3175,7 @@ int forge_campaign_level_strip(void)
 	scen->recorded_animations.count = 0;
 	scen->bipeds.count = 0;
 	scen->vehicles.count = 0;
-	/* Phase 8 Campaign Sandbox: keep scen->machines & scen->controls intact so doors/bridges/switches stay live! */
+	/* Campaign Sandbox: keep scen->machines & scen->controls intact so doors/bridges/switches stay live! */
 	scen->type = _scenario_type_multiplayer;
 	return 1;
 }
@@ -3524,8 +3526,9 @@ void network_chat_update(void)
 				return;
 			}
 		}
-		if (g_last_forge_map_name[0] != 0)
+		if (s_had_gameplay_session || g_last_forge_map_name[0] != 0)
 		{
+			s_had_gameplay_session = 0;
 			g_last_forge_map_name[0] = 0;
 			g_forge_session_enabled = 0;
 			xnet_clear_direct_join_target();
@@ -3554,6 +3557,7 @@ void network_chat_update(void)
 	}
 
 	/* Reset per-map monitor state only when switching between different active maps */
+	s_had_gameplay_session = 1;
 	if (cur_map && cur_map[0] && _stricmp(cur_map, g_last_forge_map_name) != 0)
 	{
 		int had_previous_map = (g_last_forge_map_name[0] != 0);
@@ -3808,7 +3812,8 @@ static unsigned long s_forge_esc_cancel_ms = 0;
 
 boolean network_chat_typing(void)
 {
-	if (orig_network_chat_typing())
+	extern boolean faber_social_is_typing(void);
+	if (orig_network_chat_typing() || faber_social_is_typing())
 		return TRUE;
 	/* Block native keyboard/Escape input when a Forge modal is open or while holding a grabbed item in Monitor Mode */
 	if (g_forge_session_enabled && g_forge.initialized &&
@@ -4106,7 +4111,7 @@ void render_model(
 	{
 		if (unique_identifier != NONE)
 		{
-			/* Point 10: Hide floating gun or child items attached to any player biped that is in Monitor mode */
+			/* Hide floating gun or child items attached to any player biped that is in Monitor mode */
 			{
 				struct object_datum *obj = (struct object_datum *)object_try_and_get_and_verify_type(unique_identifier, (unsigned long)-1);
 				if (obj && obj->object.parent_object_index != NONE &&
@@ -4141,9 +4146,9 @@ void render_model(
 		}
 	}
 
-	/* Ensure custom scenery/device models inside .map files never disappear at distance due to
+	/* Ensure custom scenery/device models inside Forge sessions never disappear at distance due to
 	 * non-zero super_low detail_cutoff_pixels[0] or missing low-LOD permutation geometry_indices */
-	if (unique_identifier != NONE && model_index != NONE)
+	if (g_forge_session_enabled && unique_identifier != NONE && model_index != NONE)
 	{
 		struct object_datum *scen_obj = (struct object_datum *)object_try_and_get_and_verify_type(
 			unique_identifier,
@@ -4218,10 +4223,9 @@ boolean hs_compile_and_evaluate(char const *source)
 				g_forge.monitor_avatar = (g_forge.monitor_avatar + 1) % NUMBER_OF_FORGE_MONITOR_AVATARS;
 			else if (_stricmp(arg, "0") == 0 || _stricmp(arg, "spark") == 0 || _stricmp(arg, "guilty_spark") == 0)
 				g_forge.monitor_avatar = _forge_avatar_guilty_spark;
-			else if (_stricmp(arg, "1") == 0 || _stricmp(arg, "sentinel") == 0)
+			else if (_stricmp(arg, "1") == 0 || _stricmp(arg, "sentinel") == 0 ||
+				_stricmp(arg, "2") == 0 || _stricmp(arg, "major") == 0 || _stricmp(arg, "sentinel_major") == 0 || _stricmp(arg, "gold") == 0)
 				g_forge.monitor_avatar = _forge_avatar_sentinel;
-			else if (_stricmp(arg, "2") == 0 || _stricmp(arg, "major") == 0 || _stricmp(arg, "sentinel_major") == 0 || _stricmp(arg, "gold") == 0)
-				g_forge.monitor_avatar = _forge_avatar_sentinel_major;
 			forge_controls_save();
 			console_printf(FALSE, "Monitor Avatar: %s", forge_monitor_avatar_name(g_forge.monitor_avatar));
 			forge_set_status("Monitor Avatar: %s", forge_monitor_avatar_name(g_forge.monitor_avatar));
@@ -4250,7 +4254,7 @@ boolean hs_compile_and_evaluate(char const *source)
 	return orig_hs_compile_and_evaluate(source);
 }
 
-/* ---------- Point 1: Singleplayer Maps Load Straight In (No Cutscenes, No Script Trigger Points) */
+/* ---------- Singleplayer Maps Load Straight In (No Cutscenes, No Script Trigger Points) */
 
 void hs_runtime_update(void)
 {
@@ -4281,13 +4285,13 @@ boolean scenario_trigger_volume_test_object(short trigger_volume_index, long obj
 	return orig_scenario_trigger_volume_test_object(trigger_volume_index, object_index);
 }
 
-/* ---------- Point 5: Bypass Multiplayer Gametype Vehicle/Weapon Remapping in Forge Mode */
+/* ---------- Bypass Multiplayer Gametype Vehicle/Weapon Remapping in Forge Mode */
 
 extern boolean custom_edition_cache_tags_loaded(void);
 
 long game_engine_remap_object_definition(long definition_index)
 {
-	if (g_forge_session_enabled || g_forge.has_saved_map_once || custom_edition_cache_tags_loaded())
+	if (g_forge_session_enabled)
 	{
 		/* Never remap or reject Scorpion, Banshee, Rocket Warthog, Shade Turret, or custom Forge vehicles! */
 		return definition_index;
@@ -4307,7 +4311,7 @@ struct forge_pause_tag_instance
 	unsigned long unused[2];
 };
 
-static void *s_pause_heap_ptrs[16];
+static void *s_pause_heap_ptrs[64];
 static int s_pause_heap_count = 0;
 
 static void pause_track_heap(void *p)
@@ -4330,6 +4334,7 @@ static void pause_free_tracked_heap(void)
 void menu_tags_unloaded(void)
 {
 	extern void forge_sections_level_reset(void);
+	extern void forge_ai_level_reset(void);
 
 	openforge_tag_browser_close();
 	openforge_profiles_exit();
@@ -4338,6 +4343,7 @@ void menu_tags_unloaded(void)
 	forge_sections_level_reset();
 	openforge_stock_mission_reset();
 	openforge_mission_level_reset();
+	forge_ai_level_reset();
 	openforge_audio_level_reset();
 	forge_runtime_on_map_unload();
 	openforge_autosave_unlock_clean();
@@ -4703,7 +4709,7 @@ void menu_tags_loaded(char const *map_name)
 		forge_runtime_init();
 }
 
-/* ---------- Point 11: Redirect custom_maps\<name>.(map|bmp|txt) to forge_maps\<name>\<name>.(map|bmp|txt) */
+/* ---------- Redirect custom_maps\<name>.(map|bmp|txt) to forge_maps\<name>\<name>.(map|bmp|txt) */
 
 extern void *file_reference_create_from_path(void *reference, char const *full_path, boolean is_directory);
 /* (the C runtime's fopen, the game's paths translated: the port's) */
@@ -5042,6 +5048,9 @@ int forge_ce_fclose(FILE *stream)
 	return fclose(stream);
 }
 
+#ifdef _WIN32
+__declspec(dllimport) BOOL __stdcall FindClose(HANDLE);
+#endif
 #define FORGE_CE_FIND_SENTINEL_HANDLE ((HANDLE)(uintptr_t)0x7F046E01u)
 
 static struct
@@ -5139,7 +5148,7 @@ static BOOL forge_ce_advance_forge_dirs(LPWIN32_FIND_DATAA data)
 			got_entry = FindNextFileA(s_forge_ce_find.forge_dirs_handle, &dir_data);
 		}
 
-		CloseHandle(s_forge_ce_find.forge_dirs_handle);
+		FindClose(s_forge_ce_find.forge_dirs_handle);
 		s_forge_ce_find.forge_dirs_handle = INVALID_HANDLE_VALUE;
 		s_forge_ce_find.forge_dir_idx++;
 	}
@@ -5175,7 +5184,7 @@ BOOL WINAPI forge_ce_FindNextFileA(HANDLE find_file, LPWIN32_FIND_DATAA data)
 		{
 			if (FindNextFileA(s_forge_ce_find.primary_handle, data))
 				return TRUE;
-			CloseHandle(s_forge_ce_find.primary_handle);
+			FindClose(s_forge_ce_find.primary_handle);
 			s_forge_ce_find.primary_handle = INVALID_HANDLE_VALUE;
 		}
 		return forge_ce_advance_forge_dirs(data);
@@ -5189,12 +5198,12 @@ BOOL WINAPI forge_ce_CloseHandle(HANDLE hObject)
 	{
 		if (s_forge_ce_find.primary_handle != INVALID_HANDLE_VALUE)
 		{
-			CloseHandle(s_forge_ce_find.primary_handle);
+			FindClose(s_forge_ce_find.primary_handle);
 			s_forge_ce_find.primary_handle = INVALID_HANDLE_VALUE;
 		}
 		if (s_forge_ce_find.forge_dirs_handle != INVALID_HANDLE_VALUE)
 		{
-			CloseHandle(s_forge_ce_find.forge_dirs_handle);
+			FindClose(s_forge_ce_find.forge_dirs_handle);
 			s_forge_ce_find.forge_dirs_handle = INVALID_HANDLE_VALUE;
 		}
 		s_forge_ce_find.in_use = FALSE;
@@ -5344,10 +5353,11 @@ static int forge_vk_scancode(int vk, int *other)
 the fork's, social_chat.c): Forge then leaves the keys and the controller to
 it */
 extern boolean social_chat_typing(void);
+extern boolean faber_social_is_typing(void);
 
 int forge_chat_typing(void)
 {
-	return orig_network_chat_typing() || social_chat_typing();
+	return orig_network_chat_typing() || faber_social_is_typing() || social_chat_typing();
 }
 
 int forge_menu_open(void)

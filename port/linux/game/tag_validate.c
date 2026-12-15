@@ -48,10 +48,13 @@ data and which the game takes as models (tag_schema_custom_edition_groups).
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* NULL for Xbox/Custom Edition and in the asset-free standalone validator. */
 struct mcc_validation_dispatch const *mcc_validation_callbacks;
+static boolean tag_validate_ocemu_limits = FALSE;
+static long tag_validate_ocem_max_lightmaps = 0;
 
 /* ---------- constants */
 
@@ -216,9 +219,10 @@ static struct
 	long corrections;
 } tag_validate_globals;
 
-/* a bit for each byte of the tag cache that a tag's root, block or data
-holds */
-static unsigned long tag_validate_claims[CLAIM_WORDS];
+/* a bit for each byte of the active tag cache (allocated dynamically so
+expanding OCEM tag caches to 512 MiB does not bloat static .bss) */
+static unsigned long *tag_validate_claims = NULL;
+static unsigned long tag_validate_claims_words = 0;
 
 static char const tag_validate_empty_name[] = "";
 
@@ -228,7 +232,7 @@ static void validate_element(struct tag_validation *validation, byte *base,
 	struct tag_schema_definition const *definition, char const *field_name, long element_index);
 static void validate_fields(struct tag_validation *validation, byte *base,
 	struct tag_schema_definition const *definition);
-static void validation_begin(struct tag_validation *validation, void *tag_header, long tag_data_size,
+static boolean validation_begin(struct tag_validation *validation, void *tag_header, long tag_data_size,
 	unsigned long tag_cache_size, boolean custom_edition, char const *map_name);
 
 /* ---------- private code */
@@ -375,7 +379,9 @@ static boolean claim(
 
 	if (!size)
 		return TRUE;
-	if (first > tag_validate_globals.tag_cache_size || size > tag_validate_globals.tag_cache_size - first)
+	if (!tag_validate_claims || first > tag_validate_globals.tag_cache_size ||
+		size > tag_validate_globals.tag_cache_size - first ||
+		(end + CLAIM_BITS - 1UL) / CLAIM_BITS > tag_validate_claims_words)
 		return FALSE;
 
 	/* (whole words where they can be) */
@@ -414,7 +420,9 @@ static void unclaim(
 	unsigned long end = first + size;
 	unsigned long bit;
 
-	if (first > tag_validate_globals.tag_cache_size || size > tag_validate_globals.tag_cache_size - first)
+	if (!tag_validate_claims || first > tag_validate_globals.tag_cache_size ||
+		size > tag_validate_globals.tag_cache_size - first ||
+		(end + CLAIM_BITS - 1UL) / CLAIM_BITS > tag_validate_claims_words)
 		return;
 	for (bit = first; bit < end; )
 	{
@@ -591,19 +599,30 @@ static void validate_block_extent(
 	struct tag_schema_field const *field)
 {
 	struct tag_schema_definition const *definition = field->definition;
+	long maximum = field->maximum;
 
+	if (tag_validate_ocemu_limits && field->name && !strcmp(field->name, "hs_scripts"))
+		maximum = 1024;
+	if (tag_validate_ocem_max_lightmaps > maximum &&
+		field->name && !strcmp(field->name, "lightmaps") &&
+		validation->frames[0].definition &&
+		validation->frames[0].definition->name &&
+		!strcmp(validation->frames[0].definition->name, "structure_bsp"))
+	{
+		maximum = tag_validate_ocem_max_lightmaps;
+	}
 	block->definition = NULL;
 	if (block->count < 0)
 	{
 		tag_validate_refuse(validation, "has %ld elements", block->count);
 		return;
 	}
-	if (field->maximum > 0 && block->count > field->maximum &&
+	if (maximum > 0 && block->count > maximum &&
 		!(tag_validate_globals.custom_edition && TEST_FLAG(field->flags, _tag_schema_tool_maximum_bit)))
 	{
 		tag_validate_correct(validation, "has %ld elements, more than the game's %ld: cut to %ld",
-			block->count, field->maximum, field->maximum);
-		block->count = field->maximum;
+			block->count, maximum, maximum);
+		block->count = maximum;
 	}
 	if (block->count &&
 		((unsigned long)block->count > validation->region_size / (unsigned long)definition->size ||
@@ -630,17 +649,21 @@ static void validate_data_extent(
 	struct tag_data *data,
 	struct tag_schema_field const *field)
 {
+	long maximum = field->maximum;
+
+	if (tag_validate_ocemu_limits && field->name && !strcmp(field->name, "hs_syntax_data"))
+		maximum = 56L + 20L * 32767L;
 	data->definition = NULL;
 	if (data->size < 0)
 	{
 		tag_validate_refuse(validation, "has %ld bytes", data->size);
 		return;
 	}
-	if (field->maximum > 0 && data->size > field->maximum)
+	if (maximum > 0 && data->size > maximum)
 	{
 		tag_validate_correct(validation, "has %ld bytes, more than the game's %ld: cut to %ld",
-			data->size, field->maximum, field->maximum);
-		data->size = field->maximum;
+			data->size, maximum, maximum);
+		data->size = maximum;
 	}
 	if (field->type == _tag_schema_file_data)
 	{
@@ -1304,7 +1327,11 @@ long tag_validate_custom_edition_infer_groups(
 	long absolute_index;
 	boolean walked_any;
 
-	validation_begin(&validation, tag_header, loaded_size, tag_cache_size, TRUE, map_name);
+	if (!validation_begin(&validation, tag_header, loaded_size, tag_cache_size, TRUE, map_name))
+	{
+		tag_validate_pending_groups.count = 0;
+		return 0;
+	}
 	if (!schemas_fit() || tag_cache_size > TAG_VALIDATE_MAXIMUM_TAG_CACHE_SIZE ||
 		loaded_size < (long)sizeof(*header) || (unsigned long)loaded_size > tag_cache_size ||
 		header->signature != TAG_HEADER_SIGNATURE ||
@@ -1520,7 +1547,7 @@ static boolean validate_tag_table(
 
 /* the globals for checking tags in a tag cache of tag_cache_size bytes, and
 the validation of the tag_data_size bytes at tag_header */
-static void validation_begin(
+static boolean validation_begin(
 	struct tag_validation *validation,
 	void *tag_header,
 	long tag_data_size,
@@ -1528,16 +1555,30 @@ static void validation_begin(
 	boolean custom_edition,
 	char const *map_name)
 {
+	unsigned long needed_words = (tag_cache_size + CLAIM_BITS - 1UL) / CLAIM_BITS;
+
+	if (!needed_words)
+		needed_words = 1UL;
+	if (needed_words > tag_validate_claims_words)
+	{
+		unsigned long *grown = (unsigned long *)realloc(
+			tag_validate_claims, needed_words * sizeof(unsigned long));
+		if (!grown)
+			return FALSE;
+		tag_validate_claims = grown;
+		tag_validate_claims_words = needed_words;
+	}
+
 	memset(&tag_validate_globals, 0, sizeof(tag_validate_globals));
 	tag_validate_globals.header = tag_header;
 	tag_validate_globals.tag_data_size = tag_data_size;
 	tag_validate_globals.tag_cache_size = tag_cache_size;
 	tag_validate_globals.custom_edition = custom_edition;
 	snprintf(tag_validate_globals.map_name, sizeof(tag_validate_globals.map_name), "%s", map_name);
-	memset(tag_validate_claims, 0, sizeof(tag_validate_claims));
+	memset(tag_validate_claims, 0, needed_words * sizeof(unsigned long));
 	validation_new(validation, tag_header, (unsigned long)tag_data_size);
 
-	return;
+	return TRUE;
 }
 
 boolean tag_validate_tags(
@@ -1549,7 +1590,8 @@ boolean tag_validate_tags(
 	struct tag_validate_header *header = tag_header;
 	struct tag_validation validation;
 
-	validation_begin(&validation, tag_header, tag_data_size, TAG_CACHE_SIZE, FALSE, map_name);
+	if (!validation_begin(&validation, tag_header, tag_data_size, TAG_CACHE_SIZE, FALSE, map_name))
+		return FALSE;
 	tag_validate_globals.file_ranges[0].offset = 0;
 	tag_validate_globals.file_ranges[0].size = file_length < 0 ? 0 : (unsigned long)file_length;
 	tag_validate_globals.file_range_count = 1;
@@ -1592,7 +1634,8 @@ boolean tag_validate_custom_edition_tags(
 	struct tag_validation validation;
 	short range_index;
 
-	validation_begin(&validation, tag_header, loaded_size, tag_cache_size, TRUE, map_name);
+	if (!validation_begin(&validation, tag_header, loaded_size, tag_cache_size, TRUE, map_name))
+		return FALSE;
 	for (range_index = 0; range_index < file_range_count && range_index < MAXIMUM_TAG_VALIDATE_FILE_RANGES; range_index++)
 		tag_validate_globals.file_ranges[range_index] = file_ranges[range_index];
 	tag_validate_globals.file_range_count = range_index;
@@ -1673,6 +1716,34 @@ boolean tag_validate_structure_bsp(
 	return !validation.refused;
 }
 
+void tag_validate_set_ocemu_limits(
+	boolean enabled)
+{
+	tag_validate_ocemu_limits = enabled;
+
+	return;
+}
+
+boolean tag_validate_ocemu_limits_enabled(
+	void)
+{
+	return tag_validate_ocemu_limits;
+}
+
+void tag_validate_set_ocem_max_lightmaps(
+	long max_lightmaps)
+{
+	tag_validate_ocem_max_lightmaps = max_lightmaps;
+
+	return;
+}
+
+long tag_validate_ocem_max_lightmaps_get(
+	void)
+{
+	return tag_validate_ocem_max_lightmaps;
+}
+
 long tag_validate_corrections(
 	void)
 {
@@ -1686,8 +1757,9 @@ boolean tag_validate_claimed(
 {
 	unsigned long offset = (unsigned long)address - (unsigned long)tag_validate_globals.header;
 
-	if (!tag_validate_globals.header || (unsigned long)address < (unsigned long)tag_validate_globals.header ||
-		offset >= tag_validate_globals.tag_cache_size)
+	if (!tag_validate_claims || !tag_validate_globals.header || (unsigned long)address < (unsigned long)tag_validate_globals.header ||
+		offset >= tag_validate_globals.tag_cache_size ||
+		offset / CLAIM_BITS >= tag_validate_claims_words)
 	{
 		return FALSE;
 	}
@@ -1709,8 +1781,9 @@ boolean tag_validate_any_claimed(
 		return mcc_validation_callbacks->any_claimed(address, size);
 	offset = (unsigned long)address - (unsigned long)tag_validate_globals.header;
 
-	if (!tag_validate_globals.header || (unsigned long)address < (unsigned long)tag_validate_globals.header ||
-		offset > tag_validate_globals.tag_cache_size || size > tag_validate_globals.tag_cache_size - offset)
+	if (!tag_validate_claims || !tag_validate_globals.header || (unsigned long)address < (unsigned long)tag_validate_globals.header ||
+		offset > tag_validate_globals.tag_cache_size || size > tag_validate_globals.tag_cache_size - offset ||
+		(offset + size + CLAIM_BITS - 1UL) / CLAIM_BITS > tag_validate_claims_words)
 	{
 		return TRUE;
 	}

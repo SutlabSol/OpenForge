@@ -693,6 +693,8 @@ struct widget_instance;
 #include "mcc_menu_preview.h" /* port: port/linux/game/mcc_menu_preview.c */
 #include "mcc_menu_text.h" /* port: port/linux/game/mcc_menu_text.c */
 #include "mcc_maps.h" /* port: port/linux/game/mcc_maps.h */
+#include "faber_guide.h" /* port: port/linux/game/faber_guide.c */
+#include "faber_social.h" /* port: port/linux/game/faber_social.c */
 /* port: port/linux/game/menu_functions.c: a text's colour in place of its
 own (the server browser's pings) */
 boolean pc_menu_text_color(struct widget_instance *widget, real_argb_color *color);
@@ -3680,10 +3682,19 @@ static void event_handler_dispatch(
 		}
 		if (TEST_FLAG(handler->flags, _event_handler_go_back_to_previous_widget_bit))
 		{
-			widget_instance_go_back_to_previous(widget);
-			if (audio_feedback == _ui_audio_feedback_none)
-				audio_feedback = _ui_audio_feedback_back;
-			widget_deleted = TRUE;
+			/* port: Faber Social drawer/modal consumes Back before closing the menu screen (port/linux/game/faber_social.c) */
+			if (faber_social_handle_back())
+			{
+				if (audio_feedback == _ui_audio_feedback_none)
+					audio_feedback = _ui_audio_feedback_back;
+			}
+			else
+			{
+				widget_instance_go_back_to_previous(widget);
+				if (audio_feedback == _ui_audio_feedback_none)
+					audio_feedback = _ui_audio_feedback_back;
+				widget_deleted = TRUE;
+			}
 		}
 		if (handler->sound_effect.index != NONE)
 			unspatialized_impulse_sound_new(handler->sound_effect.index, 1.0f);
@@ -7384,7 +7395,38 @@ static void ui_widgets_process_mouse(
 	struct widget_instance *previous_hover;
 
 	ui_debug_frame++;
-	pointer_active = halo_ui_pointer_update(ui_mouse_menus_active(), &pointer) != 0;
+	/* port: Faber Guide, Social drawer/chat, or remote inspect modal also drives the pointer */
+	{
+		struct faber_remote_profile const *rp = faber_social_get_cached_profile();
+		boolean rp_open = (rp && (rp->loaded || rp->loading)) ? TRUE : FALSE;
+		pointer_active = halo_ui_pointer_update(
+			ui_mouse_menus_active() || faber_guide_is_open() || faber_social_is_drawer_open() ||
+			faber_social_is_chat_open() || rp_open, &pointer) != 0;
+	}
+	if (pointer_active)
+	{
+		extern int openforge_packs_active(void);
+		extern int openforge_profiles_active(void);
+		extern int openforge_credits_active(void);
+		extern int openforge_tag_browser_active(void);
+		if (!(openforge_packs_active() || openforge_profiles_active() ||
+			openforge_credits_active() || openforge_tag_browser_active()))
+		{
+			if (faber_guide_is_open())
+			{
+				faber_guide_handle_pointer(&pointer);
+				pointer_active = FALSE;
+			}
+			else if (faber_social_handle_remote_profile_pointer(&pointer))
+			{
+				pointer_active = FALSE;
+			}
+			else if (faber_social_handle_pointer(&pointer))
+			{
+				pointer_active = FALSE;
+			}
+		}
+	}
 	if (pointer_active)
 		ui_mouse_pointer_is_touch = pointer.touch != 0;
 	if (pointer_active && ui_debug_targets_enabled())
@@ -8114,6 +8156,28 @@ void render_ui_widgets(
 		virtual_keyboard_render();
 	}
 	ui_debug_draw_targets(first_players_render);
+	/* port: Faber Social drawer, chat, remote inspect modal, and Guide blade in menu mode */
+	if (first_players_render)
+	{
+		struct hud_messaging_parameters_definition;
+		extern struct hud_messaging_parameters_definition *hud_msg_def;
+		extern int openforge_packs_active(void);
+		extern int openforge_profiles_active(void);
+		extern int openforge_credits_active(void);
+		extern int openforge_tag_browser_active(void);
+		extern int forge_is_main_menu_active(void);
+		if (hud_msg_def && global_scenario_try_and_get() != NULL &&
+			!(openforge_packs_active() || openforge_profiles_active() ||
+			openforge_credits_active() || openforge_tag_browser_active()))
+		{
+			boolean at_main = forge_is_main_menu_active() ? TRUE : FALSE;
+			faber_social_update();
+			faber_social_draw_remote_profile_modal();
+			faber_social_draw(at_main);
+			faber_guide_update();
+			faber_guide_draw(at_main);
+		}
+	}
 
 	return;
 }
@@ -9363,6 +9427,8 @@ void process_ui_widgets(
 				continue;
 			}
 			if (widget_globals.processing_inhibited ||
+				faber_social_is_typing() ||
+				faber_social_recently_closed_esc() ||
 				!get_next_event(&event, widget_event_controller(widget)))
 			{
 				/* the widget still gets one empty event so that its animation,

@@ -10,6 +10,7 @@
 #include "memory/data.h"
 #include "scenario/scenario_definitions.h"
 #include "mcc_cache.h"
+#include "custom_edition_cache.h"
 #include "mcc_syntax.h"
 #include <stdint.h>
 #include <string.h>
@@ -170,6 +171,58 @@ boolean mcc_syntax_functions_check(struct scenario *scenario, struct data_array 
     }
     if (first_owner) error(_error_silent,
         "mcc: script validation refused %.32s (%s); %ld scripts won't run, %ld globals start at their defaults",
+        first_owner, first_name ? first_name : "damaged expression", scripts, globals);
+    return TRUE;
+}
+
+short ocem_syntax_max_scripts(void)
+{
+    return custom_edition_cache_is_ocemu() ? OCEM_MAX_HS_SCRIPTS : 512;
+}
+
+int ocem_syntax_scenario_valid(struct scenario const *scenario)
+{
+    if (!custom_edition_cache_is_ocemu())
+        return -1;
+    if (!scenario || scenario->hs_string_constants.size < 0x400 ||
+        !custom_edition_cache_contains(scenario->hs_string_constants.address, scenario->hs_string_constants.size) ||
+        !custom_edition_cache_contains(scenario->hs_syntax_data.address, scenario->hs_syntax_data.size))
+        return FALSE;
+    return mcc_syntax_graph_valid(scenario->hs_syntax_data.address, scenario->hs_syntax_data.size);
+}
+
+boolean ocem_syntax_functions_check(struct scenario *scenario, struct data_array *syntax,
+    short (*node_refusal)(struct hs_syntax_node const *, char const **),
+    unsigned long *disabled_scripts, unsigned long *disabled_globals)
+{
+    long i, scripts = 0, globals = 0, script_limit;
+    char const *name, *first_name = NULL, *first_owner = NULL;
+    if (!custom_edition_cache_is_ocemu())
+        return FALSE;
+    script_limit = scenario->hs_scripts.count < OCEM_MAX_HS_SCRIPTS ?
+        scenario->hs_scripts.count : OCEM_MAX_HS_SCRIPTS;
+    for (i = 0; i < script_limit; ++i) {
+        struct hs_script const *script = (struct hs_script const *)scenario->hs_scripts.address + i;
+        if (!mcc_syntax_expression_valid(syntax, script->root_expression_index, script->return_type,
+            node_refusal, &name)) {
+            BIT_VECTOR_SET_FLAG(disabled_scripts, i, TRUE);
+            if (scripts < 16) error(_error_silent, "ocemu: script %.32s rejected at %s",
+                script->name, name ? name : "damaged expression");
+            if (!first_owner) { first_owner = script->name; first_name = name; }
+            ++scripts;
+        }
+    }
+    for (i = 0; i < scenario->hs_globals.count; ++i) {
+        struct hs_global const *global = (struct hs_global const *)scenario->hs_globals.address + i;
+        if (!mcc_syntax_expression_valid(syntax, global->initialization_expression_index, global->type,
+            node_refusal, &name)) {
+            BIT_VECTOR_SET_FLAG(disabled_globals, i, TRUE);
+            if (!first_owner) { first_owner = global->name; first_name = name; }
+            ++globals;
+        }
+    }
+    if (first_owner) error(_error_silent,
+        "ocemu: script validation refused %.32s (%s); %ld scripts won't run, %ld globals start at their defaults",
         first_owner, first_name ? first_name : "damaged expression", scripts, globals);
     return TRUE;
 }

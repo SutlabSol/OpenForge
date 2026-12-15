@@ -111,6 +111,8 @@ symbols in this file:
 #include "stats_log.h" /* port: port/linux/game/stats_log.c */
 #include "frame_rate_display.h" /* port: port/linux/game/frame_rate_display.c */
 #include "touch_cinematic.h" /* port: port/linux/game/touch_cinematic.c */
+#include "faber_guide.h" /* port: port/linux/game/faber_guide.c */
+#include "faber_social.h" /* port: port/linux/game/faber_social.c */
 
 /* ---------- constants */
 
@@ -407,6 +409,17 @@ void interface_draw_fullscreen_overlays(
 	terminal_draw();
 	main_framerate_render();
 	render_debug_profile();
+	/* port: in-game Faber Social drawer/toasts & Guide blade (port/linux/game/faber_social.c, faber_guide.c) */
+	{
+		extern boolean ui_widgets_active(void);
+		if (!ui_widgets_active())
+		{
+			faber_social_update();
+			faber_social_draw(FALSE);
+			faber_guide_update();
+			faber_guide_draw(FALSE);
+		}
+	}
 
 	return;
 }

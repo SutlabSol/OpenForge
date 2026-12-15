@@ -81,14 +81,7 @@ extern int32_t openforge_cb_alloc_custom_tag(
 	uint32_t *out_handle,
 	uint32_t *out_name_addr);
 extern uint32_t openforge_cb_buf_alloc(struct forge_byte_buf *buf, uint32_t size, uint32_t align);
-extern int32_t openforge_cb_import_donor_tag_ex(
-	struct forge_byte_buf *out,
-	uint32_t *io_tag_data_offset,
-	uint32_t scnr_off,
-	uint32_t group_tag,
-	char const *tag_path,
-	char const *donor_map_path_or_null,
-	int flush_raw_now);
+#include "openforge_cache_builder.h"
 extern int openforge_cb_splice_pre_tag_media(
 	struct forge_byte_buf *out,
 	uint32_t *io_tag_data_offset,

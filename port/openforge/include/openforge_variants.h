@@ -41,7 +41,7 @@ struct openforge_variant_entry
 	uint8_t color_perm;
 	uint8_t physics_mode;
 
-	/* v1.9.0 Sandbox Weapon / Vehicle / Physics / Biped / Light Tuner Fields */
+	/* Sandbox Weapon / Vehicle / Physics / Biped / Light Tuner Fields */
 	char projectile_path[128];
 	float fire_rate_mult;
 	float mag_mult;

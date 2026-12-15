@@ -1,8 +1,8 @@
 /*
  * OPENFORGE_PREFLIGHT.H
  *
- * Phase 6: Vanilla OpenCE Compatibility Preflight Audit, One-Click
- * Campaign ZIP Packager, and Unified [F10] Phase 6 Studio Modal
+ * Vanilla OpenCE Compatibility Preflight Audit, One-Click
+ * Campaign ZIP Packager, and Unified [U] Studio Modal
  * (Asset Packs, Symmetry & Prefabs, Scatter Brush, Preflight & Campaign ZIP).
  */
 
@@ -56,7 +56,7 @@ int openforge_preflight_package_campaign_zip(
 	char *err_buf,
 	size_t err_sz);
 
-/* Unified [F10] Phase 6 Studio Modal */
+/* Unified [U] Studio Modal */
 void openforge_phase6_studio_open(void);
 void openforge_phase6_studio_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int back);
 void openforge_phase6_studio_draw(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);

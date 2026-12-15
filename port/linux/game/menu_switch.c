@@ -21,6 +21,9 @@ in a game, whose Video Setup (the pause menu's SETTINGS) writes the choice
 for the next main menu.
 */
 
+#include <stdlib.h>
+#include <string.h>
+
 #include "cseries.h"
 #include "bink/bink_playback.h"
 #include "input/input.h"
@@ -53,8 +56,10 @@ static rectangle2d const menu_switch_click_bounds = { { 395, 56, 431, 260 } };
 
 #ifdef HALO_ANDROID
 static char const menu_switch_line[] = "Y: PC MENUS";
+static char const menu_switch_hub_line[] = "Y: FABERONLINE";
 #else
 static char const menu_switch_line[] = "Y (TAB): PC MENUS";
+static char const menu_switch_hub_line[] = "F9: FABERONLINE";
 #endif
 
 /* ---------- prototypes */
@@ -119,10 +124,31 @@ static boolean menu_switch_at_main_menu(
 	return definition_tag_index == menu_switch.main_menu_tag;
 }
 
-/* whether the Xbox's main menu is up, with its line */
+/* port: launched by FaberOnline with HALO_EXTERNAL_LAUNCHPAD=1: the main
+menu offers the way back to it instead (F9, sdl_platform.c; Y or a click) */
+static boolean menu_switch_external_hub_active(
+	void)
+{
+	char const *ext = getenv("HALO_EXTERNAL_LAUNCHPAD");
+
+	return (ext && strcmp(ext, "1") == 0) ? TRUE : FALSE;
+}
+
+/* returns to FaberOnline, which launched the game */
+static void menu_switch_return_to_hub(
+	void)
+{
+	platform_log("menus: returning to FaberOnline");
+	exit(EXIT_SUCCESS);
+}
+
+/* whether the Xbox's main menu is up, with its line (or any main menu, with
+FaberOnline's) */
 static boolean menu_switch_line_shown(
 	long definition_tag_index)
 {
+	if (menu_switch_external_hub_active())
+		return menu_switch_at_main_menu(definition_tag_index);
 	return !menu_switch.pc_menus && !menu_switch_pc_chosen() && menu_switch_at_main_menu(definition_tag_index);
 }
 
@@ -203,6 +229,8 @@ boolean menu_switch_update(
 
 			if (state && state->buttons[_gamepad_analog_button_y] == 1)
 			{
+				if (menu_switch_external_hub_active())
+					menu_switch_return_to_hub();
 				menu_switch_choose_pc();
 				break;
 			}
@@ -229,7 +257,9 @@ void menu_switch_render(
 		return;
 	draw_string_set_draw_mode(tag_loaded(FONT_GROUP_TAG, "ui\\small_ui"), NONE, _menu_switch_text_left, 0, &color);
 	rasterizer_draw_string(&menu_switch_line_bounds, NULL, NULL, 0,
-		platform_menu_has_touchscreen() ? "PC MENUS" : menu_switch_line);
+		menu_switch_external_hub_active() ?
+			(platform_menu_has_touchscreen() ? "FABERONLINE" : menu_switch_hub_line) :
+			(platform_menu_has_touchscreen() ? "PC MENUS" : menu_switch_line));
 
 	return;
 }
@@ -245,6 +275,8 @@ boolean menu_switch_click(
 	{
 		return FALSE;
 	}
+	if (menu_switch_external_hub_active())
+		menu_switch_return_to_hub();
 	menu_switch_choose_pc();
 
 	return TRUE;

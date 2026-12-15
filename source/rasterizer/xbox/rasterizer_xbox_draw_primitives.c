@@ -219,6 +219,7 @@ symbols in this file:
 #include "rasterizer_console_vars.h"
 #include "rasterizer_geometry.h"
 #include "rasterizer_xbox_draw_primitives.h"
+#include "ocem_render.h" /* port: port/linux/game/ocem_render.c */
 #ifdef HALO_WINDOWS
 #include "bsp_light_index_batch.h" /* port: per-light index uploads */
 #include "modern_shadows.h" /* port: active shadow mode */
@@ -1283,6 +1284,39 @@ void bsp_light_index_batch_begin(long index, long light)
 }
 #endif
 
+/* port: draws resident OCEM static GPU chunks (port/linux/game/ocem_render.c) */
+static void ocem_draw_static_triangles(
+	long first_triangle_index,
+	long triangle_count,
+	struct vertex_buffer const *vb0,
+	struct vertex_buffer const *vb1)
+{
+	void *ib = NULL;
+	long vs0 = 0;
+	long vs1 = 0;
+
+	if (!draw_primitives_vertex_buffer_valid(vb0) || (vb1 && !draw_primitives_vertex_buffer_valid(vb1)))
+		return;
+	if (!ocem_render_prepare_draw(first_triangle_index, &triangle_count, vb0, vb1, &ib, &vs0, &vs1))
+		return;
+
+	while (triangle_count > 0)
+	{
+		long local_count = MIN(triangle_count, RASTERIZER_MAXIMUM_PRIMITIVES_PER_DRAW_COMMAND);
+
+		IDirect3DDevice8_SetStreamSource(global_d3d_device, 0, (IDirect3DVertexBuffer8 *)vb0->hardware_format, vs0);
+		if (vb1)
+			IDirect3DDevice8_SetStreamSource(global_d3d_device, 1, (IDirect3DVertexBuffer8 *)vb1->hardware_format, vs1);
+		IDirect3DDevice8_SetIndices(global_d3d_device, (IDirect3DIndexBuffer8 *)ib, 0);
+		IDirect3DDevice8_DrawIndexedPrimitive(
+			global_d3d_device, D3DPT_TRIANGLELIST, 0, vb0->count,
+			NUMBER_OF_VERTICES_PER_TRIANGLE * first_triangle_index, local_count);
+
+		first_triangle_index += local_count;
+		triangle_count -= local_count;
+	}
+}
+
 void rasterizer_draw_dynamic_triangles_static_vertices(
 	long dynamic_triangle_buffer_index,
 	long first_triangle_index,
@@ -1297,6 +1331,12 @@ void rasterizer_draw_dynamic_triangles_static_vertices(
 		global_d3d_device);
 	/* port: a part of a model of many nodes, its own nodes' matrices (rasterizer_xbox.c) */
 	rasterizer_model_part_skinning(vertex_buffer);
+
+	if (dynamic_triangle_buffer_index == OCEM_STATIC_TRIANGLE_BUFFER_SENTINEL)
+	{
+		ocem_draw_static_triangles(first_triangle_index, triangle_count, vertex_buffer, NULL);
+		return;
+	}
 
 	while (triangle_count>0)
 	{
@@ -1435,6 +1475,12 @@ void rasterizer_draw_dynamic_triangles_static_vertices2(
 		global_d3d_device);
 	/* port: a part of a model of many nodes, its own nodes' matrices (rasterizer_xbox.c) */
 	rasterizer_model_part_skinning(vertex_buffer0);
+
+	if (dynamic_triangle_buffer_index == OCEM_STATIC_TRIANGLE_BUFFER_SENTINEL)
+	{
+		ocem_draw_static_triangles(first_triangle_index, triangle_count, vertex_buffer0, vertex_buffer1);
+		return;
+	}
 
 	while (triangle_count>0)
 	{

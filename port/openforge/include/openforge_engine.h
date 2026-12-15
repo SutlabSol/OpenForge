@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-/* ---------- Forge Release Version & Network Protocol Isolation (v2.4.1) */
+/* ---------- Forge Release Version & Network Protocol Isolation */
 
 #define FORGE_VERSION_STRING OPENFORGE_VERSION_STRING
 /* (this fork's own: OpenForge's Forge is 0x4628, and the two do not
@@ -168,7 +168,6 @@ enum forge_monitor_avatar_id
 {
 	_forge_avatar_guilty_spark = 0,     /* 343 Guilty Spark (characters\monitor\monitor) */
 	_forge_avatar_sentinel = 1,         /* Forerunner Sentinel (characters\sentinel\sentinel) */
-	_forge_avatar_sentinel_major = 2,   /* Sentinel Major - Gold (characters\sentinel\sentinel + gold tint) */
 	NUMBER_OF_FORGE_MONITOR_AVATARS
 };
 
@@ -548,6 +547,7 @@ struct forge_runtime_state
 
 	/* Per-Player Multiplayer Monitor vs. Spartan State & Orientation */
 	uint8_t player_is_monitor[128];
+	uint8_t player_monitor_avatar[128];
 	uint8_t player_has_monitor_pos[128];
 	float player_monitor_pos[128][3];
 	float player_monitor_yaw[128];
@@ -957,6 +957,7 @@ int forge_get_local_player_abs_index(void);
 void forge_render_begin_monitor_visibility(void);
 void forge_render_end_monitor_visibility(void);
 void forge_apply_host_player_monitor_state(int player_abs_idx, int is_monitor, float x, float y, float z, float yaw, float pitch);
+void forge_set_player_monitor_avatar(int player_abs_idx, int avatar_id);
 int32_t forge_3d_adopt_or_find_object_instance(long object_index);
 void forge_init_map_scenario_entities(void);
 void forge_3d_reset_session_tracking(void);
@@ -1069,7 +1070,7 @@ int forge_snap_points_read_stock_bounds(uint32_t group_tag, char const *tag_path
 int forge_snap_tag_layout_step(uint32_t group_tag, char const *tag_path, int dir);
 void forge_snap_tag_layout_text(uint32_t group_tag, char const *tag_path, char *text, size_t text_size);
 
-/* ---------- v1.9.0 Transform Gizmo, Atomic History Groups, Bookmarks, Locks & Autosave */
+/* ---------- Transform Gizmo, Atomic History Groups, Bookmarks, Locks & Autosave */
 void openforge_3d_history_begin_group(void);
 void openforge_3d_history_end_group(void);
 void openforge_3d_move_instance_undoable(int32_t live_idx, float x, float y, float z, float yaw, float pitch, float roll);
@@ -1088,7 +1089,7 @@ int openforge_autosave_tick(float dt);
 void openforge_autosave_unlock_clean(void);
 int openforge_autosave_check_crash_recovery(void);
 
-/* v1.10.0 Gizmo Ray Picking, Rotation Snap & Alignment Guides */
+/* Gizmo Ray Picking, Rotation Snap & Alignment Guides */
 int openforge_gizmo_pick_axis_math(
 	float const cam_pos[3],
 	float const cam_fwd[3],

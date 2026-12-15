@@ -49,14 +49,7 @@ struct forge_byte_buf
 };
 
 /* Helpers from openforge_cache_builder.c & openforge_mission.c */
-extern int32_t openforge_cb_import_donor_tag_ex(
-	struct forge_byte_buf *out,
-	uint32_t *io_tag_data_offset,
-	uint32_t scnr_off,
-	uint32_t group_tag,
-	char const *tag_path,
-	char const *donor_map_path_or_null,
-	uint32_t reserve_flags);
+#include "openforge_cache_builder.h"
 extern int16_t openforge_cb_ensure_palette_ex(
 	struct forge_byte_buf *out,
 	uint32_t tag_data_offset,

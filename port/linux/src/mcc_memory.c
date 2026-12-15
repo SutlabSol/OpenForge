@@ -1,6 +1,7 @@
 /* MCC cache address reservations. A file can request a free 64 MiB window;
  * MAP_FIXED_NOREPLACE never replaces an Xbox, CE or host allocation. */
 #include "platform.h"
+#include "ocem_profile.h"
 #include <sys/mman.h>
 #include <stdint.h>
 #include <errno.h>
@@ -38,11 +39,15 @@ static void *mcc_window_hold(uint32_t address)
     return NULL;
 }
 
-/* The CE constructor (102) reads settings through SDL. Run alongside the
- * independent Xbox reservation (101), before that first delay-loaded call. */
-__attribute__((constructor(101)))
+/* The CE constructor (102, or 101 with OCEM_MCC_SHARED_WINDOW). Run alongside
+ * the independent Xbox reservation (101), before that first delay-loaded call. */
+__attribute__((constructor(102)))
 static void mcc_window_initialize(void)
 {
+#if OCEM_MCC_SHARED_WINDOW
+    if (halo_ce_window_contains(0x50000000u, 0x04000000u))
+        return;
+#endif
     mcc_window = mcc_window_hold(0x50000000u);
     if (!mcc_window)
         mcc_window_startup_error = errno;
@@ -79,7 +84,7 @@ void *mcc_memory_reserve(uint32_t address, uint32_t size)
     void *wanted = (void *)(uintptr_t)address;
     size_t bytes = web_memory_bytes();
     if ((address & 0xFFFFu) || size != 0x04000000u ||
-        address < 0x42000000u || address > 0x70000000u) {
+        address < (uint32_t)OCEM_MCC_WINDOW_MIN_ADDRESS || address > 0x70000000u) {
         errno = EINVAL;
         return NULL;
     }
@@ -101,13 +106,22 @@ void *mcc_memory_reserve(uint32_t address, uint32_t size)
      * MCC Tool's current base is 0x50000000; other non-overlapping linked
      * addresses are accepted only if the OS confirms the window is free. */
     if ((address & 0xFFFFu) || size != 0x04000000u ||
-        address < 0x42000000u || address > 0x70000000u) {
+        address < (uint32_t)OCEM_MCC_WINDOW_MIN_ADDRESS || address > 0x70000000u) {
         errno = EINVAL;
         return NULL;
     }
 #ifdef HALO_WINDOWS
     if (mcc_window_active) {
         errno = EBUSY;
+        return NULL;
+    }
+    if (halo_ce_window_contains(address, size)) {
+        allocation = halo_ce_window_subcommit(address, size);
+        if (allocation) {
+            mcc_window_active = 1;
+            return allocation;
+        }
+        errno = ENOMEM;
         return NULL;
     }
     /* Other accepted linked bases retain their previous support. Only our
@@ -125,6 +139,8 @@ void *mcc_memory_reserve(uint32_t address, uint32_t size)
         return allocation;
     }
 #else
+    if (halo_ce_window_contains(address, size))
+        return halo_ce_window_subcommit(address, size);
     allocation = mmap(wanted, size, PROT_READ | PROT_WRITE,
         MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
     if (allocation == wanted)
@@ -150,7 +166,10 @@ void mcc_memory_release(void *allocation, uint32_t size)
     if (allocation && allocation == mcc_web_window && size == 0x04000000u)
         mcc_web_window = NULL;
 #elif defined(HALO_WINDOWS)
-    if (allocation && allocation == mcc_window && size == 0x04000000u && mcc_window_active) {
+    if (allocation && mcc_window_active && halo_ce_window_contains((unsigned long)(uintptr_t)allocation, size)) {
+        halo_ce_window_subdecommit((unsigned long)(uintptr_t)allocation, size);
+        mcc_window_active = 0;
+    } else if (allocation && allocation == mcc_window && size == 0x04000000u && mcc_window_active) {
         if (mmap(allocation, size, PROT_NONE,
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == allocation)
             mcc_window_active = 0;
@@ -158,7 +177,9 @@ void mcc_memory_release(void *allocation, uint32_t size)
             platform_log("mcc memory: could not decommit tag window (%s)", strerror(errno));
     }
 #else
-    if (allocation)
+    if (allocation && halo_ce_window_contains((unsigned long)(uintptr_t)allocation, size))
+        halo_ce_window_subdecommit((unsigned long)(uintptr_t)allocation, size);
+    else if (allocation)
         munmap(allocation, size);
 #endif
 }

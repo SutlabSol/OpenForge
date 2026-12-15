@@ -1067,6 +1067,10 @@ int updater_server_check(void)
 {
 	char *slash;
 
+#ifdef OPENFORGE_BUILD
+	if (of_env_is_truthy("HALO_DISABLE_SELF_UPDATE"))
+		return 0;
+#endif
 	if (HALO_BUILD_NUMBER <= 0)
 		return 0;
 	if (!updater_directory[0])

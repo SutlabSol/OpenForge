@@ -484,7 +484,7 @@ static int slim_plan(struct slim_state *state, int *section_in_out, uint32_t tag
 		{
 			uint8_t *sound = tag_bytes(state, base, SOUND_PITCH_RANGES_OFFSET + 12u);
 			int dropped = sound_dropped(name);
-			long range_count, range;
+			long range_count = 0, range;
 			uint8_t *ranges = sound ? tag_block(state, sound + SOUND_PITCH_RANGES_OFFSET, SOUND_PITCH_RANGE_SIZE,
 				&range_count) : NULL;
 
@@ -526,7 +526,7 @@ static int slim_plan(struct slim_state *state, int *section_in_out, uint32_t tag
 			/* (a lightmap: its BSP's name, a BSP of the level's, not the
 			section's) */
 			int dropped = 0;
-			long bitmap_count, bitmap;
+			long bitmap_count = 0, bitmap;
 			uint8_t *bitmaps;
 
 			if (_stricmp(name, kept_name) != 0)
@@ -634,7 +634,7 @@ int forge_slim_map_write(FILE *in_file, uint32_t base_size, int section, FILE *o
 	struct slim_writer writer;
 	struct slim_segment *segments = NULL;
 	uint8_t *zeros = NULL;
-	uint32_t tag_data_offset, tag_data_size, data_end, new_tag_data_offset, base_length;
+	uint32_t tag_data_offset, tag_data_size, data_end = 0, new_tag_data_offset, base_length;
 	uint32_t kept_bsp_size = 0;
 	long segment_count = 0, k;
 	int ok = 0;

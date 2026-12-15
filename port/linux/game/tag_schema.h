@@ -36,6 +36,7 @@ Each correction is logged. The retail maps need none (tools/map_validate.c).
 #include "tag_files/tag_groups.h"
 
 #include <stddef.h>
+#include "../include/ocem_profile.h"
 
 /* ---------- constants */
 
@@ -96,12 +97,11 @@ enum
 
 	MAXIMUM_TAG_SCHEMA_GROUPS_PER_FIELD = 15,
 
-	/* the largest tag cache a map's tags are checked in: a Custom Edition
-	map's (cache_file_formats.h, CUSTOM_EDITION_TAG_CACHE_BYTES) */
-	TAG_VALIDATE_MAXIMUM_TAG_CACHE_SIZE = 0x01700000,
+	/* the largest tag cache a map's tags are checked in (profile-driven) */
+	TAG_VALIDATE_MAXIMUM_TAG_CACHE_SIZE = OCEM_TAG_CACHE_BYTES,
 	/* the file ranges a Custom Edition map's bitmap pixels and sound samples
 	may be in (tag_validate_custom_edition_tags) */
-	MAXIMUM_TAG_VALIDATE_FILE_RANGES = 4,
+	MAXIMUM_TAG_VALIDATE_FILE_RANGES = 6,
 };
 
 /* ---------- macros */
@@ -312,6 +312,14 @@ boolean tag_validate_custom_edition_tags(
 	struct tag_validate_file_range const *file_ranges,
 	short file_range_count,
 	char const *map_name);
+void tag_validate_set_ocemu_limits(
+	boolean enabled);
+boolean tag_validate_ocemu_limits_enabled(
+	void);
+void tag_validate_set_ocem_max_lightmaps(
+	long max_lightmaps);
+long tag_validate_ocem_max_lightmaps_get(
+	void);
 	
 /* A protected map's tags have their groups scrambled in the tag table
 (extractors show them as INVALID), while the references to them keep the
