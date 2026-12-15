@@ -109,10 +109,9 @@ or whose line starts with it.
 #include "text_filter.h"
 #include "halo_keyboard.h"
 #include "faber_social.h"
+#include "faber_game_hooks.h"
 #include "server_director.h"
 #include "server_team_switch.h"
-
-extern int openforge_monitor_mode_active(void);
 
 #include <stdio.h>
 
@@ -2755,7 +2754,7 @@ void network_chat_update(
 		s_prev_u = u_down;
 
 		/* [U] opens Social Chat ([G] Global / [C] Clan / [F] Friends); keep [U] for Vault Studio in Monitor Mode */
-		if (u_pressed && !openforge_monitor_mode_active() && faber_social_chat_available() &&
+		if (u_pressed && !faber_hook_monitor_mode_active() && faber_social_chat_available() &&
 			!console_is_active() && !faber_social_is_typing())
 		{
 			chat_input_begin(_chat_channel_social_global, NONE, FALSE);

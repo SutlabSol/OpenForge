@@ -173,17 +173,10 @@ static int custom_edition_stream_read64(
 	{
 		return 0;
 	}
-#ifdef _WIN32
-	if (_fseeki64(stream, (int64_t)offset, SEEK_SET) != 0)
+	if (ocem_stream_seek64(stream, (int64_t)offset, SEEK_SET) != 0)
 	{
 		return 0;
 	}
-#else
-	if (fseeko(stream, (off_t)offset, SEEK_SET) != 0)
-	{
-		return 0;
-	}
-#endif
 	return fread(buffer, 1, size, stream) == size;
 }
 
@@ -259,11 +252,7 @@ static boolean custom_edition_file_open_mode(
 	uint8_t header[CACHE_FILE_HEADER_BYTES];
 	int is_chimera = 0;
 	int is_ocem = 0;
-#ifdef _WIN32
 	int64_t end_pos;
-#else
-	off_t end_pos;
-#endif
 
 	memset(file, 0, sizeof(*file));
 	file->stream = fopen(path, "rb");
@@ -271,13 +260,9 @@ static boolean custom_edition_file_open_mode(
 	{
 		return FALSE;
 	}
-#ifdef _WIN32
-	if (_fseeki64(file->stream, 0, SEEK_END) != 0 || (end_pos = _ftelli64(file->stream)) < 0 ||
-		_fseeki64(file->stream, 0, SEEK_SET) != 0)
-#else
-	if (fseeko(file->stream, 0, SEEK_END) != 0 || (end_pos = ftello(file->stream)) < 0 ||
-		fseeko(file->stream, 0, SEEK_SET) != 0)
-#endif
+	if (ocem_stream_seek64(file->stream, 0, SEEK_END) != 0 ||
+		(end_pos = ocem_stream_tell64(file->stream)) < 0 ||
+		ocem_stream_seek64(file->stream, 0, SEEK_SET) != 0)
 	{
 		fclose(file->stream);
 		file->stream = NULL;

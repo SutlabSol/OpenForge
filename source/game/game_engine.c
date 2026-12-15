@@ -1776,10 +1776,12 @@ const char *config_string(const char *name);
 unsigned long config_changes(void);
 /* cinematics.c's */
 void draw_quad(rectangle2d *rectangle, pixel32 color);
+#ifdef OPENFORGE_BUILD
 /* port: port/openforge/src/openforge_cosmetics.c */
 extern void openforge_scoreboard_draw_faberlive_card(short panel_x0, short panel_y0, short panel_x1, real alpha);
 extern void openforge_scoreboard_draw_local_row_badge(short row_x0, short row_y0, short row_x1, short row_y1, real alpha);
 extern int openforge_cosmetics_force_scoreboard(void);
+#endif
 
 /* display.scoreboard_background(_color): the panel behind the scoreboard's
 text, its colour "red, green, blue, alpha" (0 to 255 each), or 0 for none */
@@ -2479,6 +2481,7 @@ static void game_engine_rasterize_scoreboard(
 				clicked = FALSE;
 			}
 		}
+#ifdef OPENFORGE_BUILD
 		/* port: highlight & draw local player's FaberOnline emblem badge */
 		if (player_index == entry->player_index)
 		{
@@ -2489,6 +2492,7 @@ static void game_engine_rasterize_scoreboard(
 				2 + row, 1);
 			openforge_scoreboard_draw_local_row_badge(badge_rect.x0, badge_rect.y0, badge_rect.x1, badge_rect.y1, alpha);
 		}
+#endif
 		scoreboard_draw_row(
 			row_string,
 			player_index == entry->player_index,
@@ -2605,8 +2609,10 @@ static void game_engine_rasterize_scoreboard(
 		}
 	}
 	rasterizer_text_set_scale(1.0f, 0.0f, 0.0f);
+#ifdef OPENFORGE_BUILD
 	/* port: local FaberOnline nameplate & emblem banner */
 	openforge_scoreboard_draw_faberlive_card(card_x0, card_y0, card_x1, alpha);
+#endif
 
 	return;
 }
@@ -4175,9 +4181,11 @@ static void game_engine_post_rasterize_in_game(
 	}
 
 	fade = PIN(fade, 0.0f, 1.0f);
+#ifdef OPENFORGE_BUILD
 	/* port: visual test hook */
 	if (openforge_cosmetics_force_scoreboard())
 		fade = 1.0f;
+#endif
 	if (fade > 0.0f)
 	{
 		real alpha = linear_to_non_linear_alpha(fade);

@@ -194,6 +194,7 @@ int forge_sidecar_should_skip_scenario_object(
 int forge_sidecar_should_skip_netgame_equipment_spawn(
 	long equipment_block_index);
 
+#ifdef OPENFORGE_BUILD
 /* port/openforge/src/openforge_runtime_tags.c: dynamic donor flyable aircraft helpers. */
 float forge_flyable_camera_scale(long unit_index);
 float forge_flyable_lift(long vehicle_index, float stock_factor);
@@ -201,5 +202,25 @@ void forge_flyable_sweep(long vehicle_index);
 
 /* port/openforge/src/openforge_3d_mode.c: non-zero while Forge Monitor mode is active. */
 int openforge_monitor_mode_active(void);
+#else
+static __inline__ float forge_flyable_camera_scale(long unit_index)
+{
+	(void)unit_index;
+	return 1.0f;
+}
+static __inline__ float forge_flyable_lift(long vehicle_index, float stock_factor)
+{
+	(void)vehicle_index;
+	return stock_factor;
+}
+static __inline__ void forge_flyable_sweep(long vehicle_index)
+{
+	(void)vehicle_index;
+}
+static __inline__ int openforge_monitor_mode_active(void)
+{
+	return 0;
+}
+#endif
 
 #endif

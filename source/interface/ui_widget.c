@@ -7405,12 +7405,16 @@ static void ui_widgets_process_mouse(
 	}
 	if (pointer_active)
 	{
+		int openforge_modal_open = 0;
+#ifdef OPENFORGE_BUILD
 		extern int openforge_packs_active(void);
 		extern int openforge_profiles_active(void);
 		extern int openforge_credits_active(void);
 		extern int openforge_tag_browser_active(void);
-		if (!(openforge_packs_active() || openforge_profiles_active() ||
-			openforge_credits_active() || openforge_tag_browser_active()))
+		openforge_modal_open = (openforge_packs_active() || openforge_profiles_active() ||
+			openforge_credits_active() || openforge_tag_browser_active());
+#endif
+		if (!openforge_modal_open)
 		{
 			if (faber_guide_is_open())
 			{
@@ -8161,16 +8165,22 @@ void render_ui_widgets(
 	{
 		struct hud_messaging_parameters_definition;
 		extern struct hud_messaging_parameters_definition *hud_msg_def;
+		int openforge_modal_open = 0;
+		boolean at_main;
+#ifdef OPENFORGE_BUILD
 		extern int openforge_packs_active(void);
 		extern int openforge_profiles_active(void);
 		extern int openforge_credits_active(void);
 		extern int openforge_tag_browser_active(void);
 		extern int forge_is_main_menu_active(void);
-		if (hud_msg_def && global_scenario_try_and_get() != NULL &&
-			!(openforge_packs_active() || openforge_profiles_active() ||
-			openforge_credits_active() || openforge_tag_browser_active()))
+		openforge_modal_open = (openforge_packs_active() || openforge_profiles_active() ||
+			openforge_credits_active() || openforge_tag_browser_active());
+		at_main = forge_is_main_menu_active() ? TRUE : FALSE;
+#else
+		at_main = main_menu_is_active();
+#endif
+		if (hud_msg_def && global_scenario_try_and_get() != NULL && !openforge_modal_open)
 		{
-			boolean at_main = forge_is_main_menu_active() ? TRUE : FALSE;
 			faber_social_update();
 			faber_social_draw_remote_profile_modal();
 			faber_social_draw(at_main);

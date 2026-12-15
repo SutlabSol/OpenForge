@@ -97,6 +97,8 @@ ocem_file_handle *ocem_file_open(const char *path);
 void ocem_file_close(ocem_file_handle *fh);
 uint64_t ocem_file_size64(ocem_file_handle *fh);
 int ocem_file_read64(ocem_file_handle *fh, uint64_t offset, uint32_t size, void *buffer);
+int ocem_stream_seek64(void *stream, int64_t offset, int whence);
+int64_t ocem_stream_tell64(void *stream);
 
 /* ---------- ocem.* runtime configuration (ocem_codecs.c / port_config.c) */
 

@@ -456,6 +456,30 @@ int ocem_file_read64(ocem_file_handle *fh, uint64_t offset, uint32_t size, void 
 	return fread(buffer, 1, (size_t)size, fh->stream) == (size_t)size ? 1 : 0;
 }
 
+int ocem_stream_seek64(void *stream, int64_t offset, int whence)
+{
+	FILE *f = (FILE *)stream;
+	if (!f)
+		return -1;
+#ifdef _WIN32
+	return _fseeki64(f, (__int64)offset, whence);
+#else
+	return fseeko(f, (off_t)offset, whence);
+#endif
+}
+
+int64_t ocem_stream_tell64(void *stream)
+{
+	FILE *f = (FILE *)stream;
+	if (!f)
+		return -1;
+#ifdef _WIN32
+	return (int64_t)_ftelli64(f);
+#else
+	return (int64_t)ftello(f);
+#endif
+}
+
 /* ---------- ocem.* settings */
 
 int ocem_config_enabled(void)

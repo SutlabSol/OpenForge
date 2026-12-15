@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.28.5"
+    return "1.28.6"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,8 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.28.6:\n"
+        "- Linux Build & Cross-Platform Symbol Guard Fixes: moved 64-bit stream seek/tell helpers into ocem_codecs.c to avoid strict-ANSI off_t errors in custom_edition_cache.c and guarded OpenForge-only engine/UI hooks under OPENFORGE_BUILD / faber_game_hooks.h\n\n"
         "New in v1.28.5:\n"
         "- Windows CI LTO Link Fix & CI Hardening: linked COFF weak fallback unit msvc_comdat.c after all COMDAT producers in windows_build.py so -flto=full --pgo=off links cleanly without duplicate _collision_test_line symbols, pinned all GitHub Actions in build.yml to commit SHAs, and added OCEM self-tests, security pytest, and a Linux build job\n"
         "- Fork-Agnostic Faber Game Hooks & Thread Safety: decoupled port/linux/game/faber_*.c from OpenForge internals behind faber_game_hooks.h (ABI v1 with fail-safe defaults) and guarded s_lite_armor_resp async lobby armor transfers with a Win32 critical section and bounded copy\n\n"
