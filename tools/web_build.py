@@ -255,6 +255,9 @@ def generate_web_build(n: Writer, sln: Any) -> None:
             add_object(source, posix_cflags if source.name.startswith("posix_") else platform_cflags)
     for source in hud_assets_build(n, "web", build_dir / "generated" / "hud_hires_assets.c"):
         add_object(source, platform_cflags)
+    faber_loader_c = Path("port/faberlite_sdk/faber_lite_loader.c")
+    if faber_loader_c.is_file():
+        add_object(faber_loader_c, f"{platform_cflags} -Iport/faberlite_sdk")
     for source in sorted((PORT_DIR / "src").glob("*.c")):
         add_object(source, posix_cflags if source.name in WEB_POSIX_SOURCES else platform_cflags)
     add_object(WATCH_HASH, " ".join([abi, "-std=gnu11", "-w"]))

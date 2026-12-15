@@ -172,20 +172,27 @@ int ocem_opus_decode_stream(
 		}
 		if (decoded > 0)
 		{
+			const uint32_t max_frames = 0x01000000u; /* ~5.8 min @ 48 kHz (64 MiB max stereo PCM) */
+
+			if ((uint32_t)decoded > max_frames || total_frames > max_frames - (uint32_t)decoded)
+			{
+				opus_decoder_destroy(dec);
+				free(pcm);
+				return 0;
+			}
 			if (total_frames + (uint32_t)decoded > cap_frames)
 			{
-				uint32_t new_cap = cap_frames ? cap_frames * 2 : 16384u;
+				uint32_t new_cap = cap_frames ? cap_frames * 2u : 16384u;
 				int16_t *grown;
 
 				while (new_cap < total_frames + (uint32_t)decoded)
 				{
-					if (new_cap > 0x04000000u)
+					if (new_cap >= max_frames / 2u)
 					{
-						opus_decoder_destroy(dec);
-						free(pcm);
-						return 0;
+						new_cap = max_frames;
+						break;
 					}
-					new_cap *= 2;
+					new_cap *= 2u;
 				}
 				grown = (int16_t *)realloc(pcm, (size_t)new_cap * (size_t)channels * sizeof(int16_t));
 				if (!grown)
@@ -224,7 +231,7 @@ int ocem_bc_decode_surface(
 	uint32_t blocks_x, blocks_y, bx, by, block_size;
 	const uint8_t *src = src_blocks;
 
-	if (!width || !height || !src_blocks || !out_rgba)
+	if (!width || !height || width > 16384u || height > 16384u || !src_blocks || !out_rgba)
 		return 0;
 	if (format == _ocem_bc_format_rgba)
 	{

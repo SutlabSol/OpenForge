@@ -12725,30 +12725,33 @@ static void forge_markers_write_missing(char const *markers_dir)
 		offset += 8;
 		if (offset + packed_size > size)
 			break;
-		if (!name[0] || strstr(name, "..") != NULL || strchr(name, '/') != NULL || strchr(name, '\\') != NULL)
-			continue;
-		snprintf(mpath, sizeof(mpath), "%s/%s", markers_dir, name);
-		chk = fopen(mpath, "rb");
-		if (chk)
-			fclose(chk);
-		else
+		if (name[0] && unpacked_size > 0u && unpacked_size <= 16u * 1024u * 1024u &&
+			strstr(name, "..") == NULL && strchr(name, '/') == NULL &&
+			strchr(name, '\\') == NULL && strchr(name, ':') == NULL)
 		{
-			uLongf out_len = (uLongf)unpacked_size;
-			uint8_t *raw = (uint8_t *)malloc(out_len);
-
-			if (raw)
+			snprintf(mpath, sizeof(mpath), "%s/%s", markers_dir, name);
+			chk = fopen(mpath, "rb");
+			if (chk)
+				fclose(chk);
+			else
 			{
-				if (uncompress(raw, &out_len, file + offset, (uLong)packed_size) == Z_OK &&
-					out_len == (uLongf)unpacked_size)
+				uLongf out_len = (uLongf)unpacked_size;
+				uint8_t *raw = (uint8_t *)malloc(out_len);
+
+				if (raw)
 				{
-					FILE *wf = fopen(mpath, "wb");
-					if (wf)
+					if (uncompress(raw, &out_len, file + offset, (uLong)packed_size) == Z_OK &&
+						out_len == (uLongf)unpacked_size)
 					{
-						fwrite(raw, 1, (size_t)out_len, wf);
-						fclose(wf);
+						FILE *wf = fopen(mpath, "wb");
+						if (wf)
+						{
+							fwrite(raw, 1, (size_t)out_len, wf);
+							fclose(wf);
+						}
 					}
+					free(raw);
 				}
-				free(raw);
 			}
 		}
 		offset += packed_size;

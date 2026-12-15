@@ -807,7 +807,7 @@ int ocem_bvh_unpack(
 		else
 		{
 			uint32_t right = packed & 0x7FFFFFFFUL;
-			if (i + 1U >= node_count || right >= node_count)
+			if (i + 1U >= node_count || right <= i + 1U || right >= node_count)
 				goto fail;
 		}
 	}

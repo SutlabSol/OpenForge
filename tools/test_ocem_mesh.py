@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GAME = ROOT / "port/linux/game"
 SRC = ROOT / "port/linux/src"
 THIRD = ROOT / "port/third_party"
-ODST_OCEMU = Path(r"C:\Users\LeviB\Projects\FaberCE\FaberCE - Testing\build\windows\custom_maps\ODST-CE Test.ocemu")
+_ODST_OCEMU_ENV = os.environ.get("OPENFORGE_TEST_OCEMU", "").strip()
+ODST_OCEMU = Path(_ODST_OCEMU_ENV) if _ODST_OCEMU_ENV else None
 
 
 def _clang():
@@ -862,8 +863,11 @@ def test_mesh_profile_ceilings(mesh_harnesses):
 
 
 def test_real_odst_ce_ocemu_omsh(mesh_harnesses):
-    if not ODST_OCEMU.is_file():
-        pytest.skip(f"Sample map not present: {ODST_OCEMU}")
+    if ODST_OCEMU is None or not ODST_OCEMU.is_file():
+        pytest.skip(
+            "External .ocemu sample not available "
+            f"(set OPENFORGE_TEST_OCEMU to a valid .ocemu file; got: {ODST_OCEMU})"
+        )
     # Profile 0 (Universal) must refuse PC UNLIMITED .ocemu
     r0 = subprocess.run([str(mesh_harnesses[0]), "inspect-omsh", str(ODST_OCEMU)], capture_output=True, text=True)
     assert r0.returncode == 2

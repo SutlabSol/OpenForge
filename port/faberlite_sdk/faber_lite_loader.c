@@ -32,6 +32,20 @@ static int fl_env_is_one(const char *name)
 	return (v && strcmp(v, "1") == 0) ? 1 : 0;
 }
 
+static int fl_pid_is_digits(const char *pid)
+{
+	size_t i = 0;
+
+	if (!pid || !pid[0])
+		return 0;
+	for (; pid[i]; i++)
+	{
+		if (pid[i] < '0' || pid[i] > '9' || i >= 16)
+			return 0;
+	}
+	return 1;
+}
+
 static int fl_signal_hub_overlay(int open_guide)
 {
 	const char *pid = getenv("HALO_FABERLIVE_OVERLAY_PID");
@@ -40,7 +54,7 @@ static int fl_signal_hub_overlay(int open_guide)
 	BOOL ok = FALSE;
 	int pass;
 
-	if (!pid || !pid[0])
+	if (!fl_pid_is_digits(pid))
 		return 0;
 	for (pass = 0; pass < 2; pass++)
 	{
@@ -72,7 +86,7 @@ static void fl_load_runtime_dll(void)
 	{
 		snprintf(runtime_dll, sizeof(runtime_dll), "%s\\FaberOnline\\runtime\\FaberOnlineLite.dll", local_app);
 		if (GetFileAttributesA(runtime_dll) != INVALID_FILE_ATTRIBUTES)
-			mod = LoadLibraryA(runtime_dll);
+			mod = LoadLibraryExA(runtime_dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 	}
 	if (!mod)
 	{
@@ -85,12 +99,10 @@ static void fl_load_runtime_dll(void)
 				*sl = '\0';
 				snprintf(local_dll, sizeof(local_dll), "%s\\FaberOnlineLite.dll", exe_path);
 				if (GetFileAttributesA(local_dll) != INVALID_FILE_ATTRIBUTES)
-					mod = LoadLibraryA(local_dll);
+					mod = LoadLibraryExA(local_dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 			}
 		}
 	}
-	if (!mod)
-		mod = LoadLibraryA("FaberOnlineLite.dll");
 	if (mod)
 	{
 		fl_query_api_fn q = (fl_query_api_fn)(void *)GetProcAddress(mod, "faber_lite_query_api");

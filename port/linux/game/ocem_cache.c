@@ -638,6 +638,8 @@ int ocem_container_decode_texture_page_ex(
 	if (out_pixels) *out_pixels = NULL;
 	if (out_width) *out_width = 0;
 	if (out_height) *out_height = 0;
+	if (!out_pixels)
+		return 0;
 
 	desc = ocem_container_find_chunk(container, OCEM_CHUNK_TEXTURE_PAGE, page_id);
 	if (!desc || !ocem_container_read_chunk(container, desc, &raw, &raw_bytes))
@@ -722,15 +724,27 @@ static int chimera_read_cb(void *vctx, void *buf, unsigned long cap, unsigned lo
 static int chimera_write_cb(void *vctx, const void *buf, unsigned long len)
 {
 	struct chimera_stream_ctx *ctx = (struct chimera_stream_ctx *)vctx;
+	uint32_t max_bytes = (OCEM_CACHE_FILE_MAX_BYTES > 0x40000000ULL)
+		? 0x40000000U
+		: (uint32_t)OCEM_CACHE_FILE_MAX_BYTES;
+	uint32_t needed;
 
-	if (ctx->out_used + len > ctx->out_cap)
+	if (!ctx || (!buf && len > 0UL))
+		return 0;
+	if (len > (unsigned long)max_bytes || ctx->out_used > max_bytes - (uint32_t)len)
+		return 0;
+	needed = ctx->out_used + (uint32_t)len;
+	if (needed > ctx->out_cap)
 	{
-		uint32_t new_cap = ctx->out_cap ? ctx->out_cap * 2U : (16U * 1024U * 1024U);
+		uint32_t new_cap = ctx->out_cap ? ctx->out_cap : (16U * 1024U * 1024U);
 		uint8_t *grown;
-		while (new_cap < ctx->out_used + len)
+		while (new_cap < needed)
 		{
-			if (new_cap > 0x40000000U)
-				return 0;
+			if (new_cap >= max_bytes / 2U)
+			{
+				new_cap = max_bytes;
+				break;
+			}
 			new_cap *= 2U;
 		}
 		grown = (uint8_t *)realloc(ctx->out_buf, (size_t)new_cap);
@@ -739,8 +753,9 @@ static int chimera_write_cb(void *vctx, const void *buf, unsigned long len)
 		ctx->out_buf = grown;
 		ctx->out_cap = new_cap;
 	}
-	memcpy(ctx->out_buf + ctx->out_used, buf, (size_t)len);
-	ctx->out_used += (uint32_t)len;
+	if (len > 0UL)
+		memcpy(ctx->out_buf + ctx->out_used, buf, (size_t)len);
+	ctx->out_used = needed;
 	return 1;
 }
 

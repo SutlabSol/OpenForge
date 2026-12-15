@@ -302,7 +302,7 @@ static int forge_net_rate_limit_allow(
 int openforge_net_get_machine_perm(int machine_index)
 {
 	if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES)
-		return OF_PERM_FULL;
+		return OF_PERM_VIEW_ONLY;
 	return (int)s_machine_perm[machine_index];
 }
 
@@ -2067,11 +2067,12 @@ int forge_network_intercept_chat_packet(long machine_index, char const *text, in
 	}
 
 	if (is_from_client_to_host &&
-		game_connection() == _game_connection_network_server &&
-		machine_index >= 0 &&
-		machine_index < FORGE_MAX_CLIENT_MACHINES)
+		game_connection() == _game_connection_network_server)
 	{
-		int rkind = forge_net_packet_rate_kind(text);
+		int rkind;
+		if (machine_index < 0 || machine_index >= FORGE_MAX_CLIENT_MACHINES)
+			return 1;
+		rkind = forge_net_packet_rate_kind(text);
 		if (!forge_net_rate_limit_allow(&g_host_machine_rates[machine_index], (uint32_t)system_milliseconds(), rkind))
 			return 1;
 	}

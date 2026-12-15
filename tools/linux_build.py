@@ -52,6 +52,7 @@ def game_defines_and_includes(config: Dict[str, Any]) -> str:
     return " ".join(
         [f"-D{define}" for define in game.get("defines", [])]
         + [f"-I{quote_path(Path(directory))}" for directory in game.get("include_dirs", [])]
+        + ["-Iport/faberlite_sdk"]
     )
 
 
@@ -666,6 +667,9 @@ def generate_linux_build(n: Writer, sln: Any) -> None:
                 add_object(source, platform_cflags)
         for source in embedded_assets:
             add_object(source, platform_cflags)
+        faber_loader_c = Path("port/faberlite_sdk/faber_lite_loader.c")
+        if faber_loader_c.is_file():
+            add_object(faber_loader_c, f"{platform_cflags} -Iport/faberlite_sdk")
         # the self-updater's TLS and internet play's DTLS with browsers
         # (port/third_party/mbedtls), with the host's ABI as the posix_*.c
         # that use it (and no loop turned into glibc's

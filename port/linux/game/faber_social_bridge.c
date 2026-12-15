@@ -46,7 +46,9 @@ extern void rasterizer_psuedo_dynamic_screen_quad_draw(
 	struct rasterizer_dynamic_screen_geometry_parameters *parameters,
 	struct dynamic_screen_vertex *vertices);
 extern char const *config_string(char const *name);
+#ifdef OPENFORGE_BUILD
 extern int openforge_monitor_mode_active(void);
+#endif
 
 extern unsigned char *openforge_cosmetics_decode_png_file(char const *path, unsigned long *out_w, unsigned long *out_h);
 extern unsigned char *openforge_cosmetics_compose_emblem_64(
@@ -1022,7 +1024,9 @@ void firefight_stats_get_api_base_url(char *out_base, size_t base_sz)
 	if (!out_base || base_sz == 0)
 		return;
 	cfg = config_string("stats.api_url");
-	if (!cfg || !cfg[0])
+	while (cfg && *cfg == ' ')
+		cfg++;
+	if (!cfg || !cfg[0] || strncmp(cfg, "https://", 8) != 0 || cfg[8] == '\0')
 		cfg = "https://halostats.cc";
 	snprintf(out_base, base_sz, "%s", cfg);
 	len = strlen(out_base);

@@ -136,6 +136,7 @@ static void community_net_slot_free(struct community_net_slot *slot)
 	memset(slot, 0, sizeof(*slot));
 }
 
+#if !defined(HALO_ANDROID) && !defined(HALO_WEB)
 static void *community_net_thread(void *context)
 {
 	struct community_net_slot *slot = context;
@@ -175,14 +176,27 @@ static void *community_net_thread(void *context)
 	pthread_mutex_unlock(&community_net_lock);
 	return NULL;
 }
+#endif
 
 /* a request in a free slot, on a thread of its own: its ticket, 0 for none */
 static int community_net_start(const char *url, const char *headers, const char *body, int answer_size)
 {
+#if defined(HALO_ANDROID) || defined(HALO_WEB)
+	(void)url;
+	(void)headers;
+	(void)body;
+	(void)answer_size;
+	return 0;
+#else
 	struct community_net_slot *slot = NULL;
 	pthread_t thread;
 	int index;
 	int ticket;
+
+	if (!url || strncmp(url, "https://", 8) != 0 || url[8] == '\0')
+		return 0;
+	if (answer_size <= 0 || answer_size > 262144)
+		return 0;
 
 	pthread_mutex_lock(&community_net_lock);
 	for (index = 0; index < COMMUNITY_NET_SLOTS && !slot; index++)
@@ -222,6 +236,7 @@ static int community_net_start(const char *url, const char *headers, const char 
 	pthread_detach(thread);
 	pthread_mutex_unlock(&community_net_lock);
 	return ticket;
+#endif
 }
 
 int community_net_send(const char *path, const char *body, const char *player)

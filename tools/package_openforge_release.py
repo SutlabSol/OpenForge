@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.28.3"
+    return "1.28.4"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,8 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.28.4:\n"
+        "- Security Hardening & Cross-Platform Build Fixes: rejected cyclic OBVH nodes in ocem_bvh_unpack, capped Chimera Zstd/zlib & Opus audio decompression buffers against wrap/OOM bombs, guarded BC decode dimensions & texture output pointer, failed closed on out-of-range Co-Op Forge machine indices, hardened marker/pack NaN & path checks, enforced HTTPS-only API URLs, removed unqualified DLL search-order fallback in faber_lite_loader, and fixed Linux/Android/Web faberlite_sdk & OpenForge symbol guards\n\n"
         "New in v1.28.3:\n"
         "- Release Hygiene & Test Portability: synced README Co-Op Forge protocol version (0x4F460006), made external .ocemu sample path env-configurable via OPENFORGE_TEST_OCEMU in test_ocem_container.py, and shipped verified --release --portable Windows x86 archives with FaberOnlineLite.dll v5.2.1\n\n"
         "New in v1.28.2:\n"

@@ -41,7 +41,11 @@
 #include "../src/community_net.h"
 #include "../src/p2p.h"
 
+#ifdef OPENFORGE_BUILD
 extern int openforge_monitor_mode_active(void);
+#else
+static int openforge_monitor_mode_active(void) { return 0; }
+#endif
 
 struct ui_theme_overlay_override
 {

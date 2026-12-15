@@ -475,6 +475,9 @@ def generate_android_build(n: Writer, sln: Any) -> None:
     # the high-res HUD's textures (port/assets/hud; port/linux/src/hud_hires.c)
     for source in hud_assets_build(n, "android", gen_dir / "hud_hires_assets.c"):
         objects.append(guest_object(source, platform_cflags))
+    faber_loader_c = Path("port/faberlite_sdk/faber_lite_loader.c")
+    if faber_loader_c.is_file():
+        objects.append(guest_object(faber_loader_c, f"{platform_cflags} -Iport/faberlite_sdk"))
     # the settings file's parser (port/third_party/tomlc17)
     objects.append(guest_object(TOML_DIR / "tomlc17.c", platform_cflags))
     # the menus' XML parser (port/third_party/expat; menu_files.c)

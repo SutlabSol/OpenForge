@@ -24,7 +24,11 @@
 extern unsigned int platform_guide_poll_keys(unsigned int *pressed_out);
 extern int platform_overlay_host_active(void);
 extern int platform_overlay_signal_host(int open_guide);
+#ifdef OPENFORGE_BUILD
 extern int openforge_monitor_mode_active(void);
+#else
+static int openforge_monitor_mode_active(void) { return 0; }
+#endif
 
 extern void platform_log(char const *format, ...);
 extern int platform_open_web_overlay(char const *url);
