@@ -561,13 +561,13 @@ struct memory_file
 /* the folder resource maps are looked in, when not beside the map (--maps) */
 static char const *resource_maps_folder;
 
-static int memory_file_read(void *context, uint32_t offset, uint32_t size, void *buffer)
+static int memory_file_read(void *context, uint64_t offset, uint32_t size, void *buffer)
 {
 	struct memory_file const *file = context;
 
-	if (offset > file->size || size > file->size - offset)
+	if (offset > (uint64_t)file->size || (uint64_t)size > (uint64_t)file->size - offset)
 		return 0;
-	memcpy(buffer, file->bytes + offset, size);
+	memcpy(buffer, file->bytes + (size_t)offset, size);
 	return 1;
 }
 
@@ -591,7 +591,7 @@ static int memory_file_open(struct memory_file *file, char const *path)
 	file->size = (unsigned long)size;
 	file->source.context = file;
 	file->source.read = memory_file_read;
-	file->source.size = (uint32_t)size;
+	file->source.size = (uint64_t)size;
 	return 1;
 }
 

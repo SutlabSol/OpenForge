@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.28.6"
+    return "1.28.7"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,8 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.28.7:\n"
+        "- Linux Map Validator Fix: updated tools/map_validate.c memory_file_read to 64-bit cache_file_read_proc offsets so Ubuntu Linux CI builds and links cleanly end-to-end\n\n"
         "New in v1.28.6:\n"
         "- Linux Build & Cross-Platform Symbol Guard Fixes: moved 64-bit stream seek/tell helpers into ocem_codecs.c to avoid strict-ANSI off_t errors in custom_edition_cache.c and guarded OpenForge-only engine/UI hooks under OPENFORGE_BUILD / faber_game_hooks.h\n\n"
         "New in v1.28.5:\n"
