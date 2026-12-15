@@ -196,6 +196,32 @@ long csstrcmp(char const *s1, char const *s2)
 	return strcmp(s1, s2);
 }
 
+void *debug_malloc(unsigned int size, unsigned char clear, char const *file, long line)
+{
+	(void)file;
+	(void)line;
+	return clear ? calloc(1, size) : malloc(size);
+}
+
+void debug_free(void *pointer, char const *file, long line)
+{
+	(void)file;
+	(void)line;
+	free(pointer);
+}
+
+void *debug_realloc(void *pointer, unsigned int size, char const *file, long line)
+{
+	(void)file;
+	(void)line;
+	if (!size)
+	{
+		free(pointer);
+		return NULL;
+	}
+	return realloc(pointer, size);
+}
+
 /* ---------- code */
 
 /* the map's bytes as the game sees them (its tag data and bsps at their file
