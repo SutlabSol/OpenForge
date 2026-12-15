@@ -46,6 +46,7 @@
 #include "openforge_profiles.h"
 #include "openforge_credits.h"
 #include "openforge_cosmetics.h"
+#include "faber_game_hooks.h"
 #ifdef HALO_WINDOWS
 #include "openforge_faberlive.h"
 #endif
@@ -5556,6 +5557,84 @@ int forge_pad_read(struct forge_pad *pad)
 	pad->rx = s_forge_pad.sThumbRX;
 	pad->ry = s_forge_pad.sThumbRY;
 	return 1;
+}
+
+extern int openforge_monitor_mode_active(void);
+extern unsigned char firefight_active(void);
+extern unsigned char *openforge_cosmetics_decode_png_file(char const *path, unsigned long *out_w, unsigned long *out_h);
+extern unsigned char *openforge_cosmetics_compose_emblem_64(
+	char const *fg_atlas_path,
+	char const *bg_atlas_path,
+	int fg,
+	int bg,
+	int secondary_layer,
+	int c1,
+	int c2,
+	int c3,
+	int *out_atlas_too_small);
+extern void openforge_cosmetics_free(void *ptr);
+
+#ifdef HALO_WINDOWS
+static int of_faber_hook_get_profile(struct faber_game_profile *out)
+{
+	struct openforge_faberlive_profile src;
+
+	if (!out)
+		return 0;
+	if (!openforge_faberlive_get_profile(&src))
+		return 0;
+	memset(out, 0, sizeof(*out));
+	out->signed_in = src.signed_in;
+	out->hub_managed = src.hub_managed;
+	out->ready = src.ready;
+	out->nameplate = src.nameplate;
+	out->nameplate_corner = src.nameplate_corner;
+	out->fg = src.fg;
+	out->bg = src.bg;
+	out->secondary_layer = src.secondary_layer;
+	out->primary_color = src.primary_color;
+	out->secondary_color = src.secondary_color;
+	out->background_color = src.background_color;
+	snprintf(out->gamertag, sizeof(out->gamertag), "%s", src.gamertag);
+	snprintf(out->clan_tag, sizeof(out->clan_tag), "%s", src.clan_tag);
+	snprintf(out->country, sizeof(out->country), "%s", src.country);
+	return 1;
+}
+#endif
+
+void openforge_register_faber_game_hooks(void)
+{
+	static int s_registered = 0;
+	struct faber_game_hooks hooks;
+
+	if (s_registered)
+		return;
+	memset(&hooks, 0, sizeof(hooks));
+	hooks.abi_version = FABER_GAME_HOOKS_VERSION;
+	hooks.game_id = "openforge";
+	hooks.data_dir = "OpenForge";
+	hooks.monitor_mode_active = openforge_monitor_mode_active;
+	hooks.decode_png_file = openforge_cosmetics_decode_png_file;
+	hooks.compose_emblem_64 = openforge_cosmetics_compose_emblem_64;
+	hooks.free_image = openforge_cosmetics_free;
+	hooks.firefight_active = firefight_active;
+	hooks.get_readable_donor_map_path = forge_get_readable_donor_map_path;
+	hooks.extract_tag_from_donor_map = forge_extract_tag_from_donor_map_to_ocetags;
+	hooks.resolve_engine_tag = forge_resolve_engine_tag;
+#ifdef HALO_WINDOWS
+	hooks.cosmetics_generation = openforge_faberlive_cosmetics_generation;
+	hooks.get_profile = of_faber_hook_get_profile;
+	hooks.get_identity = openforge_faberlive_get_identity;
+	hooks.build_signed_headers = openforge_faberlive_build_signed_headers;
+	hooks.get_cached_cosmetic_paths = openforge_faberlive_get_cached_cosmetic_paths;
+	hooks.request_cosmetics_sync = openforge_faberlive_request_cosmetics_sync;
+	hooks.get_armor_line = openforge_faberlive_get_armor_line;
+	hooks.set_local_armor = openforge_faberlive_set_local_armor;
+	hooks.request_lobby_armor = openforge_faberlive_request_lobby_armor;
+	hooks.drain_lobby_armor = openforge_faberlive_drain_lobby_armor;
+#endif
+	if (faber_game_hooks_register(&hooks))
+		s_registered = 1;
 }
 
 

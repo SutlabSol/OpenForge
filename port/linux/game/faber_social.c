@@ -36,16 +36,11 @@
 #include "faber_guide.h"
 #include "faber_armor.h"
 #include "faber_lite_loader.h"
+#include "faber_game_hooks.h"
 #include "network_chat.h"
 #include "text_filter.h"
 #include "../src/community_net.h"
 #include "../src/p2p.h"
-
-#ifdef OPENFORGE_BUILD
-extern int openforge_monitor_mode_active(void);
-#else
-static int openforge_monitor_mode_active(void) { return 0; }
-#endif
 
 struct ui_theme_overlay_override
 {
@@ -117,7 +112,7 @@ static char s_active_chat_room[24] = "";
 
 static char const *faber_social_active_game_id(void)
 {
-	return "openforge";
+	return faber_hook_game_id();
 }
 
 static char const *faber_social_current_room(void)
@@ -663,7 +658,7 @@ static void build_local_activity(char *out_act, size_t act_sz, short *out_cur, s
 		char const *raw = (global_scenario_index != NONE) ? tag_get_name(global_scenario_index) : "map";
 		char const *slash = strrchr(raw, '\\');
 		char const *mname = slash ? (slash + 1) : raw;
-		if (openforge_monitor_mode_active())
+		if (faber_hook_monitor_mode_active())
 		{
 			cur = ng ? MAX(1, ng->player_count) : 1;
 			max_p = ng ? MAX(1, (int)ng->maximum_players) : 16;
@@ -795,25 +790,72 @@ static void parse_lite_lobby_armor_lines(char const *buf)
 	}
 }
 
+static void lite_armor_copy_bounded(char *dst, size_t dst_cap, char const *src)
+{
+	size_t n;
+
+	if (!dst || dst_cap == 0)
+		return;
+	if (!src)
+	{
+		dst[0] = '\0';
+		return;
+	}
+	n = strlen(src);
+	if (n >= dst_cap)
+		n = dst_cap - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
 #ifdef _WIN32
-static volatile long s_lite_armor_state = 0; /* 0=idle, 1=running, 2=ready */
+static RTL_CRITICAL_SECTION s_lite_armor_lock;
+static int s_lite_armor_lock_init = 0;
+static long s_lite_armor_state = 0; /* 0=idle, 1=running, 2=ready */
 static char s_lite_armor_req_csv[320];
 static char s_lite_armor_resp[8192];
+static char s_lite_armor_parse_buf[8192];
 static char s_lite_armor_last_csv[320];
 static unsigned long s_lite_armor_last_ms = 0;
 
+static void lite_armor_ensure_lock(void)
+{
+	if (!s_lite_armor_lock_init)
+	{
+		InitializeCriticalSection(&s_lite_armor_lock);
+		s_lite_armor_lock_init = 1;
+	}
+}
+
 static DWORD WINAPI lite_lobby_armor_thread_proc(LPVOID param)
 {
-	int rc;
+	char req_csv[320];
+	char *local_resp;
+	int rc = 0;
+
 	(void)param;
-	rc = fl_loader_fetch_lobby_armor(s_lite_armor_req_csv, s_lite_armor_resp, sizeof(s_lite_armor_resp));
-	if (rc <= 0)
-		s_lite_armor_resp[0] = '\0';
-#if defined(__clang__) || defined(__GNUC__)
-	__atomic_store_n(&s_lite_armor_state, 2L, __ATOMIC_RELEASE);
-#else
+	EnterCriticalSection(&s_lite_armor_lock);
+	lite_armor_copy_bounded(req_csv, sizeof(req_csv), s_lite_armor_req_csv);
+	LeaveCriticalSection(&s_lite_armor_lock);
+
+	local_resp = (char *)malloc(sizeof(s_lite_armor_resp));
+	if (local_resp)
+	{
+		local_resp[0] = '\0';
+		rc = fl_loader_fetch_lobby_armor(req_csv, local_resp, sizeof(s_lite_armor_resp));
+		local_resp[sizeof(s_lite_armor_resp) - 1] = '\0';
+	}
+
+	EnterCriticalSection(&s_lite_armor_lock);
+	lite_armor_copy_bounded(
+		s_lite_armor_resp,
+		sizeof(s_lite_armor_resp),
+		(local_resp && rc > 0) ? local_resp : "");
 	s_lite_armor_state = 2L;
-#endif
+	LeaveCriticalSection(&s_lite_armor_lock);
+
+	if (local_resp)
+		free(local_resp);
 	return 0;
 }
 #endif
@@ -822,27 +864,28 @@ void faber_social_poll_lobby_armor(void)
 {
 #ifdef _WIN32
 	long st;
+	int have_ready = 0;
 	unsigned long now_ms;
 	char csv[320];
 	boolean roster_changed;
 	unsigned long interval;
 	HANDLE th;
 
-#if defined(__clang__) || defined(__GNUC__)
-	st = __atomic_load_n(&s_lite_armor_state, __ATOMIC_ACQUIRE);
-#else
+	lite_armor_ensure_lock();
+	EnterCriticalSection(&s_lite_armor_lock);
 	st = s_lite_armor_state;
-#endif
 	if (st == 2L)
 	{
-		parse_lite_lobby_armor_lines(s_lite_armor_resp);
-#if defined(__clang__) || defined(__GNUC__)
-		__atomic_store_n(&s_lite_armor_state, 0L, __ATOMIC_RELEASE);
-#else
+		lite_armor_copy_bounded(s_lite_armor_parse_buf, sizeof(s_lite_armor_parse_buf), s_lite_armor_resp);
+		s_lite_armor_resp[0] = '\0';
 		s_lite_armor_state = 0L;
-#endif
 		st = 0L;
+		have_ready = 1;
 	}
+	LeaveCriticalSection(&s_lite_armor_lock);
+
+	if (have_ready)
+		parse_lite_lobby_armor_lines(s_lite_armor_parse_buf);
 	if (st != 0L)
 		return;
 	if (!faber_social_is_enabled() || !fl_loader_is_ready())
@@ -860,25 +903,29 @@ void faber_social_poll_lobby_armor(void)
 	if (s_lite_armor_last_ms != 0 && (now_ms - s_lite_armor_last_ms) < interval)
 		return;
 
-	snprintf(s_lite_armor_last_csv, sizeof(s_lite_armor_last_csv), "%s", csv);
-	snprintf(s_lite_armor_req_csv, sizeof(s_lite_armor_req_csv), "%s", csv);
+	EnterCriticalSection(&s_lite_armor_lock);
+	if (s_lite_armor_state != 0L)
+	{
+		LeaveCriticalSection(&s_lite_armor_lock);
+		return;
+	}
+	lite_armor_copy_bounded(s_lite_armor_last_csv, sizeof(s_lite_armor_last_csv), csv);
+	lite_armor_copy_bounded(s_lite_armor_req_csv, sizeof(s_lite_armor_req_csv), csv);
 	s_lite_armor_resp[0] = '\0';
 	s_lite_armor_last_ms = now_ms ? now_ms : 1UL;
-#if defined(__clang__) || defined(__GNUC__)
-	__atomic_store_n(&s_lite_armor_state, 1L, __ATOMIC_RELEASE);
-#else
 	s_lite_armor_state = 1L;
-#endif
+	LeaveCriticalSection(&s_lite_armor_lock);
+
 	th = CreateThread(NULL, 0, lite_lobby_armor_thread_proc, NULL, 0, NULL);
 	if (th)
+	{
 		CloseHandle(th);
+	}
 	else
 	{
-#if defined(__clang__) || defined(__GNUC__)
-		__atomic_store_n(&s_lite_armor_state, 0L, __ATOMIC_RELEASE);
-#else
+		EnterCriticalSection(&s_lite_armor_lock);
 		s_lite_armor_state = 0L;
-#endif
+		LeaveCriticalSection(&s_lite_armor_lock);
 	}
 #endif
 }
@@ -1496,6 +1543,9 @@ void faber_social_initialize(void)
 {
 	if (s_initialized)
 		return;
+#ifdef _WIN32
+	lite_armor_ensure_lock();
+#endif
 	s_initialized = TRUE;
 	s_local_status = faber_social_parse_status_str(config_string("social.status"));
 	csmemset(&s_invite, 0, sizeof(s_invite));
@@ -2087,7 +2137,7 @@ void faber_social_update(void)
 	(void)f10_down;
 	(void)s_prev_f10;
 	/* [T] menu shortcut removed; main-menu chat opens by clicking CHAT; in-game [U] routes through native network_chat */
-	if (s_invite.active && !openforge_monitor_mode_active() && f9_down && !s_prev_f9)
+	if (s_invite.active && !faber_hook_monitor_mode_active() && f9_down && !s_prev_f9)
 	{
 		if (s_invite.join_address[0] && p2p_join_invite(s_invite.join_address))
 			soc_set_toast("Accepted invite - connecting...");
@@ -2095,7 +2145,7 @@ void faber_social_update(void)
 			soc_set_toast("Invite accepted (no host IP advertised)");
 		s_invite.active = FALSE;
 	}
-	if (s_invite.active && !openforge_monitor_mode_active() && f8_down && !s_prev_f8)
+	if (s_invite.active && !faber_hook_monitor_mode_active() && f8_down && !s_prev_f8)
 	{
 		s_invite.active = FALSE;
 	}

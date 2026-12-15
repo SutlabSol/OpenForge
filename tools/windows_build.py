@@ -454,7 +454,11 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
             if source.as_posix() == "source/main/main.c":
                 flags += " " + updater_defines(getattr(sln, "port_release", False))
             add_object(source, flags)
+        msvc_comdat_source: Optional[Path] = None
         for source in sorted(Path(linux_config["game_sources"]).glob("*.c")):
+            if source.name == "msvc_comdat.c":
+                msvc_comdat_source = source
+                continue
             add_object(source, game_cflags)
 
         linux_platform = Path(linux_config["platform_sources"])
@@ -536,6 +540,10 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         faber_loader_c = Path("port/faberlite_sdk/faber_lite_loader.c")
         if faber_loader_c.is_file():
             add_object(faber_loader_c, f"{win32_cflags} -Iport/faberlite_sdk")
+        # Windows COFF weak inline fallbacks must link after every COMDAT
+        # producer so lld-link -flto=full lets linkonce_odr copies override them.
+        if msvc_comdat_source is not None:
+            add_object(msvc_comdat_source, game_cflags)
 
         n.build(
             outputs=output,

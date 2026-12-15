@@ -153,6 +153,7 @@ void dsound_sdl_output_device_check(void);
 void updater_start(void);
 void updater_poll(SDL_Window *window);
 #if defined(OPENFORGE_BUILD) && defined(_WIN32)
+void openforge_register_faber_game_hooks(void);
 void openforge_faberlive_init(void);
 void openforge_faberlive_poll(void);
 int openforge_faberlive_open_guide(int initial_tab);
@@ -349,6 +350,7 @@ BOOL platform_sdl_initialize(void)
 	{
 		updater_start();
 #if defined(OPENFORGE_BUILD) && defined(_WIN32)
+		openforge_register_faber_game_hooks();
 		openforge_faberlive_init();
 #endif
 		/* (a player's public game on the master servers too, with a

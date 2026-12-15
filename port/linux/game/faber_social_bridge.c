@@ -1,10 +1,10 @@
 /*
  * FABER_SOCIAL_BRIDGE.C
  *
- * Self-contained OpenForge bridge backing faber_social.c & faber_guide.c:
- * - Zlib-decompressed CE Forge UI 9-slice/3-slice/icon textures uploaded via halo_menus_art_register_rgba()
+ * Fork-agnostic bridge backing faber_social.c & faber_guide.c:
+ * - Zlib-decompressed CE UI 9-slice/3-slice/icon textures uploaded via halo_menus_art_register_rgba()
  * - Edge gradient dimming, on-demand nameplate PNGs, and composed 64x64 emblems
- * - Stats / identity / HMAC+Ed25519 signing / clan & country helpers via openforge_faberlive
+ * - Stats / identity / HMAC+Ed25519 signing / clan & country helpers via faber_game_hooks
  * - Remote Spartan/Elite Service Record inspection modal
  */
 
@@ -29,10 +29,10 @@
 #include "faber_social.h"
 #include "faber_guide.h"
 #include "faber_social_ui_data.h"
+#include "faber_game_hooks.h"
 #include "halo_menus.h"
 
 #ifdef HALO_WINDOWS
-#include "../../openforge/include/openforge_faberlive.h"
 #include "faber_lite_loader.h"
 #endif
 
@@ -46,22 +46,6 @@ extern void rasterizer_psuedo_dynamic_screen_quad_draw(
 	struct rasterizer_dynamic_screen_geometry_parameters *parameters,
 	struct dynamic_screen_vertex *vertices);
 extern char const *config_string(char const *name);
-#ifdef OPENFORGE_BUILD
-extern int openforge_monitor_mode_active(void);
-#endif
-
-extern unsigned char *openforge_cosmetics_decode_png_file(char const *path, unsigned long *out_w, unsigned long *out_h);
-extern unsigned char *openforge_cosmetics_compose_emblem_64(
-	char const *fg_atlas_path,
-	char const *bg_atlas_path,
-	int fg,
-	int bg,
-	int secondary_layer,
-	int c1,
-	int c2,
-	int c3,
-	int *out_atlas_too_small);
-extern void openforge_cosmetics_free(void *ptr);
 
 /* ---------- color & quad primitives */
 
@@ -836,22 +820,21 @@ void firefight_draw_mcc_nameplate(
 			oldest = i;
 	}
 
-#ifdef HALO_WINDOWS
 	if (found < 0 && (s_np_miss_ms[id] == 0 || (now_ms - s_np_miss_ms[id]) >= 15000UL))
 	{
 		char np_path[512];
 		np_path[0] = '\0';
-		if (openforge_faberlive_get_cached_cosmetic_paths((int)id, np_path, sizeof(np_path), NULL, 0, NULL, 0) &&
+		if (faber_hook_get_cached_cosmetic_paths((int)id, np_path, sizeof(np_path), NULL, 0, NULL, 0) &&
 			np_path[0])
 		{
 			unsigned long nw = 0, nh = 0;
-			unsigned char *rgba = openforge_cosmetics_decode_png_file(np_path, &nw, &nh);
+			unsigned char *rgba = faber_hook_decode_png_file(np_path, &nw, &nh);
 			if (rgba && nw > 0 && nh > 0)
 			{
 				int slot_idx = (empty >= 0) ? empty : oldest;
 				struct bridge_np_slot *sl = &s_np_cache[slot_idx];
 				if (sl->rgba)
-					openforge_cosmetics_free(sl->rgba);
+					faber_hook_free_image(sl->rgba);
 				sl->used = TRUE;
 				sl->id = id;
 				sl->w = nw;
@@ -867,10 +850,9 @@ void firefight_draw_mcc_nameplate(
 		if (found < 0)
 		{
 			s_np_miss_ms[id] = now_ms ? now_ms : 1UL;
-			openforge_faberlive_request_cosmetics_sync((int)id);
+			faber_hook_request_cosmetics_sync((int)id);
 		}
 	}
-#endif
 
 	if (found >= 0)
 	{
@@ -935,7 +917,6 @@ void firefight_draw_player_emblem(
 			oldest = i;
 	}
 
-#ifdef HALO_WINDOWS
 	if (found < 0)
 	{
 		static unsigned long long s_last_emb_miss_key = 0;
@@ -945,18 +926,18 @@ void firefight_draw_player_emblem(
 		fg_path[0] = '\0';
 		bg_path[0] = '\0';
 		if (!throttled &&
-			openforge_faberlive_get_cached_cosmetic_paths(0, NULL, 0, fg_path, sizeof(fg_path), bg_path, sizeof(bg_path)) &&
+			faber_hook_get_cached_cosmetic_paths(0, NULL, 0, fg_path, sizeof(fg_path), bg_path, sizeof(bg_path)) &&
 			(fg_path[0] || bg_path[0]))
 		{
 			int too_small = 0;
-			unsigned char *rgba = openforge_cosmetics_compose_emblem_64(
+			unsigned char *rgba = faber_hook_compose_emblem_64(
 				fg_path, bg_path, (int)fg_id, (int)bg_id, sec ? 1 : 0, (int)c_pri, (int)c_sec, (int)c_bg, &too_small);
 			if (rgba)
 			{
 				int slot_idx = (empty >= 0) ? empty : oldest;
 				struct bridge_emb_slot *sl = &s_emb_cache[slot_idx];
 				if (sl->rgba)
-					openforge_cosmetics_free(sl->rgba);
+					faber_hook_free_image(sl->rgba);
 				sl->used = TRUE;
 				sl->key = key;
 				sl->rgba = rgba;
@@ -971,11 +952,10 @@ void firefight_draw_player_emblem(
 				s_last_emb_miss_key = key;
 				s_last_emb_miss_ms = now_ms;
 				if (too_small)
-					openforge_faberlive_request_cosmetics_sync(0);
+					faber_hook_request_cosmetics_sync(0);
 			}
 		}
 	}
-#endif
 
 	if (found >= 0)
 	{
@@ -1041,17 +1021,8 @@ boolean firefight_stats_build_signed_headers_ex(
 	char *out_headers,
 	size_t out_size)
 {
-#ifdef HALO_WINDOWS
 	char const *req_method = (method && method[0]) ? method : "POST";
-	return openforge_faberlive_build_signed_headers(req_method, api_path, body ? body : "", out_headers, out_size) ? TRUE : FALSE;
-#else
-	(void)method;
-	(void)api_path;
-	(void)body;
-	if (out_headers && out_size > 0)
-		out_headers[0] = '\0';
-	return FALSE;
-#endif
+	return faber_hook_build_signed_headers(req_method, api_path, body ? body : "", out_headers, out_size) ? TRUE : FALSE;
 }
 
 boolean firefight_stats_build_signed_headers(
@@ -1079,15 +1050,15 @@ void firefight_stats_get_player_id(long profile_index, char *out_id, size_t id_s
 			return;
 		}
 	}
+#endif
 	{
 		char pid[24] = "", key[40] = "";
-		if (openforge_faberlive_get_identity(pid, sizeof(pid), key, sizeof(key)) && pid[0])
+		if (faber_hook_get_identity(pid, sizeof(pid), key, sizeof(key)) && pid[0])
 		{
 			snprintf(out_id, id_size, "%s", pid);
 			return;
 		}
 	}
-#endif
 	snprintf(out_id, id_size, "%s", "0000000000000000");
 }
 
@@ -1134,10 +1105,9 @@ void firefight_stats_get_emblem(long profile_index, struct firefight_emblem_info
 	out_emblem->secondary_color = 0;
 	out_emblem->background_color = 3;
 	out_emblem->nameplate = 0;
-#ifdef HALO_WINDOWS
 	{
-		struct openforge_faberlive_profile prof;
-		if (openforge_faberlive_get_profile(&prof))
+		struct faber_game_profile prof;
+		if (faber_hook_get_profile(&prof))
 		{
 			out_emblem->foreground = (short)PIN(prof.fg, 0, FIREFIGHT_EMBLEM_FOREGROUND_COUNT - 1);
 			out_emblem->background = (short)PIN(prof.bg, 0, FIREFIGHT_EMBLEM_BACKGROUND_COUNT - 1);
@@ -1148,17 +1118,15 @@ void firefight_stats_get_emblem(long profile_index, struct firefight_emblem_info
 			out_emblem->nameplate = (short)PIN(prof.nameplate, 0, FIREFIGHT_NAMEPLATE_MAX_ID);
 		}
 	}
-#endif
 }
 
 short firefight_stats_get_country_code_idx(long profile_index)
 {
 	(void)profile_index;
-#ifdef HALO_WINDOWS
 	{
-		struct openforge_faberlive_profile prof;
+		struct faber_game_profile prof;
 		int i;
-		if (openforge_faberlive_get_profile(&prof) && prof.country[0])
+		if (faber_hook_get_profile(&prof) && prof.country[0])
 		{
 			for (i = 0; i < FIREFIGHT_NAMEPLATE_FLAG_COUNT; i++)
 			{
@@ -1167,7 +1135,6 @@ short firefight_stats_get_country_code_idx(long profile_index)
 			}
 		}
 	}
-#endif
 	return 0;
 }
 
@@ -1183,10 +1150,12 @@ void firefight_stats_get_clan_tag(long profile_index, char *out_tag, size_t tag_
 		return;
 	if (!s_bridge_clan_loaded)
 	{
+		char clan_path[512];
 		FILE *fp;
 		s_bridge_clan_loaded = TRUE;
 		s_bridge_clan_tag[0] = '\0';
-		fp = fopen("OpenForge/social_clan.txt", "r");
+		snprintf(clan_path, sizeof(clan_path), "%s/social_clan.txt", faber_hook_data_dir());
+		fp = fopen(clan_path, "r");
 		if (fp)
 		{
 			char raw[16] = "";
@@ -1205,11 +1174,10 @@ void firefight_stats_get_clan_tag(long profile_index, char *out_tag, size_t tag_
 			}
 			fclose(fp);
 		}
-#ifdef HALO_WINDOWS
 		if (!s_bridge_clan_tag[0])
 		{
-			struct openforge_faberlive_profile prof;
-			if (openforge_faberlive_get_profile(&prof) && prof.clan_tag[0])
+			struct faber_game_profile prof;
+			if (faber_hook_get_profile(&prof) && prof.clan_tag[0])
 			{
 				char clean[8];
 				size_t i, j = 0;
@@ -1223,7 +1191,6 @@ void firefight_stats_get_clan_tag(long profile_index, char *out_tag, size_t tag_
 				snprintf(s_bridge_clan_tag, sizeof(s_bridge_clan_tag), "%s", clean);
 			}
 		}
-#endif
 	}
 	snprintf(out_tag, tag_sz, "%s", s_bridge_clan_tag);
 }
@@ -1231,6 +1198,8 @@ void firefight_stats_get_clan_tag(long profile_index, char *out_tag, size_t tag_
 void firefight_stats_set_clan_tag(long profile_index, char const *tag)
 {
 	char clean[8];
+	char clan_path[512];
+	char const *dir = faber_hook_data_dir();
 	size_t i, j = 0;
 	FILE *fp;
 
@@ -1248,9 +1217,11 @@ void firefight_stats_set_clan_tag(long profile_index, char const *tag)
 	clean[j] = '\0';
 	snprintf(s_bridge_clan_tag, sizeof(s_bridge_clan_tag), "%s", clean);
 #ifdef _WIN32
-	_mkdir("OpenForge");
+	if (strcmp(dir, ".") != 0)
+		_mkdir(dir);
 #endif
-	fp = fopen("OpenForge/social_clan.txt", "w");
+	snprintf(clan_path, sizeof(clan_path), "%s/social_clan.txt", dir);
+	fp = fopen(clan_path, "w");
 	if (fp)
 	{
 		fprintf(fp, "%s\n", s_bridge_clan_tag);

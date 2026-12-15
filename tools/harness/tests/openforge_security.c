@@ -29,6 +29,7 @@ Regression tests for Turn #3 High-severity security fixes extracted from real so
 #define OF_PERM_FULL               0
 #define OF_PERM_BUILD_MOVE         1
 #define OF_PERM_VIEW_ONLY          2
+#define FABER_GAME_HOOKS_VERSION   1U
 
 static uint8_t s_machine_perm[FORGE_MAX_CLIENT_MACHINES];
 static char const *s_mock_api_url = "";
@@ -98,6 +99,11 @@ struct chimera_stream_ctx
 
 #include "defs.inc"
 #include "under_test.inc"
+
+static int mock_monitor_active(void)
+{
+	return 1;
+}
 
 static void build_test_bvh_payload(uint8_t *buf, uint32_t right_node_val)
 {
@@ -208,6 +214,76 @@ int main(int argc, char **argv)
 		firefight_stats_get_api_base_url(url, sizeof(url));
 		CHECK(strcmp(url, "https://mirror.halostats.cc") == 0,
 			"valid https:// override must be preserved (got '%s')", url);
+	}
+	else CASE("faber_hooks_contract")
+	{
+		struct faber_game_hooks hooks;
+		struct faber_game_profile prof;
+		uint32_t actual_grp = 0U;
+
+		faber_game_hooks_reset();
+		CHECK(strcmp(faber_hook_game_id(), "opence") == 0,
+			"unregistered default game_id must be opence");
+		CHECK(strcmp(faber_hook_data_dir(), ".") == 0,
+			"unregistered default data_dir must be '.'");
+		CHECK(faber_hook_monitor_mode_active() == 0,
+			"unregistered monitor_mode_active must return 0");
+		CHECK(faber_hook_resolve_engine_tag(0x62697064U, "characters\\elite\\elite", &actual_grp) == -1L &&
+			actual_grp == 0x62697064U,
+			"unregistered resolve_engine_tag must fail safe to -1 and preserve group");
+
+		memset(&hooks, 0, sizeof(hooks));
+		hooks.abi_version = 0U;
+		hooks.game_id = "bad";
+		CHECK(faber_game_hooks_register(&hooks) == 0,
+			"abi_version=0 must be rejected");
+		hooks.abi_version = 99U;
+		CHECK(faber_game_hooks_register(&hooks) == 0,
+			"mismatched abi_version=99 must be rejected");
+		CHECK(strcmp(faber_hook_game_id(), "opence") == 0,
+			"failed registration must keep default game_id");
+
+		memset(&hooks, 0, sizeof(hooks));
+		hooks.abi_version = FABER_GAME_HOOKS_VERSION;
+		hooks.game_id = "openforge";
+		hooks.data_dir = "OpenForge";
+		hooks.monitor_mode_active = mock_monitor_active;
+		CHECK(faber_game_hooks_register(&hooks) == 1,
+			"valid FABER_GAME_HOOKS_VERSION hooks must register");
+		CHECK(strcmp(faber_hook_game_id(), "openforge") == 0,
+			"registered game_id must override default");
+		CHECK(strcmp(faber_hook_data_dir(), "OpenForge") == 0,
+			"registered data_dir must override default");
+		CHECK(faber_hook_monitor_mode_active() == 1,
+			"registered monitor_mode_active must invoke host callback");
+		memset(&prof, 0x5A, sizeof(prof));
+		CHECK(faber_hook_get_profile(&prof) == 0 && prof.signed_in == 0 && prof.gamertag[0] == '\0',
+			"NULL optional get_profile callback must zero output and return 0");
+
+		faber_game_hooks_reset();
+		CHECK(strcmp(faber_hook_game_id(), "opence") == 0 && faber_hook_monitor_mode_active() == 0,
+			"faber_game_hooks_reset must restore unregistered defaults");
+	}
+	else CASE("lite_armor_bounded_copy")
+	{
+		char dst[8];
+		char sentinel[10];
+
+		memset(dst, 'X', sizeof(dst));
+		lite_armor_copy_bounded(dst, sizeof(dst), "Spartan123456");
+		CHECK(dst[sizeof(dst) - 1] == '\0' && strcmp(dst, "Spartan") == 0,
+			"oversized string must be truncated cleanly to dst_cap - 1 (got '%s')", dst);
+
+		memset(dst, 'Y', sizeof(dst));
+		lite_armor_copy_bounded(dst, sizeof(dst), NULL);
+		CHECK(dst[0] == '\0', "NULL src must produce empty NUL-terminated dst");
+
+		memset(sentinel, 'Z', sizeof(sentinel));
+		lite_armor_copy_bounded(sentinel, 0U, "Ignored");
+		CHECK(sentinel[0] == 'Z', "dst_cap == 0 must not write to buffer");
+
+		lite_armor_copy_bounded(dst, sizeof(dst), "Ok");
+		CHECK(strcmp(dst, "Ok") == 0, "short string must copy intact");
 	}
 	return 0;
 }

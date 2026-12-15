@@ -15,6 +15,7 @@
 #include "faber_guide.h"
 #include "faber_social.h"
 #include "faber_lite_loader.h"
+#include "faber_game_hooks.h"
 
 #define PLATFORM_UI_ED_KEY_SHIFT  (1u << 3)
 #define PLATFORM_UI_ED_KEY_F9     (1u << 13)
@@ -24,11 +25,6 @@
 extern unsigned int platform_guide_poll_keys(unsigned int *pressed_out);
 extern int platform_overlay_host_active(void);
 extern int platform_overlay_signal_host(int open_guide);
-#ifdef OPENFORGE_BUILD
-extern int openforge_monitor_mode_active(void);
-#else
-static int openforge_monitor_mode_active(void) { return 0; }
-#endif
 
 extern void platform_log(char const *format, ...);
 extern int platform_open_web_overlay(char const *url);
@@ -130,7 +126,7 @@ void faber_guide_update(void)
 
 	if (!faber_overlay_host_active())
 	{
-		if ((pressed & PLATFORM_UI_ED_KEY_F9) && !faber_social_has_active_invite() && !openforge_monitor_mode_active())
+		if ((pressed & PLATFORM_UI_ED_KEY_F9) && !faber_social_has_active_invite() && !faber_hook_monitor_mode_active())
 		{
 			faber_guide_open_tab(s_guide_tab);
 		}

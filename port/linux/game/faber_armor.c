@@ -36,81 +36,13 @@
 #include "networking/network_client_manager.h"
 
 #include "faber_armor.h"
+#include "faber_game_hooks.h"
 
 extern unsigned long system_milliseconds(void);
 extern void platform_log(char const *format, ...);
 
-#ifdef OPENFORGE_BUILD
-extern unsigned char firefight_active(void);
-extern int forge_get_readable_donor_map_path(char const *map_path, char *out_path, size_t out_sz);
-extern int forge_extract_tag_from_donor_map_to_ocetags(
-	char const *donor_map_path,
-	uint32_t root_group,
-	char const *root_tag_path,
-	char const *user_custom_name);
-extern long forge_resolve_engine_tag(uint32_t group_tag, char const *tag_path, uint32_t *out_actual_group);
-#else
-static unsigned char firefight_active(void) { return 0; }
-static int forge_get_readable_donor_map_path(char const *map_path, char *out_path, size_t out_sz)
-{
-	(void)map_path;
-	if (out_path && out_sz > 0) out_path[0] = '\0';
-	return 0;
-}
-static int forge_extract_tag_from_donor_map_to_ocetags(
-	char const *donor_map_path,
-	uint32_t root_group,
-	char const *root_tag_path,
-	char const *user_custom_name)
-{
-	(void)donor_map_path;
-	(void)root_group;
-	(void)root_tag_path;
-	(void)user_custom_name;
-	return 0;
-}
-static long forge_resolve_engine_tag(uint32_t group_tag, char const *tag_path, uint32_t *out_actual_group)
-{
-	(void)group_tag;
-	(void)tag_path;
-	if (out_actual_group) *out_actual_group = group_tag;
-	return NONE;
-}
-#endif
-
-#if defined(OPENFORGE_BUILD) && defined(_WIN32)
-extern unsigned long openforge_faberlive_cosmetics_generation(void);
-extern int openforge_faberlive_get_armor_line(char *out_buf, size_t cap);
-extern int openforge_faberlive_set_local_armor(char const *armor_line);
-extern int openforge_faberlive_request_lobby_armor(char const *csv_names);
-extern int openforge_faberlive_drain_lobby_armor(char *out_buf, size_t cap);
-#else
-static unsigned long openforge_faberlive_cosmetics_generation(void) { return 0; }
-static int openforge_faberlive_get_armor_line(char *out_buf, size_t cap)
-{
-	if (out_buf && cap > 0) out_buf[0] = '\0';
-	return 0;
-}
-static int openforge_faberlive_set_local_armor(char const *armor_line)
-{
-	(void)armor_line;
-	return 0;
-}
-static int openforge_faberlive_request_lobby_armor(char const *csv_names)
-{
-	(void)csv_names;
-	return 0;
-}
-static int openforge_faberlive_drain_lobby_armor(char *out_buf, size_t cap)
-{
-	if (out_buf && cap > 0) out_buf[0] = '\0';
-	return 0;
-}
-#endif
-
 /* ---------- constants */
 
-#define FABER_ELITE_EXTRACTED_FLAG "OpenForge/cosmetics/elites/extracted_v1.flag"
 #define FABER_ELITE_TAG_PATH "characters\\elite\\elite"
 #define FABER_ELITE_SPECOPS_TAG_PATH "characters\\elite\\elite special"
 #define MAX_PEER_COSMETICS 32
@@ -282,12 +214,21 @@ static boolean file_exists(char const *p)
 static void ensure_dirs(void)
 {
 #ifdef _WIN32
-	_mkdir("OpenForge");
-	_mkdir("OpenForge/cosmetics");
-	_mkdir("OpenForge/cosmetics/elites");
-	_mkdir("OpenForge/cosmetics/armor_packs");
-	_mkdir("OpenForge/custom_tags");
-	_mkdir("OpenForge/cached_tags");
+	char const *dir = faber_hook_data_dir();
+	char sub[512];
+
+	if (strcmp(dir, ".") != 0)
+		_mkdir(dir);
+	snprintf(sub, sizeof(sub), "%s/cosmetics", dir);
+	_mkdir(sub);
+	snprintf(sub, sizeof(sub), "%s/cosmetics/elites", dir);
+	_mkdir(sub);
+	snprintf(sub, sizeof(sub), "%s/cosmetics/armor_packs", dir);
+	_mkdir(sub);
+	snprintf(sub, sizeof(sub), "%s/custom_tags", dir);
+	_mkdir(sub);
+	snprintf(sub, sizeof(sub), "%s/cached_tags", dir);
+	_mkdir(sub);
 #endif
 }
 
@@ -313,15 +254,16 @@ static boolean elite_ocetags_reachable(char const *shared_root)
 	uint32_t h = armor_fnv1a_ci(BIPED_DEFINITION_TAG, FABER_ELITE_TAG_PATH);
 	char stem[64];
 	char cand[512];
+	char const *dir = faber_hook_data_dir();
 
 	snprintf(stem, sizeof(stem), "bipd_elite_%08X.ocetags", (unsigned int)h);
-	snprintf(cand, sizeof(cand), "OpenForge/custom_tags/%s", stem);
+	snprintf(cand, sizeof(cand), "%s/custom_tags/%s", dir, stem);
 	if (file_exists(cand))
 		return TRUE;
-	snprintf(cand, sizeof(cand), "OpenForge/cached_tags/%s", stem);
+	snprintf(cand, sizeof(cand), "%s/cached_tags/%s", dir, stem);
 	if (file_exists(cand))
 		return TRUE;
-	snprintf(cand, sizeof(cand), "OpenForge/cosmetics/elites/%s", stem);
+	snprintf(cand, sizeof(cand), "%s/cosmetics/elites/%s", dir, stem);
 	if (file_exists(cand))
 		return TRUE;
 	if (shared_root && shared_root[0])
@@ -358,7 +300,9 @@ boolean faber_armor_ensure_xbox_elites_extracted(boolean force_retry)
 	};
 	char resolved[512];
 	char used_donor[512];
+	char local_flag[512];
 	char shared_flag[512];
+	char const *dir = faber_hook_data_dir();
 	char const *shared_root = getenv("HALO_FORGE_SHARED_ROOT");
 	char const *data_root = getenv("HALO_DATA_ROOT");
 	int i;
@@ -366,12 +310,13 @@ boolean faber_armor_ensure_xbox_elites_extracted(boolean force_retry)
 	FILE *fp;
 
 	ensure_dirs();
+	snprintf(local_flag, sizeof(local_flag), "%s/cosmetics/elites/extracted_v1.flag", dir);
 	shared_flag[0] = '\0';
 	if (shared_root && shared_root[0])
 		snprintf(shared_flag, sizeof(shared_flag), "%s/cosmetics/elites/extracted_v1.flag", shared_root);
 
 	if (!force_retry &&
-		(file_exists(FABER_ELITE_EXTRACTED_FLAG) || (shared_flag[0] && file_exists(shared_flag))) &&
+		(file_exists(local_flag) || (shared_flag[0] && file_exists(shared_flag))) &&
 		elite_ocetags_reachable(shared_root))
 	{
 		s_xbox_elites_extracted = TRUE;
@@ -422,7 +367,7 @@ boolean faber_armor_ensure_xbox_elites_extracted(boolean force_retry)
 			}
 			if (!candidate[0] && strncmp(s_donor_candidates[i], "maps\\", 5) != 0)
 			{
-				snprintf(alt, sizeof(alt), "OpenForge\\cached_tags\\xbox_cache\\%s", s_donor_candidates[i]);
+				snprintf(alt, sizeof(alt), "%s\\cached_tags\\xbox_cache\\%s", dir, s_donor_candidates[i]);
 				if (file_exists(alt))
 					snprintf(candidate, sizeof(candidate), "%s", alt);
 			}
@@ -430,12 +375,12 @@ boolean faber_armor_ensure_xbox_elites_extracted(boolean force_retry)
 
 		if (candidate[0])
 		{
-			if (!forge_get_readable_donor_map_path(candidate, resolved, sizeof(resolved)))
+			if (!faber_hook_get_readable_donor_map_path(candidate, resolved, sizeof(resolved)))
 				snprintf(resolved, sizeof(resolved), "%s", candidate);
 		}
 		else
 		{
-			forge_get_readable_donor_map_path(s_donor_candidates[i], resolved, sizeof(resolved));
+			faber_hook_get_readable_donor_map_path(s_donor_candidates[i], resolved, sizeof(resolved));
 		}
 
 		if (!resolved[0])
@@ -443,7 +388,7 @@ boolean faber_armor_ensure_xbox_elites_extracted(boolean force_retry)
 
 		if (!got_std)
 		{
-			if (forge_extract_tag_from_donor_map_to_ocetags(
+			if (faber_hook_extract_tag_from_donor_map(
 					resolved, BIPED_DEFINITION_TAG, FABER_ELITE_TAG_PATH, "Sangheili Elite"))
 			{
 				got_std = 1;
@@ -452,7 +397,7 @@ boolean faber_armor_ensure_xbox_elites_extracted(boolean force_retry)
 		}
 		if (!got_spec)
 		{
-			if (forge_extract_tag_from_donor_map_to_ocetags(
+			if (faber_hook_extract_tag_from_donor_map(
 					resolved, BIPED_DEFINITION_TAG, FABER_ELITE_SPECOPS_TAG_PATH, "Sangheili SpecOps"))
 			{
 				got_spec = 1;
@@ -467,7 +412,7 @@ boolean faber_armor_ensure_xbox_elites_extracted(boolean force_retry)
 	s_xbox_elites_extracted = (got_std || got_spec);
 	if (s_xbox_elites_extracted)
 	{
-		fp = fopen(FABER_ELITE_EXTRACTED_FLAG, "wb");
+		fp = fopen(local_flag, "wb");
 		if (fp)
 		{
 			fprintf(fp, "donor=%s std=%d spec=%d\n", used_donor, got_std, got_spec);
@@ -527,7 +472,7 @@ static long resolve_elite_model_outside_render(boolean specops)
 		s_elite_resolve_attempted[which] = TRUE;
 		bipd = tag_loaded(BIPED_DEFINITION_TAG, path);
 		if (bipd == NONE)
-			bipd = forge_resolve_engine_tag(BIPED_DEFINITION_TAG, path, NULL);
+			bipd = faber_hook_resolve_engine_tag(BIPED_DEFINITION_TAG, path, NULL);
 		if (bipd != NONE)
 		{
 			struct biped_definition *bd = (struct biped_definition *)tag_get(BIPED_DEFINITION_TAG, bipd);
@@ -575,10 +520,10 @@ void faber_armor_on_map_load(void)
 
 	{
 		char aline[96];
-		if (openforge_faberlive_get_armor_line(aline, sizeof(aline)) && aline[0])
+		if (faber_hook_get_armor_line(aline, sizeof(aline)) && aline[0])
 		{
 			snprintf(s_last_synced_armor_line, sizeof(s_last_synced_armor_line), "%s", aline);
-			s_last_synced_cos_gen = openforge_faberlive_cosmetics_generation();
+			s_last_synced_cos_gen = faber_hook_cosmetics_generation();
 			faber_armor_load_profile_line(aline);
 		}
 	}
@@ -648,8 +593,8 @@ void faber_armor_set_loadout(long profile_index, struct faber_armor_loadout cons
 	while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
 		line[--n] = '\0';
 	snprintf(s_last_synced_armor_line, sizeof(s_last_synced_armor_line), "%s", line);
-	openforge_faberlive_set_local_armor(line);
-	s_last_synced_cos_gen = openforge_faberlive_cosmetics_generation();
+	faber_hook_set_local_armor(line);
+	s_last_synced_cos_gen = faber_hook_cosmetics_generation();
 }
 
 boolean faber_armor_spartan_slot_unlocked(long profile_index, short slot_idx, short perm_idx, char *out_req, size_t req_sz)
@@ -923,7 +868,7 @@ static long resolve_elite_model_for_current_map(boolean specops, long cyborg_mod
 	}
 	(void)cyborg_model_idx;
 
-	/* Never call forge_resolve_engine_tag() mid-render; use pre-resolved cache or native resident tag only. */
+	/* Never call faber_hook_resolve_engine_tag() mid-render; use pre-resolved cache or native resident tag only. */
 	cached = specops ? s_cached_specops_model : s_cached_elite_model;
 	if (cached == NONE)
 	{
@@ -1024,7 +969,7 @@ void faber_armor_render_override(
 
 	/* Apply 2-Color armor + visor tint; in team modes preserve Red/Blue team primary while allowing custom Slayer colors in FFA */
 	{
-		boolean team_game = game_engine_has_teams() && !firefight_active();
+		boolean team_game = game_engine_has_teams() && !faber_hook_firefight_active();
 		if (*in_out_colors)
 			csmemcpy(out_color_scratch, *in_out_colors, sizeof(real_rgb_color) * 4);
 		else
@@ -1207,7 +1152,7 @@ static void collect_connected_mp_players_csv(char *out_csv, size_t csv_sz)
 
 void faber_armor_tick_sync(void)
 {
-	unsigned long cos_gen = openforge_faberlive_cosmetics_generation();
+	unsigned long cos_gen = faber_hook_cosmetics_generation();
 	char lobby_resp[4096];
 
 	/* 1. Sync local ARMOR: line whenever FaberLive/cosmetics generation updates */
@@ -1216,7 +1161,7 @@ void faber_armor_tick_sync(void)
 		char aline[96];
 		s_last_synced_cos_gen = cos_gen;
 		aline[0] = '\0';
-		if (openforge_faberlive_get_armor_line(aline, sizeof(aline)) && aline[0])
+		if (faber_hook_get_armor_line(aline, sizeof(aline)) && aline[0])
 		{
 			if (strcmp(aline, s_last_synced_armor_line) != 0)
 			{
@@ -1227,7 +1172,7 @@ void faber_armor_tick_sync(void)
 	}
 
 	/* 2. Drain any completed async peer lobby armor fetch */
-	if (openforge_faberlive_drain_lobby_armor(lobby_resp, sizeof(lobby_resp)) && lobby_resp[0])
+	if (faber_hook_drain_lobby_armor(lobby_resp, sizeof(lobby_resp)) && lobby_resp[0])
 	{
 		char *line = lobby_resp;
 		while (line && *line)
@@ -1270,7 +1215,7 @@ void faber_armor_tick_sync(void)
 			snprintf(s_last_lobby_csv, sizeof(s_last_lobby_csv), "%s", csv);
 			s_last_lobby_poll_ms = now_ms;
 			s_lobby_poll_ever_run = TRUE;
-			openforge_faberlive_request_lobby_armor(csv);
+			faber_hook_request_lobby_armor(csv);
 		}
 	}
 }

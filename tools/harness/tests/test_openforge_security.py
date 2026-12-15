@@ -13,6 +13,8 @@ CASES = [
     "bc_dims",
     "net_perm_fail_closed",
     "https_only",
+    "faber_hooks_contract",
+    "lite_armor_bounded_copy",
 ]
 
 NEGATIVE_CONTROLS = {
@@ -41,6 +43,16 @@ NEGATIVE_CONTROLS = {
         'if (!cfg || !cfg[0])',
         "https_only",
     ),
+    "hooks_accepts_bad_abi": (
+        "if (!hooks || hooks->abi_version != FABER_GAME_HOOKS_VERSION)",
+        "if (!hooks)",
+        "faber_hooks_contract",
+    ),
+    "lite_armor_allows_trunc_overflow": (
+        "if (n >= dst_cap)\n\t\tn = dst_cap - 1;",
+        "if (n > dst_cap)\n\t\tn = dst_cap;",
+        "lite_armor_bounded_copy",
+    ),
 }
 
 
@@ -52,6 +64,9 @@ def generated(fault=None):
     codecs_c = read("port/linux/src/ocem_codecs.c")
     net_c = read("port/openforge/src/openforge_network.c")
     bridge_c = read("port/linux/game/faber_social_bridge.c")
+    hooks_h = read("port/linux/include/faber_game_hooks.h")
+    hooks_c = read("port/linux/game/faber_game_hooks.c")
+    social_c = read("port/linux/game/faber_social.c")
 
     defs = "\n".join([
         structure(bvh_h, "ocem_bvh_vec3"),
@@ -60,6 +75,8 @@ def generated(fault=None):
         structure(bvh_h, "ocem_bvh_tri"),
         structure(bvh_h, "ocem_bvh"),
         enum_with(codecs_h, "_ocem_bc_format_rgba"),
+        structure(hooks_h, "faber_game_profile"),
+        structure(hooks_h, "faber_game_hooks"),
     ])
 
     parts = [
@@ -71,6 +88,16 @@ def generated(fault=None):
         function(codecs_c, "ocem_bc_decode_surface"),
         function(net_c, "openforge_net_get_machine_perm"),
         function(bridge_c, "firefight_stats_get_api_base_url"),
+        "static struct faber_game_hooks s_faber_hooks;",
+        "static int s_faber_hooks_registered = 0;",
+        function(hooks_c, "faber_game_hooks_register"),
+        function(hooks_c, "faber_game_hooks_reset"),
+        function(hooks_c, "faber_hook_game_id"),
+        function(hooks_c, "faber_hook_data_dir"),
+        function(hooks_c, "faber_hook_monitor_mode_active"),
+        function(hooks_c, "faber_hook_get_profile"),
+        function(hooks_c, "faber_hook_resolve_engine_tag"),
+        function(social_c, "lite_armor_copy_bounded"),
     ]
     code = "\n".join(parts)
     if fault:

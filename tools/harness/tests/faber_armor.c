@@ -63,7 +63,8 @@ static long global_scenario_index = 1;
 static void *player_data = NULL;
 
 static boolean game_engine_has_teams(void) { return s_test_has_teams; }
-static unsigned char firefight_active(void) { return s_test_firefight; }
+static unsigned char faber_hook_firefight_active(void) { return s_test_firefight; }
+static char const *faber_hook_data_dir(void) { return "OpenForge"; }
 static boolean game_in_progress(void) { return FALSE; }
 static boolean game_time_menu_scene(void) { return TRUE; }
 static unsigned long system_milliseconds(void) { return 1000UL; }
@@ -90,13 +91,13 @@ static real_rgb_color player_profile_get_rgb_color(long color_idx)
 	c.blue = (real)(color_idx + 3) * 0.03f;
 	return c;
 }
-static int forge_get_readable_donor_map_path(char const *map_path, char *out_path, size_t out_sz)
+static int faber_hook_get_readable_donor_map_path(char const *map_path, char *out_path, size_t out_sz)
 {
 	(void)map_path;
 	if (out_path && out_sz > 0) out_path[0] = '\0';
 	return 0;
 }
-static int forge_extract_tag_from_donor_map_to_ocetags(
+static int faber_hook_extract_tag_from_donor_map(
 	char const *donor_map_path,
 	uint32_t root_group,
 	char const *root_tag_path,
@@ -105,17 +106,17 @@ static int forge_extract_tag_from_donor_map_to_ocetags(
 	(void)donor_map_path; (void)root_group; (void)root_tag_path; (void)user_custom_name;
 	return 0;
 }
-static long forge_resolve_engine_tag(uint32_t group_tag, char const *tag_path, uint32_t *out_actual_group)
+static long faber_hook_resolve_engine_tag(uint32_t group_tag, char const *tag_path, uint32_t *out_actual_group)
 {
 	(void)group_tag; (void)tag_path;
 	if (out_actual_group) *out_actual_group = group_tag;
 	return NONE;
 }
-static unsigned long openforge_faberlive_cosmetics_generation(void) { return 1UL; }
-static int openforge_faberlive_get_armor_line(char *out_buf, size_t cap) { if (out_buf && cap > 0) out_buf[0] = '\0'; return 0; }
-static int openforge_faberlive_set_local_armor(char const *armor_line) { (void)armor_line; return 1; }
-static int openforge_faberlive_request_lobby_armor(char const *csv_names) { (void)csv_names; return 0; }
-static int openforge_faberlive_drain_lobby_armor(char *out_buf, size_t cap) { if (out_buf && cap > 0) out_buf[0] = '\0'; return 0; }
+static unsigned long faber_hook_cosmetics_generation(void) { return 1UL; }
+static int faber_hook_get_armor_line(char *out_buf, size_t cap) { if (out_buf && cap > 0) out_buf[0] = '\0'; return 0; }
+static int faber_hook_set_local_armor(char const *armor_line) { (void)armor_line; return 1; }
+static int faber_hook_request_lobby_armor(char const *csv_names) { (void)csv_names; return 0; }
+static int faber_hook_drain_lobby_armor(char *out_buf, size_t cap) { if (out_buf && cap > 0) out_buf[0] = '\0'; return 0; }
 
 #include "armor_hdr.inc"
 #include "armor_under_test.inc"
