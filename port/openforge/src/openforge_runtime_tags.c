@@ -68,6 +68,7 @@ extern void custom_edition_injected_models_dispose(void);
 #include "openforge_env_studio.h"
 #include "openforge_mission.h"
 #include "openforge_ai_routes.h"
+#include "openforge_events.h"
 #include "openforge_faberlive.h"
 #include "openforge_packs.h"
 #include "openforge_mcc_hud_fix.h"
@@ -1080,9 +1081,11 @@ int forge_catalog_entry_allowed(struct forge_catalog_entry const *entry)
 	/* (a folder's row: forge_catalog_folders_rebuild made it of tags allowed) */
 	if (entry->group_tag == FORGE_GROUP_FOLDER)
 		return 1;
-	/* (VOLUMES: Forge's own shapes; FIREFIGHT's spawns' row and its kinds) */
+	/* (VOLUMES: Forge's own shapes; FIREFIGHT's spawns' row and its kinds; EVENTS: script marker) */
 	if (entry->category == _forge_cat_volumes)
 		return entry->group_tag == FORGE_GROUP_VOLUME;
+	if (entry->category == _forge_cat_events)
+		return entry->group_tag == FORGE_GROUP_EVENT;
 	if (entry->group_tag == FORGE_GROUP_FF_MENU || entry->group_tag == 'ffsp')
 		return 1;
 	/* (EFFECTS: the particle emitters, which the scenery's rules leave out) */
@@ -1839,6 +1842,8 @@ void forge_runtime_reload_catalogs(void)
 	add_catalog_entry(FORGE_GROUP_VOLUME, _forge_cat_volumes, 1, FORGE_VOLUME_BOX_PATH, "[VOLUME] Box Volume");
 	add_catalog_entry(FORGE_GROUP_VOLUME, _forge_cat_volumes, 1, FORGE_VOLUME_CYLINDER_PATH, "[VOLUME] Cylinder Volume");
 	add_catalog_entry(FORGE_GROUP_VOLUME, _forge_cat_volumes, 1, FORGE_VOLUME_SPHERE_PATH, "[VOLUME] Sphere Volume");
+	/* (guided event & auto-script markers: openforge_events.c) */
+	add_catalog_entry(FORGE_GROUP_EVENT, _forge_cat_events, 1, FORGE_EVENT_MARKER_PATH, "[EVENT] Script Event Marker");
 	/* (the teleporter scenery joins these: add_catalog_entry) */
 	add_catalog_entry('tele', _forge_cat_teleporters, 1, "teleporter\\origin", "[NODE] Sender");
 	add_catalog_entry('tele', _forge_cat_teleporters, 1, "teleporter\\destination", "[NODE] Receiver");
@@ -4287,6 +4292,7 @@ static void xbox_collect_schema_dependencies(
 			}
 		}
 	}
+	openforge_events_rebind_live_after_load();
 }
 
 static void xbox_relocate_schema_elements(
@@ -4465,6 +4471,7 @@ static void xbox_relocate_schema_elements(
 			}
 		}
 	}
+	openforge_events_rebind_live_after_load();
 }
 
 static void runtime_tint_dxt1_blue_to_red(uint8_t *pix, uint32_t byte_count)
@@ -7180,6 +7187,7 @@ static void ocetags_runtime_rebase_and_link_schema(
 			}
 		}
 	}
+	openforge_events_rebind_live_after_load();
 }
 
 static long load_native_ocetags_package_from_json(
@@ -9883,7 +9891,8 @@ int forge_ui_export_vanilla_sidecar(char const *map_name)
 			}
 			if (inst->group_tag != 'spwn' && inst->group_tag != 'tele' && inst->group_tag != 'flag' &&
 				inst->group_tag != 'ffsp' && inst->group_tag != FORGE_GROUP_VOLUME &&
-				inst->group_tag != FORGE_GROUP_AI_SPAWN)
+				inst->group_tag != FORGE_GROUP_AI_SPAWN &&
+				inst->group_tag != FORGE_GROUP_EVENT && inst->group_tag != FORGE_GROUP_EVENT_CHILD)
 			{
 				int32_t po_idx = inst->edit_entry_index;
 				if (po_idx < 0 || po_idx >= g_forge.edit_state.placed_object_count || used_po[po_idx])
@@ -10105,6 +10114,7 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 	/* (the DEFAULT_EDIT lines read: by their order, those the level's
 	scenario has already, forge_saved_default_edits_apply) */
 	int default_edit_line = 0;
+	int events_reset_for_txt = 0;
 
 	if (!cur)
 		return;
@@ -10178,6 +10188,15 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 		else if (in_forge_state && strncmp(line, "AI_ROUTE|", 9) == 0)
 		{
 			forge_ai_routes_load_line(line);
+		}
+		else if (in_forge_state && (strncmp(line, "EVENT|", 6) == 0 || strncmp(line, "EVCH|", 5) == 0))
+		{
+			if (!events_reset_for_txt)
+			{
+				openforge_events_reset();
+				events_reset_for_txt = 1;
+			}
+			openforge_events_load_line(line);
 		}
 		else if (in_forge_state && strncmp(line, "OBJECT_SCALE|", 13) == 0)
 		{
@@ -10630,6 +10649,7 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 			}
 		}
 	}
+	openforge_events_rebind_live_after_load();
 }
 
 /* a saved Forge map: its file, as the game finds it on this machine (a
@@ -13099,6 +13119,18 @@ static int resolve_marker_kind_and_color(
 		*out_color_preset = _marker_color_oddball_purple;
 		return 1;
 	}
+	if (group_tag == FORGE_GROUP_EVENT)
+	{
+		*out_mesh_kind = _marker_mesh_firefight_spawn;
+		*out_color_preset = _marker_color_koth_gold;
+		return 1;
+	}
+	if (group_tag == FORGE_GROUP_EVENT_CHILD)
+	{
+		*out_mesh_kind = _marker_mesh_firefight_spawn;
+		*out_color_preset = _marker_color_blue_team;
+		return 1;
+	}
 	/* (an AI route's point: its start green, the rest blue) */
 	if (group_tag == FORGE_GROUP_AI_ROUTE)
 	{
@@ -13577,6 +13609,7 @@ static void render_world_objective_and_spawn_markers(void)
 		if (inst->group_tag != 'spwn' && inst->group_tag != 'tele' && inst->group_tag != 'flag' && inst->group_tag != 'ffsp' &&
 			inst->group_tag != FORGE_GROUP_AI_SPAWN && inst->group_tag != FORGE_GROUP_VOLUME &&
 			inst->group_tag != FORGE_GROUP_AI_ROUTE &&
+			inst->group_tag != FORGE_GROUP_EVENT && inst->group_tag != FORGE_GROUP_EVENT_CHILD &&
 			inst->group_tag != 'vehi' && inst->group_tag != 'weap' &&
 			inst->group_tag != 'eqip' && inst->group_tag != 'effe' && inst->group_tag != 'deca' &&
 			!is_forge_particle_emitter_tag(inst->group_tag, inst->tag_path))
@@ -13686,6 +13719,7 @@ static void render_world_objective_and_spawn_markers(void)
 	forge_ai_goal_links_render(draw_ai_goal_link);
 	openforge_env_render_3d();
 	openforge_mission_render_3d();
+	openforge_events_render_3d();
 	openforge_3d_render_world_overlay();
 
 	/* An AI spawn's other units, where they will start: models, not objects, so
@@ -13852,7 +13886,8 @@ static void render_spawn_palette_3d_preview(long object_index, void const *light
 			g_forge.catalog[chosen_idx].group_tag == FORGE_GROUP_FOLDER ||
 			g_forge.catalog[chosen_idx].group_tag == FORGE_GROUP_FF_MENU ||
 			g_forge.catalog[chosen_idx].group_tag == FORGE_GROUP_VOLUME ||
-			g_forge.catalog[chosen_idx].group_tag == FORGE_GROUP_AI_ROUTE))
+			g_forge.catalog[chosen_idx].group_tag == FORGE_GROUP_AI_ROUTE ||
+			g_forge.catalog[chosen_idx].group_tag == FORGE_GROUP_EVENT))
 		{
 			chosen_idx = -1;
 		}
@@ -15192,6 +15227,7 @@ static void forge_donor_collect_schema_refs(
 			}
 		}
 	}
+	openforge_events_rebind_live_after_load();
 }
 
 struct forge_flat_buf
@@ -15364,6 +15400,7 @@ static void forge_donor_flatten_schema(
 			}
 		}
 	}
+	openforge_events_rebind_live_after_load();
 }
 
 static void forge_decompress_xbox_vertex_to_68b(uint8_t const *cv, uint8_t *uv)
@@ -15936,6 +15973,7 @@ static void forge_fabb_rebase_schema(
 			}
 		}
 	}
+	openforge_events_rebind_live_after_load();
 }
 
 /* SNAP POINTS: PER TAG, AND THE BOX OF THE TAG'S MODEL THEIR PRESETS MEASURE */

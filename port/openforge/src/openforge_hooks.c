@@ -35,6 +35,7 @@
 #include "openforge_engine.h"
 #include "openforge_test_mode.h"
 #include "openforge_mission.h"
+#include "openforge_events.h"
 #include "openforge_stock_mission.h"
 #include "openforge_audio_import.h"
 #include "openforge_packs.h"
@@ -4344,6 +4345,7 @@ void menu_tags_unloaded(void)
 	forge_sections_level_reset();
 	openforge_stock_mission_reset();
 	openforge_mission_level_reset();
+	openforge_events_reset();
 	forge_ai_level_reset();
 	openforge_audio_level_reset();
 	forge_runtime_on_map_unload();

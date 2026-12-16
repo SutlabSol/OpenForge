@@ -37,6 +37,7 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "openforge_baker.h"
 #include "openforge_env_studio.h"
 #include "openforge_mission.h"
+#include "openforge_events.h"
 #include "openforge_stock_mission.h"
 #include "openforge_hs_gen.h"
 #include "openforge_audio_import.h"
@@ -613,6 +614,7 @@ static int of_baker_write_ofproj_ex(
 	openforge_env_write_ofproj(f);
 	openforge_tag_gc_write_ofproj(f);
 	openforge_mission_write_ofproj(f);
+	openforge_events_write_ofproj(f);
 	openforge_3d_bookmarks_write_ofproj(f);
 	openforge_3d_locked_write_ofproj(f);
 	if (extra_body_line && extra_body_line[0])
@@ -754,6 +756,7 @@ int openforge_baker_load_ofproj_studio_state(char const *proj_path)
 	openforge_tag_gc_reset();
 	openforge_env_level_reset();
 	openforge_mission_level_reset();
+	openforge_events_reset();
 	openforge_audio_level_reset();
 	openforge_stock_mission_reset();
 
@@ -829,7 +832,8 @@ int openforge_baker_load_ofproj_studio_state(char const *proj_path)
 			else if (!openforge_tag_gc_parse_ofproj_line(cur) &&
 					 !openforge_env_parse_ofproj_line(cur) &&
 					 !openforge_3d_bookmarks_parse_ofproj(cur) &&
-					 !openforge_3d_locked_parse_ofproj(cur))
+					 !openforge_3d_locked_parse_ofproj(cur) &&
+					 !openforge_events_parse_ofproj_line(cur))
 			{
 				openforge_mission_parse_ofproj_line(cur);
 			}
@@ -840,6 +844,7 @@ int openforge_baker_load_ofproj_studio_state(char const *proj_path)
 	}
 
 	free(txt);
+	openforge_events_rebind_live_after_load();
 	openforge_3d_apply_pending_locks();
 	return 1;
 }

@@ -16,6 +16,7 @@ scenario exporter (.map, 140x114 .bmp, .txt).
 #include "openforge_map_settings.h"
 #include "openforge_volumes.h"
 #include "openforge_ai_routes.h"
+#include "openforge_events.h"
 #include "openforge_slim_map.h"
 #include "openforge_sections.h"
 #include "openforge_env_studio.h"
@@ -8568,6 +8569,21 @@ static int append_forge_map_metadata_and_preview_trailer(
 			return 0;
 		}
 		free(route_lines);
+	}
+
+	/* its guided events and welded children (openforge_events.c) */
+	if (edits && state_buf.data)
+	{
+		char *event_lines = (char *)malloc(0x20000u);
+		int event_length = event_lines ? openforge_events_save_lines(event_lines, 0x20000u) : 0;
+
+		if (event_length > 0 && !cb_buf_append_bytes(&state_buf, event_lines, (uint32_t)event_length))
+		{
+			free(event_lines);
+			buf_free(&state_buf);
+			return 0;
+		}
+		free(event_lines);
 	}
 
 	/* (the tags the bake leaves out, MCC's own content: each machine reads

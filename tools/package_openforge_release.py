@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.28.8"
+    return "1.29.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,8 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.29.0:\n"
+        "- Guided Event Marker & Auto-Script System: place a single EVENTS marker, pick from 8 guided Event Types (Trigger Zone, AI Encounter, Firefight Wave, Dropship, Door/Switch, Objective/Nav, Cutscene/Flow, Item/Vehicle) in a compact small-font [V] menu with auto-generated editable names, welded marker kits, [C] Copy child auto-inheritance, live HaloScript preview, and vanilla OpenCE v609 compilation across SP/Co-op, Multiplayer (host-guarded AI), and Firefight\n\n"
         "New in v1.28.8:\n"
         "- Linux Map Validator Link Fix: added debug_realloc/debug_malloc/debug_free allocator shims to tools/map_validate.c so build/linux/map_validate links cleanly in Ubuntu Linux CI\n\n"
         "New in v1.28.7:\n"

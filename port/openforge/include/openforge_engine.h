@@ -213,6 +213,8 @@ enum forge_palette_category
 	/* damage and kill volumes (openforge_volumes.c): boxes, cylinders, spheres,
 	and the map's own deadly trigger volumes */
 	_forge_cat_volumes,
+	/* guided event & auto-script markers (openforge_events.c) */
+	_forge_cat_events,
 	NUMBER_OF_FORGE_PALETTE_CATEGORIES
 };
 

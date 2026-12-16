@@ -24,6 +24,7 @@
 #include "openforge_stock_index.h"
 #include "openforge_ui_panels.h"
 #include "openforge_mission.h"
+#include "openforge_events.h"
 #include "openforge_stock_mission.h"
 #include "openforge_hs_gen.h"
 #include "openforge_profiles.h"
@@ -6419,6 +6420,8 @@ int openforge_mission_bake_into_ce(
 	int32_t base_cmd_cnt = 0;
 	int16_t cmd_remap[OPENFORGE_MAX_CMD_LISTS];
 	int32_t emitted_cmd_cnt = 0;
+	struct openforge_mission_state *saved_mission = NULL;
+	char *events_extra_hsc = NULL;
 
 	(void)base_map_path;
 	if (err_buf && err_sz > 0) err_buf[0] = '\0';
@@ -6444,6 +6447,30 @@ int openforge_mission_bake_into_ce(
 	{
 		m_w16(out->data + 0x60u, (uint16_t)s_mission.scenario_type_override);
 		m_w16(out->data + scnr_foff + (uint32_t)offsetof(struct scenario, type), (uint16_t)s_mission.scenario_type_override);
+	}
+
+	if (openforge_events_count() > 0)
+	{
+		uint16_t hdr_type = (out->size >= 0x62u) ? m_r16(out->data + 0x60u) : 1u;
+		int ctx = (s_mission.map_mode == OF_MODE_FIREFIGHT) ? OF_EV_CTX_FF
+			: (hdr_type == 1u ? OF_EV_CTX_MP : OF_EV_CTX_SP);
+		saved_mission = (struct openforge_mission_state *)calloc(1, sizeof(*saved_mission));
+		events_extra_hsc = (char *)calloc(1, 32768u);
+		if (!saved_mission || !events_extra_hsc)
+		{
+			free(saved_mission);
+			free(events_extra_hsc);
+			return 0;
+		}
+		*saved_mission = s_mission;
+		if (!openforge_events_compile_all(&s_mission, events_extra_hsc, 32768u, ctx, err_buf, err_sz))
+		{
+			s_mission = *saved_mission;
+			free(saved_mission);
+			free(events_extra_hsc);
+			return 0;
+		}
+		has_any_mission = 1;
 	}
 
 	/* 2. Bake named objects referenced by triggers/dropships and wire matching placements */
@@ -6793,6 +6820,8 @@ int openforge_mission_bake_into_ce(
 			int ti, ai;
 			if (s_mission.map_mode == OF_MODE_ZOMBIES || s_mission.map_mode == OF_MODE_FIREFIGHT)
 				defer_spawn = 1;
+			if (!defer_spawn && openforge_events_encounter_is_deferred(e->name))
+				defer_spawn = 1;
 			for (ti = 0; ti < OPENFORGE_MAX_TRIGGERS && !defer_spawn; ti++)
 			{
 				struct openforge_trigger_entry const *tr = &s_mission.triggers[ti];
@@ -7064,14 +7093,46 @@ int openforge_mission_bake_into_ce(
 	if (has_any_mission)
 	{
 		char *hsc_src = (char *)calloc(1, 65536u);
+		int hs_len;
 		if (!hsc_src)
+		{
+			if (saved_mission) { s_mission = *saved_mission; free(saved_mission); }
+			free(events_extra_hsc);
 			return 0;
-		if (openforge_hs_generate_source(&s_mission, hsc_src, 65536u) > 0)
+		}
+		hs_len = openforge_hs_generate_source(&s_mission, hsc_src, 65536u);
+		if (hs_len < 0)
+			hs_len = 0;
+		if (events_extra_hsc && events_extra_hsc[0])
+		{
+			size_t cur_len = strlen(hsc_src);
+			size_t ex_len = strlen(events_extra_hsc);
+			if (cur_len + ex_len + 2u < 65536u)
+			{
+				if (cur_len > 0)
+					hsc_src[cur_len++] = '\n';
+				memcpy(hsc_src + cur_len, events_extra_hsc, ex_len + 1u);
+			}
+			else
+			{
+				if (err_buf && err_sz > 0)
+					snprintf(err_buf, err_sz, "Combined HaloScript source exceeds 64 KB buffer");
+				free(hsc_src);
+				if (saved_mission) { s_mission = *saved_mission; free(saved_mission); }
+				free(events_extra_hsc);
+				return 0;
+			}
+		}
+		if (hsc_src[0])
 		{
 			int ok = openforge_hs_compile_into_ce(out, tag_data_offset, scnr_off, &s_mission, hsc_src, err_buf, err_sz);
 			free(hsc_src);
 			if (!ok)
+			{
+				if (saved_mission) { s_mission = *saved_mission; free(saved_mission); }
+				free(events_extra_hsc);
 				return 0;
+			}
 		}
 		else
 		{
@@ -7079,5 +7140,11 @@ int openforge_mission_bake_into_ce(
 		}
 	}
 
+	if (saved_mission)
+	{
+		s_mission = *saved_mission;
+		free(saved_mission);
+	}
+	free(events_extra_hsc);
 	return 1;
 }

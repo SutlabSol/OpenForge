@@ -71,6 +71,7 @@ extern unsigned char skulls_effect_no_objects;
 #include "openforge_profiles.h"
 #include "openforge_volumes.h"
 #include "openforge_env_studio.h"
+#include "openforge_events.h"
 #include "openforge_ui_panels.h"
 #include "openforge_variants.h"
 #include "openforge_mission.h"
@@ -4703,6 +4704,17 @@ int32_t forge_3d_spawn_object_at_slot(
 		if (broadcast_net)
 			forge_set_status("Placed %s", what);
 	}
+	else if (group_tag == FORGE_GROUP_EVENT || group_tag == FORGE_GROUP_EVENT_CHILD)
+	{
+		char what[96];
+
+		inst->object_index = NONE;
+		inst->edit_entry_index = -1;
+		openforge_event_spawned(live_idx, tag_path);
+		openforge_event_describe_live(live_idx, what, sizeof(what));
+		if (broadcast_net && group_tag == FORGE_GROUP_EVENT)
+			forge_set_status("Placed %s", what);
+	}
 	else if (group_tag == FORGE_GROUP_AI_ROUTE)
 	{
 		/* (a route point is no object: its route, place, behavior and wait are
@@ -5052,6 +5064,14 @@ void forge_3d_move_instance_ext(
 	{
 		forge_volume_moved(live_idx);
 	}
+	else if (inst->group_tag == FORGE_GROUP_EVENT)
+	{
+		openforge_event_core_moved(live_idx);
+	}
+	else if (inst->group_tag == FORGE_GROUP_EVENT_CHILD)
+	{
+		openforge_event_child_moved(live_idx);
+	}
 	else if (inst->is_default_scenario_object)
 	{
 		forge_ensure_default_object_edit_entry(inst);
@@ -5205,6 +5225,10 @@ void forge_3d_delete_instance(int32_t live_idx, int broadcast_net)
 	else if (inst->group_tag == FORGE_GROUP_AI_SPAWN)
 	{
 		forge_ai_spawn_deleted(inst);
+	}
+	else if (inst->group_tag == FORGE_GROUP_EVENT || inst->group_tag == FORGE_GROUP_EVENT_CHILD)
+	{
+		openforge_event_deleted(live_idx);
 	}
 	else if (inst->group_tag == FORGE_GROUP_AI_ROUTE)
 	{
@@ -7642,7 +7666,7 @@ scenery's or door's tag (a profile's has its page in the Tag Injector) */
 file's numbers, so TELEPORTERS, added last, shows after SPAWNS */
 static enum forge_palette_category forge_palette_category_step(enum forge_palette_category category, int dir)
 {
-	static enum forge_palette_category const s_order[NUMBER_OF_FORGE_PALETTE_CATEGORIES] = {
+	static enum forge_palette_category const s_order[] = {
 		_forge_cat_weapons,
 		_forge_cat_equipment,
 		_forge_cat_vehicles,
@@ -7659,7 +7683,8 @@ static enum forge_palette_category forge_palette_category_step(enum forge_palett
 #if OPENFORGE_SHOW_FIREFIGHT
 		_forge_cat_firefight,
 #endif
-		_forge_cat_volumes
+		_forge_cat_volumes,
+		_forge_cat_events
 	};
 	enum { COUNT = (int)(sizeof(s_order) / sizeof(s_order[0])) };
 	int i;
@@ -9639,6 +9664,8 @@ static void forge_props_open(void)
 		forge_volume_page_back(g_forge.grabbed_live_index);
 		forge_ai_spawn_page_back(g_forge.grabbed_live_index);
 		forge_ai_route_page_back(g_forge.grabbed_live_index);
+		if (openforge_events_is_props_target(g_forge.grabbed_live_index))
+			openforge_events_props_open(g_forge.grabbed_live_index);
 	}
 	forge_props_snapshot_take(g_forge.grabbed_live_index, &s_props_opened);
 }
@@ -12674,7 +12701,8 @@ void forge_3d_update(float dt)
 			}
 		}
 		if (cur_x && !prev_x && g_forge.mode == _forge_mode_3d_monitor && g_forge.grabbed_live_index >= 0 &&
-			(GetAsyncKeyState(0x12) & 0x8000) == 0 && (GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0)
+			(GetAsyncKeyState(0x12) & 0x8000) == 0 && (GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0 &&
+			!openforge_events_props_is_editing_text())
 		{
 			if (modal_before_hotkeys == _forge_modal_object_properties)
 				g_forge.active_modal = _forge_modal_none;
@@ -12761,6 +12789,11 @@ void forge_3d_update(float dt)
 			{
 				s_props_factions_open = 0;
 				g_forge.props_cursor = FORGE_FF_ZONE_FIRST_ROW;
+			}
+			else if (modal_before_hotkeys == _forge_modal_object_properties && props_live >= 0 &&
+				openforge_events_is_props_target(props_live) && openforge_events_props_back())
+			{
+				/* (returned from event subpage or canceled inline name edit) */
 			}
 			/* (out of FIREFIGHT SPAWNS, to FIREFIGHT's rows) */
 			else if (modal_before_hotkeys == _forge_modal_spawn_palette && s_palette_ff_menu)
@@ -13622,6 +13655,61 @@ void forge_3d_update(float dt)
 	/* Halo 3 Object Properties Modal (Points 5, 6, 8, 13: Team for Spawns/CTF, Reference/Channel ID for Teleporters & Objectives, Firefight Spawn options, Spawn Gametype Mode for objects) */
 	if (g_forge.active_modal == _forge_modal_object_properties && g_forge.grabbed_live_index >= 0)
 	{
+		if (openforge_events_is_props_target(g_forge.grabbed_live_index))
+		{
+			static uint8_t s_ev_prev_key[256];
+			int ev_res;
+			if (openforge_events_props_is_editing_text())
+			{
+				int vk;
+				for (vk = 'A'; vk <= 'Z'; vk++)
+				{
+					int dn = (GetAsyncKeyState(vk) & 0x8000) != 0;
+					if (dn && !s_ev_prev_key[vk]) openforge_events_props_handle_char((char)(vk - 'A' + 'a'));
+					s_ev_prev_key[vk] = (uint8_t)dn;
+				}
+				for (vk = '0'; vk <= '9'; vk++)
+				{
+					int dn = (GetAsyncKeyState(vk) & 0x8000) != 0;
+					if (dn && !s_ev_prev_key[vk]) openforge_events_props_handle_char((char)vk);
+					s_ev_prev_key[vk] = (uint8_t)dn;
+				}
+				{
+					int mdn = (GetAsyncKeyState(VK_OEM_MINUS) & 0x8000) != 0;
+					int sdn = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+					int bdn = (GetAsyncKeyState(VK_BACK) & 0x8000) != 0;
+					if (mdn && !s_ev_prev_key[VK_OEM_MINUS]) openforge_events_props_handle_char('_');
+					if (sdn && !s_ev_prev_key[VK_SPACE]) openforge_events_props_handle_char('_');
+					if (bdn && !s_ev_prev_key[VK_BACK]) openforge_events_props_handle_char('\b');
+					s_ev_prev_key[VK_OEM_MINUS] = (uint8_t)mdn;
+					s_ev_prev_key[VK_SPACE] = (uint8_t)sdn;
+					s_ev_prev_key[VK_BACK] = (uint8_t)bdn;
+				}
+			}
+			else
+			{
+				memset(s_ev_prev_key, 0, sizeof(s_ev_prev_key));
+			}
+			ev_res = openforge_events_props_input(
+				g_forge.grabbed_live_index,
+				cur_up && !prev_up,
+				cur_down && !prev_down,
+				cur_left && !prev_left,
+				cur_right && !prev_right,
+				cur_left != 0,
+				cur_right != 0,
+				cur_enter && !prev_enter,
+				0,
+				cur_del && !prev_del);
+			if (ev_res == 2)
+			{
+				openforge_events_props_close();
+				g_forge.active_modal = _forge_modal_none;
+				prev_enter = 1;
+			}
+			goto update_prev_keys;
+		}
+		{
 		struct forge_live_instance *inst = &g_forge.live_instances[g_forge.grabbed_live_index];
 		int is_ff_spawn = (inst->group_tag == 'ffsp');
 		int is_route_point = forge_ff_is_route_point(inst);
@@ -14242,6 +14330,7 @@ void forge_3d_update(float dt)
 		}
 		if (cur_z && g_forge.grabbed_for_settings)
 			forge_settings_selection_drop_to_floor();
+		}
 	}
 
 	if (g_forge.mode == _forge_mode_3d_monitor)
@@ -14764,6 +14853,7 @@ void forge_3d_update(float dt)
 					struct forge_live_instance const *inst = &g_forge.live_instances[i];
 					float vx, vy, vz, cam_d2, dist_along, px, py, pz, perp_d2, hit_dx, hit_dy, hit_dz, hit_d2;
 					if (!inst->active || (inst->object_index != NONE && inst->group_tag != FORGE_GROUP_AI_SPAWN &&
+						inst->group_tag != FORGE_GROUP_EVENT && inst->group_tag != FORGE_GROUP_EVENT_CHILD &&
 						!forge_origin_group(inst->group_tag)) || i == g_forge.grabbed_live_index)
 						continue;
 					vx = inst->x - g_forge.cam_x;
@@ -14833,6 +14923,17 @@ void forge_3d_update(float dt)
 					s_volume_pick.point[1] = point[1];
 					s_volume_pick.point[2] = point[2];
 				}
+				else
+				{
+					float max_ev_d = surface_distance < 30.0f ? surface_distance + 0.5f : 30.0f;
+					float best_ev_d2 = max_ev_d * max_ev_d;
+					int32_t ev_picked = -1;
+					if (openforge_events_pick_volume_edge(origin, direction, max_ev_d, &best_ev_d2, &ev_picked) &&
+						ev_picked >= 0 && ev_picked != g_forge.grabbed_live_index)
+					{
+						g_forge.hovered_live_index = ev_picked;
+					}
+				}
 			}
 
 			/* Mission Trigger Zones / Kill Zones / Cutscene Cameras / Flags / Waypoints beat background objects when closer! */
@@ -14887,6 +14988,11 @@ void forge_3d_update(float dt)
 				else if (inst->group_tag == FORGE_GROUP_VOLUME)
 				{
 					forge_volume_describe(g_forge.hovered_live_index, g_forge.hovered_object_label,
+						sizeof(g_forge.hovered_object_label));
+				}
+				else if (inst->group_tag == FORGE_GROUP_EVENT || inst->group_tag == FORGE_GROUP_EVENT_CHILD)
+				{
+					openforge_event_describe_live(g_forge.hovered_live_index, g_forge.hovered_object_label,
 						sizeof(g_forge.hovered_object_label));
 				}
 				else if (forge_ai_route_is(inst))
@@ -15407,6 +15513,14 @@ void forge_3d_update(float dt)
 					if (dup->group_tag == FORGE_GROUP_AI_SPAWN)
 					{
 						forge_ai_spawn_copy_settings(src_copy.edit_entry_index, dup_idx);
+					}
+					else if (dup->group_tag == FORGE_GROUP_EVENT)
+					{
+						openforge_event_core_copied(src_idx, dup_idx);
+					}
+					else if (dup->group_tag == FORGE_GROUP_EVENT_CHILD)
+					{
+						openforge_event_child_copied(src_idx, dup_idx);
 					}
 					else if (dup->group_tag == 'spwn')
 					{
@@ -16794,6 +16908,7 @@ static void draw_teleporter_and_objective_markers(
 
 	set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f);
 	openforge_mission_draw_3d_labels(window_x0, window_y0, window_x1, window_y1, font_index);
+	openforge_events_draw_3d_labels(window_x0, window_y0, window_x1, window_y1, font_index);
 }
 
 void openforge_draw_test_mode_badge(
@@ -16908,7 +17023,8 @@ void forge_3d_draw_hud(
 		"TELEPORTERS",
 		"EFFECTS",
 		"DECALS",
-		"VOLUMES"
+		"VOLUMES",
+		"EVENTS"
 	};
 	static char const *const snap_names[4] = { "OFF", "15 DEG", "45 DEG", "90 DEG" };
 	char buf[256];
@@ -17355,6 +17471,15 @@ void forge_3d_draw_hud(
 		/* OBJECT PROPERTIES PANEL (X when holding an object) - BASE GAME MENU STYLING */
 		if (g_forge.active_modal == _forge_modal_object_properties && g_forge.grabbed_live_index >= 0)
 		{
+			if (openforge_events_is_props_target(g_forge.grabbed_live_index))
+			{
+				openforge_events_props_draw(
+					g_forge.grabbed_live_index,
+					window_x0, window_y0, window_x1, window_y1,
+					font_index);
+			}
+			else
+			{
 			struct forge_live_instance const *inst = &g_forge.live_instances[g_forge.grabbed_live_index];
 			int is_ff_spawn = (inst->group_tag == 'ffsp');
 			int is_route_point = forge_ff_is_route_point(inst);
@@ -17833,6 +17958,7 @@ void forge_3d_draw_hud(
 				draw_quad(&undo_bar, 0xC0061224u);
 				undo_bar.x1 = (short)(undo_bar.x0 + (short)(132.0f * s_undo_hold_fraction));
 				draw_quad(&undo_bar, 0xFF2896FFu);
+			}
 			}
 		}
 
