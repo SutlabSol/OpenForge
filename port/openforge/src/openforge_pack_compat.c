@@ -43,6 +43,13 @@ int openforge_get_network_version(void)
 	return g_forge_session_enabled ? (int)OPENFORGE_NETWORK_VERSION : (int)HALO_PORT_NETWORK_VERSION;
 }
 
+int openforge_get_network_version_advertised(void)
+{
+	if (g_openforge_test_mode)
+		return (int)HALO_PORT_NETWORK_VERSION_ADVERTISED;
+	return g_forge_session_enabled ? (int)OPENFORGE_NETWORK_VERSION : (int)HALO_PORT_NETWORK_VERSION_ADVERTISED;
+}
+
 int openforge_network_version_plays(unsigned int theirs, int mcc)
 {
 	if (!g_openforge_test_mode && g_forge_session_enabled)

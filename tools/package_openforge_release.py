@@ -54,7 +54,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.29.0"
+    return "1.30.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +72,9 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.30.0:\n"
+        "- Synced Engine Base to Latest OpenCE (f723d523, network v46 / capabilities v45-46): merged 68 upstream commits including lobby status/map voting updates, 4x HUD texture upscaling, mod picture/sound fixes, custom map loading & shader updates, and driver threading improvements\n"
+        "- OpenForge Standalone Preservation & Protocol Isolation: kept standalone OpenForge.exe (no legacy halo.exe/OpenCE.exe rename), preserved OpenForge & Social menus cleanly across menus.json and network_chat.c, updated updater paths for OpenForge.exe, and bumped Co-Op Forge isolated protocol version to 0x4F460007 (advertising OpenForge version cleanly while Test Map switches dynamically to OpenCE v44/v46)\n\n"
         "New in v1.29.0:\n"
         "- Guided Event Marker & Auto-Script System: place a single EVENTS marker, pick from 8 guided Event Types (Trigger Zone, AI Encounter, Firefight Wave, Dropship, Door/Switch, Objective/Nav, Cutscene/Flow, Item/Vehicle) in a compact small-font [V] menu with auto-generated editable names, welded marker kits, [C] Copy child auto-inheritance, live HaloScript preview, and vanilla OpenCE v609 compilation across SP/Co-op, Multiplayer (host-guarded AI), and Firefight\n\n"
         "New in v1.28.8:\n"

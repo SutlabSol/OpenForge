@@ -1879,7 +1879,9 @@ void _rasterizer_model_draw(
 					0,
 					1,
 					shader_model->model.base_map.index,
-					shader_permutation_index);
+					/* port: the flag's team applies only to the base map */
+					model_base_map_permutation(local_parameters->geometry_flags,
+						shader_model->model.base_map.index, shader_permutation_index));
 				if (ocem_pbr_has_active_shaders()) /* port: OCEM v2 SHADER_PBR albedo override */
 					ocem_pbr_override_texture_stage(shader, OCEM_PBR_TEX_ALBEDO, 0);
 				IDirect3DDevice8_SetTextureStageState(

@@ -3,7 +3,7 @@
 Like the Linux build (tools/linux_build.py), it compiles the game sources
 with clang for 32-bit x86 Windows (i686-pc-windows-msvc), adds the platform layer shared with
 Linux (``port/linux/src``) and the Windows parts in ``port/windows``, and
-links ``build/windows/halo.exe`` with lld. It is generated when
+links ``build/windows/OpenCE.exe`` with lld. It is generated when
 configure.py runs on Windows, or with configure.py --windows-cross, which
 cross-compiles it from Linux (tools/windows_cross_build.py) against the
 MSVC toolchain of --windows-vctools-dir and --windows-sdk-dir. See
@@ -171,7 +171,7 @@ PROFILE_RUNTIME_HEADERS = [
 ]
 
 
-def windows_resources() -> Path:
+def windows_resources(name: str = "OpenCE") -> Path:
     """port/windows/halo.rc with the public version and build number, written to
     build/windows (only when it changes, so that nothing is rebuilt for
     nothing): the resource compiler runs with /no-preprocess, which leaves it
@@ -186,7 +186,8 @@ def windows_resources() -> Path:
         numeric = f"{major},{minor},{patch},{number}"
     text = (PORT_DIR / "halo.rc").read_text(encoding="utf-8").replace("@NUMERIC_VERSION@", numeric)
     text = text.replace("@VERSION@", version or f"build-{number}")
-    path = BUILD / "halo.rc"
+    text = text.replace("@EXECUTABLE@", name)
+    path = BUILD / f"{name}.rc"
     if not path.is_file() or path.read_text(encoding="utf-8") != text:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -580,7 +581,7 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
         n.build(outputs=obj, rule="windows_cc", inputs=PORT_DIR / "pgo" / "halo_profile_runtime.c",
                 variables={"cflags": runtime_cflags})
         runtime_objects.append(obj)
-        instrumented = generate_dir / "halo.exe"
+        instrumented = generate_dir / "OpenCE.exe"
         instrumented_dll = generate_dir / "SDL3.dll"
         # instrumented objects ask for LLVM's own runtime library, which
         # these objects replace

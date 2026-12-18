@@ -40,6 +40,7 @@ Edition vertices (docs/custom_edition_caches.md).
 #include "ocem_model.h"
 #include "ocem_tag_ext.h"
 #include "ocem_cache.h"
+#include "map_loading.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -1188,6 +1189,7 @@ boolean custom_edition_structure_bsp_load(
 				material_index,
 				struct structure_material);
 
+			map_loading_pulse();
 			success = structure_material_convert(material, globals->structure_bsp_vertices + vertices_offset);
 			vertices_offset += material->compressed_vertex_data.size;
 		}

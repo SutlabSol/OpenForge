@@ -9,6 +9,11 @@
 #endif
 #define HALO_PORT_NETWORK_VERSION ((unsigned int)openforge_get_network_version())
 
+#ifdef HALO_PORT_NETWORK_VERSION_ADVERTISED
+#undef HALO_PORT_NETWORK_VERSION_ADVERTISED
+#endif
+#define HALO_PORT_NETWORK_VERSION_ADVERTISED ((unsigned int)openforge_get_network_version_advertised())
+
 #ifdef HALO_PORT_NETWORK_VERSION_PLAYS
 #undef HALO_PORT_NETWORK_VERSION_PLAYS
 #endif

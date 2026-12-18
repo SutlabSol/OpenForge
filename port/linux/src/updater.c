@@ -49,9 +49,13 @@ update.h's: posix_update.c on Linux, win32_update.c on Windows.
 #define UPDATE_REPOSITORY "OpenCommunityEdition/OpenCE"
 #ifdef _WIN32
 #define UPDATE_PLATFORM "windows"
+#define UPDATE_GAME "OpenCE.exe"
+#define UPDATE_LAUNCHER "halo.exe"
 #define PATH_SEPARATOR "\\"
 #else
 #define UPDATE_PLATFORM "linux"
+#define UPDATE_GAME "opence"
+#define UPDATE_LAUNCHER "halo"
 #define PATH_SEPARATOR "/"
 #endif
 #define UPDATE_ASSET "halo-" UPDATE_PLATFORM "-" HALO_BUILD_FLAVOR ".zip"
@@ -60,6 +64,8 @@ update.h's: posix_update.c on Linux, win32_update.c on Windows.
 #include "openforge_version.h"
 #undef UPDATE_REPOSITORY
 #define UPDATE_REPOSITORY "SutlabSol/OpenForge"
+#undef UPDATE_GAME
+#define UPDATE_GAME "OpenForge.exe"
 #undef UPDATE_ASSET
 #define UPDATE_ASSET "OpenForge-windows-standalone.zip"
 #define MAXIMUM_UPDATE_FILES 128
@@ -845,7 +851,7 @@ static void updater_put_back(char names[][256], int count)
 		snprintf(old_path, sizeof(old_path), "%s.old", path);
 		if (SDL_GetPathInfo(old_path, NULL))
 		{
-			if (!update_replace_file(path, old_path, new_path))
+			if (!update_replace_file(path, old_path, new_path, 1))
 			{
 				platform_log("update: could not put back %s", names[index]);
 				failures++;
@@ -866,7 +872,41 @@ static void updater_put_back(char names[][256], int count)
 if one cannot be, the ones before it put back as they were, and 0 */
 static int updater_replace_files(char names[][256], int name_count, char *error, size_t error_size)
 {
-	int index;
+	int index, previous, game = 0;
+#ifndef OPENFORGE_BUILD
+	int launcher = 0;
+#endif
+
+	/* The running game needs its replacement and existing shortcuts
+	   need the launcher. Check both before moving any installed file. */
+	for (index = 0; index < name_count; index++)
+	{
+		for (previous = 0; previous < index; previous++)
+		{
+			if (!SDL_strcasecmp(names[index], names[previous]))
+			{
+				snprintf(error, error_size, "duplicate update file %s", names[index]);
+				return 0;
+			}
+		}
+		if (!strcmp(names[index], UPDATE_GAME)) game = 1;
+#ifndef OPENFORGE_BUILD
+		if (!strcmp(names[index], UPDATE_LAUNCHER)) launcher = 1;
+#endif
+	}
+#ifdef OPENFORGE_BUILD
+	if (!game)
+	{
+		snprintf(error, error_size, "the update does not have " UPDATE_GAME);
+		return 0;
+	}
+#else
+	if (!game || !launcher)
+	{
+		snprintf(error, error_size, "the update needs both " UPDATE_GAME " and " UPDATE_LAUNCHER);
+		return 0;
+	}
+#endif
 
 	for (index = 0; index < name_count; index++)
 	{
@@ -882,7 +922,7 @@ static int updater_replace_files(char names[][256], int name_count, char *error,
 #ifdef OPENFORGE_BUILD
 		of_ensure_parent_dirs(path);
 #endif
-		if (!update_replace_file(path, new_path, old_path))
+		if (!update_replace_file(path, new_path, old_path, 0))
 		{
 			/* (that one is as it was: update_replace_file) */
 			snprintf(error, error_size, "could not replace %s", path);
@@ -904,8 +944,8 @@ static int updater_download_zip_quietly(const char *zip_path, char *error, size_
 	return update_download(url, zip_path, MAXIMUM_UPDATE_SIZE, NULL, NULL, error, (int)error_size);
 }
 
-/* downloads (showing how far it has got, if windowed), unpacks and puts in
-place the new build: 1, else 0 and why */
+/* A desktop update also starts the new game. A dedicated server leaves
+   the restart to its supervisor. Keep the old files until launch succeeds. */
 static int updater_install(int windowed, char *error, size_t error_size)
 {
 	char names[MAXIMUM_UPDATE_FILES][256];
@@ -931,6 +971,20 @@ static int updater_install(int windowed, char *error, size_t error_size)
 #ifdef OPENFORGE_BUILD
 		int remove_all = 0;
 		SDL_EnumerateDirectory(partial, of_clean_tree_cb, &remove_all);
+#else
+		if (windowed)
+		{
+			char game[1200];
+
+			updater_path(game, sizeof(game), UPDATE_GAME);
+			platform_log("update: starting build %ld", updater_latest_build);
+			if (!update_launch(game))
+			{
+				snprintf(error, error_size, "could not start " UPDATE_GAME);
+				updater_put_back(names, name_count);
+				return 0;
+			}
+		}
 #endif
 		update_delete_file(partial);
 		return 1;
@@ -948,12 +1002,12 @@ static void updater_update(void)
 	{
 #ifdef OPENFORGE_BUILD
 		platform_log("update: starting %s", updater_latest_tag[0] ? updater_latest_tag : "new version");
-#else
-		platform_log("update: starting build %ld", updater_latest_build);
-#endif
 		if (update_launch(updater_executable))
 			exit(EXIT_SUCCESS);
 		snprintf(error, sizeof(error), "the new version is in place, but could not be started: start it again");
+#else
+		exit(EXIT_SUCCESS);
+#endif
 	}
 	platform_log("update: failed: %s", error);
 	{
@@ -974,7 +1028,7 @@ static void updater_clean_up(void)
 {
 	static const char *const names[] =
 	{
-		"halo.old", "halo.exe.old", "SDL3.dll.old", "libSDL3.so.0.old", "SDL3-LICENSE.txt.old",
+		UPDATE_GAME ".old", UPDATE_LAUNCHER ".old", "SDL3.dll.old", "libSDL3.so.0.old", "SDL3-LICENSE.txt.old",
 		"extract-xiso-LICENSE.txt.old", "mbedtls-LICENSE.txt.old", "LICENSE.txt.old",
 		"extract-xiso-LICENSE.txt",
 #ifdef OPENFORGE_BUILD
