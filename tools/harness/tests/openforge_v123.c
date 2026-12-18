@@ -140,7 +140,7 @@ int main(int argc, char **argv)
 					"expected symmetric left/right visor pixels at (%d,%d)", x, y);
 			}
 		}
-		for (x = 64; x <= 115; x++)
+		for (x = 54; x <= 115; x++)
 		{
 			const unsigned char *px = &buf[(144 * 512 + x) * 4];
 			if ((int)px[3] > max_blue_a)
@@ -150,13 +150,13 @@ int main(int argc, char **argv)
 			}
 		}
 		CHECK(max_blue_a > 120, "expected crisp blue dual-arc peak alpha (%d)", max_blue_a);
-		CHECK(buf[(144 * 512 + 68) * 4 + 3] < buf[(144 * 512 + 80) * 4 + 3], "expected outer wash fade to decay");
+		CHECK(buf[(144 * 512 + 58) * 4 + 3] < buf[(144 * 512 + 66) * 4 + 3], "expected outer wash fade to decay");
 
 		openforge_monitor_hud_generate_rgba(buf, 512, 288, OF_MON_HUD_THEME_YELLOW);
 		CHECK(buf[(144 * 512 + 256) * 4 + 3] == 0, "expected transparent center pixel on yellow visor");
 		CHECK(buf[(230 * 512 + 56) * 4 + 3] == 0, "expected radar area transparent on yellow visor");
 		CHECK(buf[(31 * 512 + 440) * 4 + 3] == 0, "expected shield area transparent on yellow visor");
-		for (x = 64; x <= 115; x++)
+		for (x = 54; x <= 115; x++)
 		{
 			const unsigned char *px = &buf[(144 * 512 + x) * 4];
 			if ((int)px[3] > max_yellow_a)

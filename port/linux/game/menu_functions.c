@@ -1360,7 +1360,7 @@ static void mcc_solo_list_update(struct widget_instance *list)
 
 static struct
 {
-	short kind, first, chosen;
+	short kind, first, chosen, map_count;
 } level_list;
 
 /* Handle Back explicitly: a failed handler would propagate B to the
@@ -1431,9 +1431,19 @@ static boolean level_list_initialize(struct widget_instance *list, short control
 {
 	struct player_profile profile;
 	short level;
+	boolean solo_cats = FALSE;
+	char const *const *names;
+	short last_used = 0;
 
 	mcc_maps_rescan();
 	custom_edition_maps_look_again();
+	level_list.map_count = ui_widget_port_multiplayer_maps(&names, &last_used);
+#ifdef OPENFORGE_BUILD
+	{
+		extern int g_forge_session_enabled;
+		solo_cats = g_forge_session_enabled != 0;
+	}
+#endif
 
 	if (!campaign_profile(controller, &profile))
 		return FALSE;
@@ -1445,9 +1455,11 @@ static boolean level_list_initialize(struct widget_instance *list, short control
 		level = 0;
 	campaign.shown_level = level;
 	/* MCC keeps its folder when the difficulty screen recreates this list. */
-	if (level_list.kind == MAP_KIND_MCC_SINGLEPLAYER)
+	if (level_list.kind == MAP_KIND_MCC_SINGLEPLAYER ||
+		(solo_cats && level_list.kind == MAP_KIND_MCC_MULTIPLAYER))
 	{
-		mcc_map_browser_open(&mcc_solo_browser, TRUE);
+		boolean is_campaign = level_list.kind == MAP_KIND_MCC_SINGLEPLAYER;
+		mcc_map_browser_open(&mcc_solo_browser, is_campaign);
 		mcc_browser_focus(list, &mcc_solo_browser, &mcc_solo_list.first, &mcc_solo_list.chosen);
 	}
 	else
@@ -1476,9 +1488,11 @@ static void level_list_update(struct widget_instance *list)
 		mcc_solo_list_update(list);
 		return;
 	}
-	count = map_kind_count(kind, 0);
+	count = map_kind_count(kind, level_list.map_count);
 	entry = map_kind_rows_update(list, &level_list.first, count,
-		kind == MAP_KIND_SINGLEPLAYER ? level_row_text : custom_campaign_map_text);
+		kind == MAP_KIND_SINGLEPLAYER ? level_row_text :
+		kind == MAP_KIND_MULTIPLAYER ? multiplayer_map_text :
+		kind == MAP_KIND_CUSTOM_SINGLEPLAYER ? custom_campaign_map_text : custom_multiplayer_map_text);
 	if (entry != NONE)
 		level_list.chosen = entry;
 	if (kind == MAP_KIND_SINGLEPLAYER)
@@ -1493,6 +1507,19 @@ static boolean level_choose(struct widget_instance *list)
 
 	level_list_update(list);
 	level = campaign.shown_level;
+	if (level_list.kind == MAP_KIND_MULTIPLAYER)
+	{
+		char const *const *names;
+		short last_used = 0;
+		short stock_count = xbox_multiplayer_map_count(level_list.map_count);
+
+		ui_widget_port_multiplayer_maps(&names, &last_used);
+		if (level_list.chosen < 0 || level_list.chosen >= stock_count || !names || !names[level_list.chosen])
+			return campaign_fail();
+		main_set_map_name(names[level_list.chosen]);
+		main_defer_map_map_change();
+		return TRUE;
+	}
 	if (level_list.kind != MAP_KIND_SINGLEPLAYER)
 	{
 		char const *map_name;
@@ -4184,6 +4211,13 @@ void pc_menu_map_selection_hit_bounds(struct widget_instance *widget, rectangle2
 		pc_menu_map_selection_active(list->parent))
 	{
 		boolean single_header = strcmp(list->name, "mp_map_select_list_2") != 0;
+#ifdef OPENFORGE_BUILD
+		{
+			extern int g_forge_session_enabled;
+			if (g_forge_session_enabled && !strcmp(list->name, "solo_level_select_list"))
+				single_header = FALSE;
+		}
+#endif
 
 		menu_map_selection_bounds(single_header, !single_header && map_selection_difficulty(FALSE), sibling_index(widget) - 1, bounds);
 	}
@@ -4200,11 +4234,18 @@ static boolean map_selection_change(struct widget_instance *screen, boolean cate
 {
 	boolean solo = !strcmp(screen->name, "solo_level_select_screen");
 	struct widget_instance *list = map_selection_list(screen, solo);
+	boolean solo_cats = FALSE;
 	short previous, kind;
 
 	if (gametype_selection_screen(screen))
 		return list && !category && gametype_selection_change(list, tab);
-	if (!list || map_selection_difficulty(solo) || (category && (solo || !map_list.hosting)))
+#ifdef OPENFORGE_BUILD
+	{
+		extern int g_forge_session_enabled;
+		solo_cats = g_forge_session_enabled != 0;
+	}
+#endif
+	if (!list || map_selection_difficulty(solo) || (category && ((solo && !solo_cats) || (!solo && !map_list.hosting))))
 		return FALSE;
 	previous = solo ? level_list.kind : map_list.kind;
 	kind = map_kind_tab(previous, category, tab);
@@ -4215,7 +4256,7 @@ static boolean map_selection_change(struct widget_instance *screen, boolean cate
 		level_list.kind = kind;
 		if (map_kind_mcc(kind))
 		{
-			mcc_map_browser_open(&mcc_solo_browser, TRUE);
+			mcc_map_browser_open(&mcc_solo_browser, kind == MAP_KIND_MCC_SINGLEPLAYER);
 			mcc_browser_focus(list, &mcc_solo_browser, &mcc_solo_list.first, &mcc_solo_list.chosen);
 		}
 		else
@@ -4249,11 +4290,18 @@ boolean pc_menu_map_selection_click(struct widget_instance *screen, short x, sho
 {
 	short category, tab;
 	boolean gametype, categories;
+	boolean solo_cats = FALSE;
 
 	if (!pc_menu_map_selection_active(screen))
 		return FALSE;
+#ifdef OPENFORGE_BUILD
+	{
+		extern int g_forge_session_enabled;
+		solo_cats = g_forge_session_enabled != 0;
+	}
+#endif
 	gametype = gametype_selection_screen(screen);
-	categories = !gametype && strcmp(screen->name, "solo_level_select_screen");
+	categories = !gametype && (strcmp(screen->name, "solo_level_select_screen") != 0 || solo_cats);
 	for (category = 0; category <= categories; category++)
 	{
 		for (tab = -1; tab <= (category ? 2 : 3); tab++)
@@ -4289,10 +4337,14 @@ static boolean map_selection_move(struct widget_instance *screen, short delta, b
 	else if (solo)
 	{
 		boolean mcc = map_kind_mcc(level_list.kind);
+		short mp_count = 0;
+#ifdef OPENFORGE_BUILD
+		mp_count = level_list.map_count;
+#endif
 
 		first = mcc ? &mcc_solo_list.first : &level_list.first;
 		chosen = mcc ? mcc_solo_list.chosen : level_list.chosen;
-		count = mcc ? mcc_solo_browser.count : map_kind_count(level_list.kind, 0);
+		count = mcc ? mcc_solo_browser.count : map_kind_count(level_list.kind, mp_count);
 	}
 	else if (map_kind_mcc(map_list.kind))
 	{
@@ -4397,7 +4449,7 @@ static void map_selection_description(struct map_selection_view *view)
 		long tag = tag_loaded('ustr', view->campaign ? "pc\\main_menu\\solo_level_select\\map_data" :
 			"pc\\main_menu\\multiplayer_type_select\\mp_map_select\\map_data");
 
-		if (view->solo && index >= 0 && index < NUMBER_OF_SINGLE_PLAYER_LEVELS)
+		if (view->solo && view->campaign && index >= 0 && index < NUMBER_OF_SINGLE_PLAYER_LEVELS)
 		{
 			memcpy(view->finished, campaign.levels[index].finished, sizeof(view->finished));
 			if (index == campaign.saved_level)
@@ -4441,6 +4493,14 @@ static void map_selection_draw_list(struct widget_instance *list, point2d offset
 
 	view.solo = solo;
 	view.campaign = map_kind_singleplayer(kind);
+	view.categories = !solo;
+#ifdef OPENFORGE_BUILD
+	{
+		extern int g_forge_session_enabled;
+		if (solo && g_forge_session_enabled)
+			view.categories = TRUE;
+	}
+#endif
 	view.hosting = !solo && map_list.hosting;
 	view.first = solo ? level_list.first : map_list.first;
 	view.format = kind == MAP_KIND_SINGLEPLAYER || kind == MAP_KIND_MULTIPLAYER ? P2P_MAP_XBOX : P2P_MAP_CE;

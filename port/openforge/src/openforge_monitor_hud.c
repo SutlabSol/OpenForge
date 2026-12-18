@@ -111,9 +111,9 @@ void openforge_monitor_hud_generate_rgba(
 	float core_r, core_g, core_b;
 	float haze_r, haze_g, haze_b;
 	float aspect;
-	float r_inner = 0.540f;
-	float r_outer = 0.590f;
-	float r_wash_end = 0.666f;
+	float r_inner = 0.600f;
+	float r_outer = 0.650f;
+	float r_wash_end = 0.704f;
 	float px_unit;
 	int x, y;
 

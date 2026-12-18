@@ -37,6 +37,7 @@ struct openforge_bake_light
 	float intensity;
 	float radius;
 	float cone_cos; /* Inner/outer cosine threshold for spotlight */
+	float source_radius; /* Physical emitter radius for soft shadow PCF (0 = hard, default 0.35) */
 	int cast_shadows;
 	char label[32];
 };
@@ -100,6 +101,21 @@ int openforge_lightmap_rebake_begin(
 	struct openforge_bake_light const *lights,
 	int light_count,
 	struct openforge_lightmap_grade const *grade);
+int openforge_lightmap_rebake_dirty_begin(
+	struct openforge_lightmap_rebake_opts const *opts,
+	struct openforge_bake_light const *lights,
+	int light_count,
+	struct openforge_lightmap_grade const *grade,
+	float const *dirty_center,
+	float dirty_radius);
+int openforge_lightmap_rebake_dirty_begin_ex(
+	struct openforge_lightmap_rebake_opts const *opts,
+	struct openforge_bake_light const *lights,
+	int light_count,
+	struct openforge_lightmap_grade const *grade,
+	float const *dirty_center,
+	float dirty_radius,
+	int silent);
 int openforge_lightmap_rebake_step(void);
 int openforge_lightmap_rebake_in_progress(void);
 void openforge_lightmap_draw_progress_hud(short win_x0, short win_y0, short win_x1, short win_y1, long font_index);

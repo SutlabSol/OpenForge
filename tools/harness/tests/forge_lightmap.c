@@ -277,6 +277,46 @@ int main(int argc, char **argv)
 		CHECK(of_decode_tri_indices(NULL, 6, 1, 16, 16, collect_tri_cb, &ctx) == 0, "NULL indices returns 0");
 		CHECK(of_decode_tri_indices(list, 0, 0, 16, 16, collect_tri_cb, &ctx) == 0, "zero index_count returns 0");
 	}
+	else CASE("bvh_tri_albedo_emissive")
+	{
+		struct of_bvh_tri tris[16];
+		struct of_bvh_node *nodes = NULL;
+		int tri_count = 0, node_count = 0;
+		int i, found_albedo = 0, found_emissive = 0;
+
+		/* Populate triangles with alternating reflective albedo and negative-RGB emissive payloads */
+		for (i = 0; i < 12; i++)
+		{
+			float x = (float)(11 - i) * 3.0f;
+			int idx = tri_count;
+			add_tri(tris, &tri_count, x, 0.0f, 0.0f, x + 1.0f, 0.0f, 0.0f, x + 0.5f, 1.0f, 0.5f);
+			if (i & 1)
+			{
+				tris[idx].v0[3] = -1.5f;
+				tris[idx].e1[3] = -0.75f;
+				tris[idx].e2[3] = -0.25f;
+			}
+			else
+			{
+				tris[idx].v0[3] = 0.85f;
+				tris[idx].e1[3] = 0.25f;
+				tris[idx].e2[3] = 0.20f;
+			}
+		}
+
+		CHECK(of_bvh_build(tris, tri_count, &nodes, &node_count) == 1 && nodes && node_count > 1,
+			"BVH built cleanly with payload triangles");
+		for (i = 0; i < tri_count; i++)
+		{
+			if (fabsf(tris[i].v0[3] + 1.5f) < 1e-5f && fabsf(tris[i].e1[3] + 0.75f) < 1e-5f && fabsf(tris[i].e2[3] + 0.25f) < 1e-5f)
+				found_emissive++;
+			if (fabsf(tris[i].v0[3] - 0.85f) < 1e-5f && fabsf(tris[i].e1[3] - 0.25f) < 1e-5f && fabsf(tris[i].e2[3] - 0.20f) < 1e-5f)
+				found_albedo++;
+		}
+		CHECK(found_emissive == 6 && found_albedo == 6,
+			"of_bvh_build must preserve per-triangle .w albedo and negative-RGB emissive payloads across reordering");
+		free(nodes);
+	}
 	else
 	{
 		return 2;

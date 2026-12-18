@@ -28,7 +28,7 @@ void ui_widget_port_editor_target(struct widget_instance *widget, rectangle2d co
 
 struct map_selection_view
 {
-	boolean solo, campaign, hosting, gametype;
+	boolean solo, campaign, categories, hosting, gametype;
 	boolean editor, locked;
 	struct widget_instance *controls[10];
 	wchar_t const *values[10];

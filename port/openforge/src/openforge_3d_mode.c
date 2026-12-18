@@ -12837,8 +12837,10 @@ void forge_3d_update(float dt)
 				 g_forge.mode == _forge_mode_3d_monitor &&
 				 s_grab_bake_light >= 0)
 		{
-			forge_set_status("Placed Bake Light #%d", s_grab_bake_light + 1);
+			int released_idx = s_grab_bake_light;
+			forge_set_status("Placed Bake Light #%d", released_idx + 1);
 			s_grab_bake_light = -1;
+			openforge_env_on_bake_light_moved(released_idx);
 		}
 		else if (cur_esc && !prev_esc &&
 				 modal_before_hotkeys == _forge_modal_none &&
@@ -14335,7 +14337,9 @@ void forge_3d_update(float dt)
 
 	if (g_forge.mode == _forge_mode_3d_monitor)
 	{
-		float boost = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) ? 2.5f : 1.0f;
+		int bake_light_held = (g_forge.active_modal == _forge_modal_none && s_grab_bake_light >= 0) ? 1 : 0;
+		int bake_light_edit_hold = (bake_light_held && ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)) ? 1 : 0;
+		float boost = (((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) && !bake_light_edit_hold) ? 2.5f : 1.0f;
 		/* (and the map's MONITOR SPEED: a big map's flown faster) */
 		float spd = g_forge.cam_speed * g_forge.controller_fly_speed * boost * dt * forge_map_settings_monitor_speed();
 		float dyaw = 0.0f, dpitch = 0.0f;
@@ -14571,12 +14575,12 @@ void forge_3d_update(float dt)
 					  GetAsyncKeyState('3') | GetAsyncKeyState('4') | GetAsyncKeyState('5') |
 					  GetAsyncKeyState('6') | GetAsyncKeyState('7') | GetAsyncKeyState('8') |
 					  GetAsyncKeyState('9')) & 0x8000));
-				if ((GetAsyncKeyState(VK_SPACE) & 0x8000) || (!rot_holding && !ghost_blocking_qe && !nudge_lock && (GetAsyncKeyState('E') & 0x8000)) ||
+				if ((GetAsyncKeyState(VK_SPACE) & 0x8000) || (!rot_holding && !ghost_blocking_qe && !nudge_lock && !bake_light_edit_hold && (GetAsyncKeyState('E') & 0x8000)) ||
 					(g_forge.active_modal == _forge_modal_none && !nudge_lock && forge_gp_button_down(FORGE_GP_RB)))
 				{
 					move_dz += spd;
 				}
-				if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) && !ctrl_shortcut) || (!rot_holding && !ghost_blocking_qe && !nudge_lock && (GetAsyncKeyState('Q') & 0x8000)) ||
+				if (((GetAsyncKeyState(VK_CONTROL) & 0x8000) && !ctrl_shortcut && !bake_light_held) || (!rot_holding && !ghost_blocking_qe && !nudge_lock && !bake_light_edit_hold && (GetAsyncKeyState('Q') & 0x8000)) ||
 					(g_forge.active_modal == _forge_modal_none && !nudge_lock && forge_gp_button_down(FORGE_GP_LB)))
 				{
 					move_dz -= spd;
@@ -15633,8 +15637,10 @@ void forge_3d_update(float dt)
 				}
 				else if (s_grab_bake_light >= 0)
 				{
-					forge_set_status("Placed Bake Light #%d", s_grab_bake_light + 1);
+					int released_idx = s_grab_bake_light;
+					forge_set_status("Placed Bake Light #%d", released_idx + 1);
 					s_grab_bake_light = -1;
+					openforge_env_on_bake_light_moved(released_idx);
 				}
 				else if (s_grab_mpick.kind != OF_MPICK_NONE)
 				{
@@ -15743,9 +15749,10 @@ void forge_3d_update(float dt)
 								float lz = lpos[2] - g_forge.cam_z;
 								s_grab_light_dist = (float)sqrt((double)(lx * lx + ly * ly + lz * lz));
 								if (s_grab_light_dist < 1.5f) s_grab_light_dist = 1.5f;
-								if (s_grab_light_dist > 26.0f) s_grab_light_dist = 26.0f;
+								if (s_grab_light_dist > 36.0f) s_grab_light_dist = 36.0f;
 							}
-							forge_set_status("Holding Bake Light #%d (Scroll Radius, [Q/E] Intensity, [V] Aim Spot, [LMB] Place)", bl + 1);
+							openforge_env_on_bake_light_grab_begin(bl);
+							forge_set_status("Holding Bake Light #%d (Scroll Dist, Shift+Scroll Radius, Shift+Q/E Intensity, Ctrl+Scroll Cone, [V] Aim, [LMB] Place)", bl + 1);
 						}
 					}
 				}
@@ -15756,21 +15763,31 @@ void forge_3d_update(float dt)
 				int q_hold = (GetAsyncKeyState('Q') & 0x8000) != 0;
 				int e_hold = (GetAsyncKeyState('E') & 0x8000) != 0;
 				int v_hold = (GetAsyncKeyState('V') & 0x8000) != 0;
-				float lnx = g_forge.cam_x + fwd.i * s_grab_light_dist;
-				float lny = g_forge.cam_y + fwd.j * s_grab_light_dist;
-				float lnz = g_forge.cam_z + fwd.k * s_grab_light_dist;
+				int shift_hold = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+				int ctrl_hold = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+				float d_rad, d_int, d_cone;
+				float lnx, lny, lnz;
 				float dir_v[3];
 				dir_v[0] = fwd.i; dir_v[1] = fwd.j; dir_v[2] = fwd.k;
 				platform_scoreboard_scroll(1, &cw, NULL);
-				openforge_env_move_bake_light(s_grab_bake_light, lnx, lny, lnz);
-				if (cw != 0 || q_hold || e_hold || v_hold)
+				if (cw != 0 && !shift_hold && !ctrl_hold)
 				{
-					openforge_env_adjust_bake_light(s_grab_bake_light,
-						(float)cw * 0.75f,
-						(e_hold ? 1.5f : q_hold ? -1.5f : 0.0f) * dt,
-						0.0f,
-						v_hold ? dir_v : NULL);
+					s_grab_light_dist += (float)cw * 1.0f;
+					if (s_grab_light_dist < 1.5f) s_grab_light_dist = 1.5f;
+					if (s_grab_light_dist > 36.0f) s_grab_light_dist = 36.0f;
 				}
+				lnx = g_forge.cam_x + fwd.i * s_grab_light_dist;
+				lny = g_forge.cam_y + fwd.j * s_grab_light_dist;
+				lnz = g_forge.cam_z + fwd.k * s_grab_light_dist;
+				openforge_env_move_bake_light(s_grab_bake_light, lnx, lny, lnz);
+				d_rad = (shift_hold && cw != 0) ? (float)cw * 1.0f : 0.0f;
+				d_int = (shift_hold && (e_hold || q_hold)) ? ((e_hold ? 1.5f : -1.5f) * dt) : 0.0f;
+				d_cone = (ctrl_hold && cw != 0) ? (-(float)cw * 0.04f) : 0.0f;
+				if (d_rad != 0.0f || d_int != 0.0f || d_cone != 0.0f || v_hold)
+				{
+					openforge_env_adjust_bake_light(s_grab_bake_light, d_rad, d_int, d_cone, v_hold ? dir_v : NULL);
+				}
+				openforge_env_on_bake_light_dragging(s_grab_bake_light);
 			}
 			if (s_grab_mpick.kind != OF_MPICK_NONE && g_forge.active_modal == _forge_modal_none)
 			{
@@ -16267,7 +16284,8 @@ void forge_3d_update(float dt)
 		else
 		{
 			g_forge.snap_point_locked = 0;
-			platform_scoreboard_scroll(0, NULL, NULL);
+			if (s_grab_bake_light < 0 && s_grab_mpick.kind == OF_MPICK_NONE)
+				platform_scoreboard_scroll(0, NULL, NULL);
 		}
 
 		/* Delete Grabbed Object / Weld Group / Hovered Object (or Mission Trigger Zone / Marker) */
@@ -17304,12 +17322,29 @@ void forge_3d_draw_hud(
 				{
 					char line1[160];
 					char line2[160];
-					snprintf(line1, sizeof(line1),
-						"%s PLACE LIGHT #%d  [SCROLL] RADIUS  [Q/E] INTENSITY",
-						p_click, s_grab_bake_light + 1);
-					snprintf(line2, sizeof(line2),
-						"[V] AIM DIRECTION  %s FINISH",
-						p_cancel);
+					float rad = 22.0f, inten = 1.0f;
+					int is_spot = 0;
+					float cone_cos = openforge_env_bake_light_cone_cos(s_grab_bake_light);
+					openforge_env_bake_light_info(s_grab_bake_light, NULL, &rad, &inten, &is_spot);
+					if (is_spot)
+					{
+						float cc = (cone_cos < 0.05f) ? 0.05f : ((cone_cos > 0.999f) ? 0.999f : cone_cos);
+						int cone_deg = (int)((float)acos((double)cc) * 57.2957795f + 0.5f);
+						snprintf(line1, sizeof(line1),
+							"%s PLACE SPOT #%d  DIST %.0fM  RAD %.0f  INT %.2f  CONE %d DEG",
+							p_click, s_grab_bake_light + 1, s_grab_light_dist, rad, inten, cone_deg);
+						snprintf(line2, sizeof(line2),
+							"[SCROLL] DIST  [SHIFT+SCROLL] RAD  [SHIFT+Q/E] INT  [CTRL+SCROLL] CONE  [V] AIM");
+					}
+					else
+					{
+						snprintf(line1, sizeof(line1),
+							"%s PLACE LIGHT #%d  DIST %.0fM  RAD %.0f  INT %.2f",
+							p_click, s_grab_bake_light + 1, s_grab_light_dist, rad, inten);
+						snprintf(line2, sizeof(line2),
+							"[SCROLL] DIST  [SHIFT+SCROLL] RADIUS  [SHIFT+Q/E] INTENSITY  %s FINISH",
+							p_cancel);
+					}
 					draw_sized_bottom_pill_bar(
 						font_index, window_x0, window_x1, (short)(window_y1 - 2),
 						line1, line2, 0, _forge_ui_area_bottom_bar, 0xFF2896FFu, &bar_top_y);

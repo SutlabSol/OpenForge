@@ -33,6 +33,7 @@
 #include "openforge_ui_panels.h"
 #include "openforge_cache_builder.h"
 #include "openforge_env_studio.h"
+#include "openforge_lightmap_gpu.h"
 
 extern unsigned long tag_get_group_tag(long tag_index);
 extern void openforge_ui_draw_str_box(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
@@ -280,6 +281,20 @@ static struct
 	uint32_t last_wthr_hash;
 } s_cap;
 
+static struct
+{
+	int light_idx;
+	int moved;
+	float last_pos[3];
+	float last_dir[3];
+	float last_radius;
+	float last_intensity;
+	float last_cone;
+	float union_min[3];
+	float union_max[3];
+	double last_preview_ms;
+} s_bake_drag = { -1 };
+
 static char const *const s_snow_senv_presets[] = {
 	"levels\\b40\\shaders\\b40_cliff_snow",
 	"levels\\b40\\shaders\\b40_cliff_wall",
@@ -497,6 +512,9 @@ static void ev_set_defaults_only(void)
 
 void openforge_env_reset(void)
 {
+	s_bake_drag.light_idx = -1;
+	s_bake_drag.moved = 0;
+	s_bake_drag.last_preview_ms = 0.0;
 	if (s_cap.captured_level)
 	{
 		s_env = s_cap.stock_seed;
@@ -523,6 +541,9 @@ void openforge_env_level_reset(void)
 	ev_set_defaults_only();
 	memset(&s_env_ui, 0, sizeof(s_env_ui));
 	memset(&s_cap, 0, sizeof(s_cap));
+	s_bake_drag.light_idx = -1;
+	s_bake_drag.moved = 0;
+	s_bake_drag.last_preview_ms = 0.0;
 	s_cap.rain_cap_idx = NONE;
 	s_cap.orig_sky_idx = NONE;
 	s_cap.last_applied_sky_idx = NONE;
@@ -1784,7 +1805,7 @@ void openforge_env_render_3d(void)
 			vy[1] = dir_n[2]*ux[0] - dir_n[0]*ux[2];
 			vy[2] = dir_n[0]*ux[1] - dir_n[1]*ux[0];
 
-			cos_a = lt->cone_cos > 0.05f && lt->cone_cos < 0.99f ? lt->cone_cos : 0.75f;
+			cos_a = lt->cone_cos > 0.05f && lt->cone_cos < 0.99f ? lt->cone_cos : 0.72f;
 			sin_a = sqrtf(1.0f - cos_a * cos_a);
 			cone_len = rr * 0.65f;
 			half_rad = cone_len * (sin_a / cos_a);
@@ -1795,21 +1816,47 @@ void openforge_env_render_3d(void)
 			b[2] = lt->pos[2] + dir_n[2] * cone_len;
 			openforge_draw_world_line(lt->pos, b, 0, 1.8f);
 
-			for (seg = 0; seg < 8; seg++)
 			{
-				float a0 = ((float)seg / 8.0f) * 6.2831853f;
-				float a1 = ((float)(seg + 1) / 8.0f) * 6.2831853f;
-				float p0[3], p1[3];
-				int col = (g_forge.active_modal == _forge_modal_env_studio && s_env_ui.tab == OPENFORGE_ENV_TAB_LIGHTMAPS && i == s_env_ui.sel_light) ? 1 : 0;
-				p0[0] = b[0] + (ux[0] * cosf(a0) + vy[0] * sinf(a0)) * half_rad;
-				p0[1] = b[1] + (ux[1] * cosf(a0) + vy[1] * sinf(a0)) * half_rad;
-				p0[2] = b[2] + (ux[2] * cosf(a0) + vy[2] * sinf(a0)) * half_rad;
-				p1[0] = b[0] + (ux[0] * cosf(a1) + vy[0] * sinf(a1)) * half_rad;
-				p1[1] = b[1] + (ux[1] * cosf(a1) + vy[1] * sinf(a1)) * half_rad;
-				p1[2] = b[2] + (ux[2] * cosf(a1) + vy[2] * sinf(a1)) * half_rad;
-				openforge_draw_world_line(lt->pos, p0, col, 1.15f);
-				openforge_draw_world_line(p0, p1, col, 1.15f);
+				float in_cos = cos_a + (1.0f - cos_a) * 0.35f;
+				float in_rad = cone_len * (sqrtf(1.0f - in_cos * in_cos) / in_cos);
+				if (in_rad > half_rad * 0.85f) in_rad = half_rad * 0.85f;
+				for (seg = 0; seg < 8; seg++)
+				{
+					float a0 = ((float)seg / 8.0f) * 6.2831853f;
+					float a1 = ((float)(seg + 1) / 8.0f) * 6.2831853f;
+					float p0[3], p1[3], q0[3], q1[3];
+					int col = (g_forge.active_modal == _forge_modal_env_studio && s_env_ui.tab == OPENFORGE_ENV_TAB_LIGHTMAPS && i == s_env_ui.sel_light) ? 1 : 0;
+					p0[0] = b[0] + (ux[0] * cosf(a0) + vy[0] * sinf(a0)) * half_rad;
+					p0[1] = b[1] + (ux[1] * cosf(a0) + vy[1] * sinf(a0)) * half_rad;
+					p0[2] = b[2] + (ux[2] * cosf(a0) + vy[2] * sinf(a0)) * half_rad;
+					p1[0] = b[0] + (ux[0] * cosf(a1) + vy[0] * sinf(a1)) * half_rad;
+					p1[1] = b[1] + (ux[1] * cosf(a1) + vy[1] * sinf(a1)) * half_rad;
+					p1[2] = b[2] + (ux[2] * cosf(a1) + vy[2] * sinf(a1)) * half_rad;
+					openforge_draw_world_line(lt->pos, p0, col, 1.15f);
+					openforge_draw_world_line(p0, p1, col, 1.15f);
+					q0[0] = b[0] + (ux[0] * cosf(a0) + vy[0] * sinf(a0)) * in_rad;
+					q0[1] = b[1] + (ux[1] * cosf(a0) + vy[1] * sinf(a0)) * in_rad;
+					q0[2] = b[2] + (ux[2] * cosf(a0) + vy[2] * sinf(a0)) * in_rad;
+					q1[0] = b[0] + (ux[0] * cosf(a1) + vy[0] * sinf(a1)) * in_rad;
+					q1[1] = b[1] + (ux[1] * cosf(a1) + vy[1] * sinf(a1)) * in_rad;
+					q1[2] = b[2] + (ux[2] * cosf(a1) + vy[2] * sinf(a1)) * in_rad;
+					openforge_draw_world_line(q0, q1, 1, 1.0f);
+				}
 			}
+		}
+		else if (lt->type == OPENFORGE_LIGHT_DIRECTIONAL)
+		{
+			float dir_n[3], len_d;
+			int col = (g_forge.active_modal == _forge_modal_env_studio && s_env_ui.tab == OPENFORGE_ENV_TAB_LIGHTMAPS && i == s_env_ui.sel_light) ? 1 : 0;
+			dir_n[0] = lt->dir[0]; dir_n[1] = lt->dir[1]; dir_n[2] = lt->dir[2];
+			len_d = sqrtf(dir_n[0]*dir_n[0] + dir_n[1]*dir_n[1] + dir_n[2]*dir_n[2]);
+			if (len_d < 0.001f) { dir_n[0] = 0.0f; dir_n[1] = 0.0f; dir_n[2] = -1.0f; }
+			else { dir_n[0] /= len_d; dir_n[1] /= len_d; dir_n[2] /= len_d; }
+			b[0] = lt->pos[0] + dir_n[0] * 4.5f;
+			b[1] = lt->pos[1] + dir_n[1] * 4.5f;
+			b[2] = lt->pos[2] + dir_n[2] * 4.5f;
+			openforge_draw_world_line(lt->pos, b, col, 2.0f);
+			openforge_draw_world_diamond(b, 0.25f, col);
 		}
 		else
 		{
@@ -1870,13 +1917,117 @@ static int ev_tab_row_count(int tab)
 	case OPENFORGE_ENV_TAB_SKY: return 10;
 	case OPENFORGE_ENV_TAB_FOG: return 11;
 	case OPENFORGE_ENV_TAB_SUN: return 13;
-	case OPENFORGE_ENV_TAB_LIGHTMAPS: return s_env_ui.lmap_submode ? 9 : 13;
+	case OPENFORGE_ENV_TAB_LIGHTMAPS: return s_env_ui.lmap_submode ? 9 : 22;
 	case OPENFORGE_ENV_TAB_SOUND: return 7;
 	case OPENFORGE_ENV_TAB_WEATHER: return 10;
 	case OPENFORGE_ENV_TAB_MATERIALS:
 		return 7 + (s_cap.mat_cap_count > 0 ? s_cap.mat_cap_count : 3);
 	default: return 1;
 	}
+}
+
+struct ev_light_color_preset
+{
+	char const *name;
+	float r, g, b;
+};
+
+static struct ev_light_color_preset const s_light_color_presets[] = {
+	{ "WARM WHITE",      1.00f, 0.88f, 0.72f },
+	{ "COOL WHITE",      0.86f, 0.93f, 1.00f },
+	{ "DAYLIGHT",        1.00f, 0.97f, 0.92f },
+	{ "AMBER SODIUM",    1.00f, 0.68f, 0.25f },
+	{ "RED ALERT",       1.00f, 0.22f, 0.16f },
+	{ "CYAN FORERUNNER", 0.30f, 0.85f, 1.00f },
+	{ "COVENANT PURPLE", 0.76f, 0.38f, 1.00f },
+	{ "EMERALD",         0.28f, 1.00f, 0.48f },
+	{ "TUNGSTEN",        1.00f, 0.76f, 0.46f },
+};
+
+static int ev_light_color_preset_index(struct openforge_bake_light const *lt)
+{
+	int best = 0;
+	float best_d2 = 999.0f;
+	int i, n = (int)(sizeof(s_light_color_presets) / sizeof(s_light_color_presets[0]));
+	for (i = 0; i < n; i++)
+	{
+		float dr = lt->color[0] - s_light_color_presets[i].r;
+		float dg = lt->color[1] - s_light_color_presets[i].g;
+		float db = lt->color[2] - s_light_color_presets[i].b;
+		float d2 = dr * dr + dg * dg + db * db;
+		if (d2 < best_d2) { best_d2 = d2; best = i; }
+	}
+	return best;
+}
+
+static void ev_ensure_sky_rad_loaded(void)
+{
+	struct scenario *scnr;
+	long sky_idx = NONE;
+	struct openforge_sky_radiosity sr;
+
+	if (s_env.rebake.use_sky_radiosity && s_env.rebake.sky_rad.valid)
+		return;
+	scnr = global_scenario_try_and_get();
+	if (!scnr)
+		return;
+	sky_idx = forge_map_settings_tag(_forge_map_kind_sky, 0);
+	if (sky_idx == NONE && scnr->sky_references.count > 0)
+	{
+		struct tag_reference *sref = TAG_BLOCK_GET_ELEMENT(&scnr->sky_references, 0, struct tag_reference);
+		if (sref) sky_idx = sref->index;
+	}
+	if (sky_idx != NONE && openforge_lightmap_extract_sky_radiosity_live(sky_idx, &sr))
+		openforge_lightmap_apply_sky_radiosity_to_opts(&sr, &s_env.rebake);
+}
+
+static void ev_trigger_light_rebake(int dirty_light_idx, float const *old_pos, float old_radius)
+{
+	struct openforge_lightmap_grade eff;
+	ev_ensure_sky_rad_loaded();
+	s_env.rebake.active = 1;
+	if (s_env.rebake.blend <= 0.01f)
+		s_env.rebake.blend = 1.0f;
+	ev_build_effective_grade(&eff);
+
+	if (dirty_light_idx >= 0 && dirty_light_idx < OPENFORGE_MAX_BAKE_LIGHTS &&
+		s_env.lights[dirty_light_idx].type != OPENFORGE_LIGHT_DIRECTIONAL &&
+		openforge_lightmap_baked_page_count() > 0 &&
+		!s_env.rebake.force_cpu && openforge_lightmap_gpu_is_ready())
+	{
+		struct openforge_bake_light const *lt = &s_env.lights[dirty_light_idx];
+		float dc[3];
+		float dr;
+		if (old_pos && old_radius > 0.1f && lt->active)
+		{
+			float dx = lt->pos[0] - old_pos[0];
+			float dy = lt->pos[1] - old_pos[1];
+			float dz = lt->pos[2] - old_pos[2];
+			float half_d = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz);
+			float rmax = (lt->radius > old_radius) ? lt->radius : old_radius;
+			dc[0] = 0.5f * (lt->pos[0] + old_pos[0]);
+			dc[1] = 0.5f * (lt->pos[1] + old_pos[1]);
+			dc[2] = 0.5f * (lt->pos[2] + old_pos[2]);
+			dr = half_d + rmax;
+		}
+		else
+		{
+			dc[0] = lt->pos[0]; dc[1] = lt->pos[1]; dc[2] = lt->pos[2];
+			dr = (lt->radius > old_radius) ? lt->radius : old_radius;
+		}
+		if (openforge_lightmap_rebake_dirty_begin(&s_env.rebake, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff, dc, dr))
+			return;
+	}
+
+	if (!openforge_lightmap_rebake_begin(&s_env.rebake, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff))
+		openforge_lightmap_rebake_live(&s_env.rebake, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff);
+}
+
+static void ev_auto_rebake_light(int dirty_light_idx, float const *old_pos, float old_radius)
+{
+	if (!s_env.auto_relightmap_on_sky || s_env.rebake.force_cpu || !openforge_lightmap_gpu_is_ready())
+		return;
+	ev_trigger_light_rebake(dirty_light_idx, old_pos, old_radius);
 }
 
 static void ev_add_light_at_camera(int type)
@@ -1903,12 +2054,22 @@ static void ev_add_light_at_camera(int type)
 			lt->color[0] = 1.0f;
 			lt->color[1] = 0.88f;
 			lt->color[2] = 0.72f;
-			lt->intensity = 1.25f;
+			lt->intensity = (type == OPENFORGE_LIGHT_SPOT) ? 1.85f : 1.35f;
 			lt->radius = 22.0f;
-			lt->cone_cos = 0.65f;
+			lt->cone_cos = 0.72f;
+			lt->source_radius = 0.35f;
 			lt->cast_shadows = 1;
-			snprintf(lt->label, sizeof(lt->label), type == OPENFORGE_LIGHT_SPOT ? "Spot_%02d" : "Point_%02d", i + 1);
-			forge_set_status("Added Bake %s at camera (%d total)", type == OPENFORGE_LIGHT_SPOT ? "Spotlight" : "Point Light", i + 1);
+			s_env_ui.sel_light = i;
+			snprintf(lt->label, sizeof(lt->label),
+				type == OPENFORGE_LIGHT_SPOT ? "Spot_%02d" :
+				(type == OPENFORGE_LIGHT_DIRECTIONAL ? "Dir_%02d" : "Point_%02d"), i + 1);
+			ev_auto_rebake_light(i, NULL, lt->radius);
+			forge_set_status("Added Bake %s #%d at camera%s",
+				type == OPENFORGE_LIGHT_SPOT ? "Spotlight" :
+				(type == OPENFORGE_LIGHT_DIRECTIONAL ? "Directional" : "Point Light"),
+				i + 1,
+				(!s_env.rebake.force_cpu && openforge_lightmap_gpu_is_ready() && s_env.auto_relightmap_on_sky)
+					? " (Rebaking...)" : " ([ENTER] Rebake Lightmaps)");
 			return;
 		}
 	}
@@ -2008,13 +2169,27 @@ static int ev_rebake_from_active_sky_ex(int force_full_blend)
 			if (sref) sky_idx = sref->index;
 		}
 	}
-	if (sky_idx == NONE || !openforge_lightmap_extract_sky_radiosity_live(sky_idx, &sr))
-		return 0;
-
-	s_last_relight_sky_tag = sky_idx;
-	s_last_relight_bsp = (long)global_structure_bsp_index;
-
-	openforge_lightmap_apply_sky_radiosity_to_opts(&sr, &s_env.rebake);
+	if (sky_idx != NONE && openforge_lightmap_extract_sky_radiosity_live(sky_idx, &sr))
+	{
+		s_last_relight_sky_tag = sky_idx;
+		s_last_relight_bsp = (long)global_structure_bsp_index;
+		openforge_lightmap_apply_sky_radiosity_to_opts(&sr, &s_env.rebake);
+	}
+	else
+	{
+		s_env.rebake.use_sky_radiosity = 0;
+		memset(&sr, 0, sizeof(sr));
+		sr.primary_color[0] = s_env.sun_tint[0];
+		sr.primary_color[1] = s_env.sun_tint[1];
+		sr.primary_color[2] = s_env.sun_tint[2];
+		sr.primary_power = s_env.sun_intensity;
+		sr.primary_azimuth_deg = s_env.sun_azimuth_deg;
+		sr.primary_elevation_deg = s_env.sun_elevation_deg;
+		sr.outdoor_ambient_color[0] = s_env.ambient_color[0];
+		sr.outdoor_ambient_color[1] = s_env.ambient_color[1];
+		sr.outdoor_ambient_color[2] = s_env.ambient_color[2];
+		sr.outdoor_ambient_power = 0.65f;
+	}
 	s_env.rebake.active = 1;
 	if (force_full_blend || s_env.rebake.blend <= 0.01f)
 		s_env.rebake.blend = 1.0f;
@@ -2457,7 +2632,15 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 			int i;
 			for (i = OPENFORGE_MAX_BAKE_LIGHTS - 1; i >= 0; i--)
 			{
-				if (s_env.lights[i].active) { s_env.lights[i].active = 0; forge_set_status("Removed last Bake Light"); break; }
+				if (s_env.lights[i].active)
+				{
+					float op[3] = { s_env.lights[i].pos[0], s_env.lights[i].pos[1], s_env.lights[i].pos[2] };
+					float orad = s_env.lights[i].radius;
+					s_env.lights[i].active = 0;
+					ev_auto_rebake_light(i, op, orad);
+					forge_set_status("Removed Bake Light #%d", i + 1);
+					break;
+				}
 			}
 		}
 		break;
@@ -2470,7 +2653,9 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 		}
 		else if (s_env_ui.lmap_submode == 0)
 		{
+			struct openforge_bake_light *lt;
 			if (s_env_ui.sel_light < 0 || s_env_ui.sel_light >= OPENFORGE_MAX_BAKE_LIGHTS) s_env_ui.sel_light = 0;
+			lt = &s_env.lights[s_env_ui.sel_light];
 			if (*cur == 1 && (left || right || enter))
 			{
 				s_env.rebake.force_cpu = !s_env.rebake.force_cpu;
@@ -2481,8 +2666,7 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 			}
 			else if (*cur == 3 && enter)
 			{
-				if (!openforge_env_rebake_from_active_sky())
-					forge_set_status("No active sky tag to extract radiosity from");
+				ev_rebake_from_active_sky_ex(0);
 				return;
 			}
 			else if (*cur == 4 && (left || right || enter))
@@ -2491,38 +2675,51 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 			}
 			else if (*cur == 5 && (left || right))
 			{
-				s_env.rebake.sky_ao_strength = ev_clampf(s_env.rebake.sky_ao_strength + dir * 0.05f, 0.0f, 1.0f);
+				s_env.rebake.bounce_strength = ev_clampf(s_env.rebake.bounce_strength + dir * 0.05f, 0.0f, 1.0f);
 			}
 			else if (*cur == 6 && (left || right))
 			{
-				s_env.rebake.keep_interior_lamps = ev_clampf(s_env.rebake.keep_interior_lamps + dir * 0.05f, 0.0f, 1.0f);
+				s_env.rebake.sky_ao_strength = ev_clampf(s_env.rebake.sky_ao_strength + dir * 0.05f, 0.0f, 1.0f);
 			}
 			else if (*cur == 7 && (left || right))
+			{
+				s_env.rebake.keep_interior_lamps = ev_clampf(s_env.rebake.keep_interior_lamps + dir * 0.05f, 0.0f, 1.0f);
+			}
+			else if (*cur == 8 && (left || right))
 			{
 				int dil = s_env.rebake.uv_dilation_px + (int)dir;
 				if (dil < 0) dil = 0;
 				if (dil > 12) dil = 12;
 				s_env.rebake.uv_dilation_px = dil;
 			}
-			else if (*cur == 8 && (left || right || enter))
+			else if (*cur == 9 && (left || right || enter))
 			{
-				int dn = (s_env.rebake.denoise_passes + (left ? 2 : 1)) % 3;
+				int dn = (s_env.rebake.denoise_passes + (left ? 3 : 1)) % 4;
 				s_env.rebake.denoise_passes = dn;
 			}
-			else if (*cur == 9 && (left || right))
+			else if (*cur == 10 && (left || right))
 			{
 				s_env.rebake.blend = ev_clampf(s_env.rebake.blend + dir * 0.05f, 0.0f, 1.0f);
 			}
-			else if (*cur == 10)
+			else if (*cur == 11 && enter)
+			{
+				ev_add_light_at_camera(OPENFORGE_LIGHT_SPOT);
+				return;
+			}
+			else if (*cur == 12 && enter)
+			{
+				ev_add_light_at_camera(OPENFORGE_LIGHT_POINT);
+				return;
+			}
+			else if (*cur == 13)
 			{
 				if (enter)
 				{
-					if (!s_env.lights[s_env_ui.sel_light].active)
-						ev_add_light_at_camera(OPENFORGE_LIGHT_POINT);
+					if (!lt->active) ev_add_light_at_camera(OPENFORGE_LIGHT_SPOT);
 					else
 					{
-						s_env.lights[s_env_ui.sel_light].type =
-							(s_env.lights[s_env_ui.sel_light].type == OPENFORGE_LIGHT_POINT) ? OPENFORGE_LIGHT_SPOT : OPENFORGE_LIGHT_POINT;
+						lt->type = (lt->type + 1) % 3;
+						ev_auto_rebake_light(s_env_ui.sel_light, NULL, lt->radius);
 					}
 				}
 				else if (left || right)
@@ -2530,21 +2727,77 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 					s_env_ui.sel_light = (s_env_ui.sel_light + (int)dir + OPENFORGE_MAX_BAKE_LIGHTS) % OPENFORGE_MAX_BAKE_LIGHTS;
 				}
 			}
-			else if (*cur == 11)
+			else if (*cur == 14 && lt->active)
 			{
-				struct openforge_bake_light *lt = &s_env.lights[s_env_ui.sel_light];
-				if (enter)
+				int n = (int)(sizeof(s_light_color_presets) / sizeof(s_light_color_presets[0]));
+				int idx = enter ? 0 : ((ev_light_color_preset_index(lt) + (int)dir + n) % n);
+				if (enter || left || right)
 				{
-					if (!lt->active) ev_add_light_at_camera(OPENFORGE_LIGHT_SPOT);
-					else { lt->active = 0; forge_set_status("Removed Bake Light #%d", s_env_ui.sel_light + 1); }
-				}
-				else if ((left || right) && lt->active)
-				{
-					lt->radius = ev_clampf(lt->radius + dir * 2.0f, 2.0f, 120.0f);
-					lt->intensity = ev_clampf(lt->intensity + dir * 0.08f, 0.1f, 5.0f);
+					lt->color[0] = s_light_color_presets[idx].r;
+					lt->color[1] = s_light_color_presets[idx].g;
+					lt->color[2] = s_light_color_presets[idx].b;
+					ev_auto_rebake_light(s_env_ui.sel_light, NULL, lt->radius);
 				}
 			}
-			else if (*cur == 12 && enter)
+			else if (*cur == 15 && lt->active && (left || right))
+			{
+				lt->intensity = ev_clampf(lt->intensity + dir * 0.15f, 0.10f, 8.0f);
+				ev_auto_rebake_light(s_env_ui.sel_light, NULL, lt->radius);
+			}
+			else if (*cur == 16 && lt->active && (left || right))
+			{
+				float old_r = lt->radius;
+				lt->radius = ev_clampf(lt->radius + dir * 2.0f, 2.0f, 120.0f);
+				ev_auto_rebake_light(s_env_ui.sel_light, lt->pos, old_r);
+			}
+			else if (*cur == 17 && lt->active && (left || right))
+			{
+				float c = ev_clampf(lt->cone_cos, 0.17f, 0.98f);
+				float deg = acosf(c) * (180.0f / 3.14159265f);
+				deg = ev_clampf(deg + dir * 3.0f, 12.0f, 80.0f);
+				lt->cone_cos = cosf(deg * (3.14159265f / 180.0f));
+				ev_auto_rebake_light(s_env_ui.sel_light, NULL, lt->radius);
+			}
+			else if (*cur == 18 && lt->active && (enter || left || right))
+			{
+				int mode;
+				if (!lt->cast_shadows) mode = 0;
+				else if (lt->source_radius < 0.05f) mode = 1;
+				else if (lt->source_radius < 0.65f) mode = 2;
+				else mode = 3;
+				mode = (mode + (left ? 3 : 1)) % 4;
+				if (mode == 0) { lt->cast_shadows = 0; }
+				else if (mode == 1) { lt->cast_shadows = 1; lt->source_radius = 0.0f; }
+				else if (mode == 2) { lt->cast_shadows = 1; lt->source_radius = 0.35f; }
+				else { lt->cast_shadows = 1; lt->source_radius = 0.95f; }
+				ev_auto_rebake_light(s_env_ui.sel_light, NULL, lt->radius);
+			}
+			else if (*cur == 19 && lt->active && enter)
+			{
+				float old_p[3] = { lt->pos[0], lt->pos[1], lt->pos[2] };
+				float old_r = lt->radius;
+				float cy = cosf(g_forge.cam_yaw), sy = sinf(g_forge.cam_yaw);
+				float cp = cosf(g_forge.cam_pitch), sp = sinf(g_forge.cam_pitch);
+				lt->pos[0] = g_forge.cam_x;
+				lt->pos[1] = g_forge.cam_y;
+				lt->pos[2] = g_forge.cam_z;
+				lt->dir[0] = cp * cy;
+				lt->dir[1] = cp * sy;
+				lt->dir[2] = sp;
+				ev_auto_rebake_light(s_env_ui.sel_light, old_p, old_r);
+				forge_set_status("Moved & aimed Bake Light #%d to camera", s_env_ui.sel_light + 1);
+				return;
+			}
+			else if (*cur == 20 && lt->active && enter)
+			{
+				float old_p[3] = { lt->pos[0], lt->pos[1], lt->pos[2] };
+				float old_r = lt->radius;
+				lt->active = 0;
+				ev_auto_rebake_light(s_env_ui.sel_light, old_p, old_r);
+				forge_set_status("Deleted Bake Light #%d", s_env_ui.sel_light + 1);
+				return;
+			}
+			else if (*cur == 21 && enter)
 			{
 				s_env.rebake.active = 0;
 				s_env.rebake.use_sky_radiosity = 0;
@@ -2800,30 +3053,69 @@ static void ev_row_text(int tab, int row, char *lbl, size_t lsz, char *val, size
 					snprintf(val, vsz, "CPU FALLBACK");
 			}
 			else if (row == 2) { snprintf(lbl, lsz, "AUTO-RELIGHT ON SKY CHANGE:"); snprintf(val, vsz, "%s", s_env.auto_relightmap_on_sky ? "ON" : "OFF"); }
-			else if (row == 3) { snprintf(lbl, lsz, "REBAKE LIGHTMAP FROM SKY:"); snprintf(val, vsz, openforge_lightmap_is_showing_before() ? "[BEFORE VIEW] [Alt+L]" : "[ENTER] (%d PAGES) [Alt+L]", openforge_lightmap_baked_page_count()); }
+			else if (row == 3) { snprintf(lbl, lsz, "REBAKE ALL LIGHTMAPS:"); snprintf(val, vsz, openforge_lightmap_is_showing_before() ? "[BEFORE VIEW] [Alt+L]" : "[ENTER] (%d PAGES) [Alt+L]", openforge_lightmap_baked_page_count()); }
 			else if (row == 4) { snprintf(lbl, lsz, "REBAKE QUALITY PRESET:"); snprintf(val, vsz, "%s", s_qnames[q]); }
-			else if (row == 5) { snprintf(lbl, lsz, "SKY-VISIBILITY AMBIENT OCCLUSION:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.sky_ao_strength * 100.0f)); }
-			else if (row == 6) { snprintf(lbl, lsz, "PRESERVE INDOOR LAMPS:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.keep_interior_lamps * 100.0f)); }
-			else if (row == 7) { snprintf(lbl, lsz, "UV GUTTER DILATION:"); snprintf(val, vsz, "%d PX", s_env.rebake.uv_dilation_px); }
-			else if (row == 8) { snprintf(lbl, lsz, "BILATERAL DENOISE PASSES:"); snprintf(val, vsz, "%d PASS%s", s_env.rebake.denoise_passes, s_env.rebake.denoise_passes == 1 ? "" : "ES"); }
-			else if (row == 9) { snprintf(lbl, lsz, "REBAKE BLEND STRENGTH:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.blend * 100.0f)); }
-			else if (row == 10)
+			else if (row == 5) { snprintf(lbl, lsz, "1-BOUNCE GI STRENGTH:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.bounce_strength * 100.0f)); }
+			else if (row == 6) { snprintf(lbl, lsz, "SKY-VISIBILITY AMBIENT OCCLUSION:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.sky_ao_strength * 100.0f)); }
+			else if (row == 7) { snprintf(lbl, lsz, "PRESERVE INDOOR LAMPS:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.keep_interior_lamps * 100.0f)); }
+			else if (row == 8) { snprintf(lbl, lsz, "UV GUTTER DILATION:"); snprintf(val, vsz, "%d PX", s_env.rebake.uv_dilation_px); }
+			else if (row == 9) { snprintf(lbl, lsz, "ATROUS DENOISE PASSES:"); snprintf(val, vsz, "%d PASS%s", s_env.rebake.denoise_passes, s_env.rebake.denoise_passes == 1 ? "" : "ES"); }
+			else if (row == 10) { snprintf(lbl, lsz, "REBAKE BLEND STRENGTH:"); snprintf(val, vsz, "%d%%", (int)(s_env.rebake.blend * 100.0f)); }
+			else if (row == 11) { snprintf(lbl, lsz, "+ ADD SPOTLIGHT AT CAMERA:"); snprintf(val, vsz, "[ENTER] PLACE"); }
+			else if (row == 12) { snprintf(lbl, lsz, "+ ADD POINT LIGHT AT CAMERA:"); snprintf(val, vsz, "[ENTER] PLACE"); }
+			else if (row == 13)
 			{
-				snprintf(lbl, lsz, "BAKE LIGHT #%d (%d ACTIVE):", s_env_ui.sel_light + 1, ev_count_lights());
-				snprintf(val, vsz, lt->active ? (lt->type == OPENFORGE_LIGHT_SPOT ? "SPOTLIGHT [ENTER=TYPE]" : "POINT LIGHT [ENTER=TYPE]") : "EMPTY [ENTER=+POINT]");
+				snprintf(lbl, lsz, "SELECTED LIGHT #%d (%d ACTIVE):", s_env_ui.sel_light + 1, ev_count_lights());
+				snprintf(val, vsz, lt->active ?
+					(lt->type == OPENFORGE_LIGHT_SPOT ? "SPOTLIGHT [ENT=TYPE]" :
+					 (lt->type == OPENFORGE_LIGHT_DIRECTIONAL ? "DIRECTIONAL [ENT=TYPE]" : "POINT LIGHT [ENT=TYPE]"))
+					: "EMPTY [ENT=+SPOT]");
 			}
-			else if (row == 11)
+			else if (row == 14)
 			{
-				if (lt->active)
+				snprintf(lbl, lsz, "LIGHT COLOR PRESET:");
+				snprintf(val, vsz, lt->active ? s_light_color_presets[ev_light_color_preset_index(lt)].name : "--");
+			}
+			else if (row == 15)
+			{
+				snprintf(lbl, lsz, "LIGHT INTENSITY:");
+				if (lt->active) snprintf(val, vsz, "%.2fx", lt->intensity);
+				else snprintf(val, vsz, "--");
+			}
+			else if (row == 16)
+			{
+				snprintf(lbl, lsz, "LIGHT RADIUS:");
+				if (lt->active) snprintf(val, vsz, "%.0fM", lt->radius);
+				else snprintf(val, vsz, "--");
+			}
+			else if (row == 17)
+			{
+				snprintf(lbl, lsz, "SPOTLIGHT CONE ANGLE:");
+				if (lt->active && lt->type == OPENFORGE_LIGHT_SPOT)
 				{
-					snprintf(lbl, lsz, "LIGHT RADIUS / INTENSITY [ENT=DEL]:");
-					snprintf(val, vsz, "%.0fM / %.2fx", lt->radius, lt->intensity);
+					float deg = acosf(ev_clampf(lt->cone_cos, 0.17f, 0.98f)) * (180.0f / 3.14159265f);
+					snprintf(val, vsz, "%.0f DEG", deg);
 				}
-				else
-				{
-					snprintf(lbl, lsz, "+ ADD SPOTLIGHT AT CAMERA:");
-					snprintf(val, vsz, "[ENTER] ADD");
-				}
+				else snprintf(val, vsz, lt->active ? "SPOT ONLY" : "--");
+			}
+			else if (row == 18)
+			{
+				snprintf(lbl, lsz, "SHADOWS / PENUMBRA:");
+				if (!lt->active) snprintf(val, vsz, "--");
+				else if (!lt->cast_shadows) snprintf(val, vsz, "OFF");
+				else if (lt->source_radius < 0.05f) snprintf(val, vsz, "HARD");
+				else if (lt->source_radius < 0.65f) snprintf(val, vsz, "SOFT (%.2fM)", lt->source_radius);
+				else snprintf(val, vsz, "VERY SOFT (%.2fM)", lt->source_radius);
+			}
+			else if (row == 19)
+			{
+				snprintf(lbl, lsz, "AIM / MOVE LIGHT TO CAMERA:");
+				snprintf(val, vsz, lt->active ? "[ENTER] MOVE + AIM" : "--");
+			}
+			else if (row == 20)
+			{
+				snprintf(lbl, lsz, "DELETE SELECTED LIGHT:");
+				snprintf(val, vsz, lt->active ? "[ENTER] DELETE" : "--");
 			}
 			else
 			{
@@ -3049,9 +3341,9 @@ void openforge_env_write_ofproj(FILE *f)
 	{
 		struct openforge_bake_light const *lt = &s_env.lights[i];
 		if (!lt->active) continue;
-		fprintf(f, "BAKE_LIGHT|%d|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.2f|%.2f|%.2f|%d\n",
+		fprintf(f, "BAKE_LIGHT|%d|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.2f|%.2f|%.2f|%d|%.2f\n",
 			lt->type, lt->pos[0], lt->pos[1], lt->pos[2], lt->dir[0], lt->dir[1], lt->dir[2],
-			lt->color[0], lt->color[1], lt->color[2], lt->intensity, lt->radius, lt->cone_cos, lt->cast_shadows);
+			lt->color[0], lt->color[1], lt->color[2], lt->intensity, lt->radius, lt->cone_cos, lt->cast_shadows, lt->source_radius);
 	}
 	for (i = 0; i < OPENFORGE_ENV_MAX_SSCE; i++)
 	{
@@ -3244,9 +3536,11 @@ int openforge_env_parse_ofproj_line(char const *line)
 			if (!s_env.lights[i].active)
 			{
 				struct openforge_bake_light *lt = &s_env.lights[i];
-				if (sscanf(line + 11, "%d|%f|%f|%f|%f|%f|%f|%f|%f|%f|%f|%f|%f|%d",
+				lt->source_radius = 0.35f;
+				lt->cast_shadows = 1;
+				if (sscanf(line + 11, "%d|%f|%f|%f|%f|%f|%f|%f|%f|%f|%f|%f|%f|%d|%f",
 					&lt->type, &lt->pos[0], &lt->pos[1], &lt->pos[2], &lt->dir[0], &lt->dir[1], &lt->dir[2],
-					&lt->color[0], &lt->color[1], &lt->color[2], &lt->intensity, &lt->radius, &lt->cone_cos, &lt->cast_shadows) >= 13)
+					&lt->color[0], &lt->color[1], &lt->color[2], &lt->intensity, &lt->radius, &lt->cone_cos, &lt->cast_shadows, &lt->source_radius) >= 13)
 				{
 					lt->active = 1;
 				}
@@ -3995,7 +4289,7 @@ int openforge_env_pick_bake_light(float cam_x, float cam_y, float cam_z, float f
 		if (!lt->active) continue;
 		vx = lt->pos[0] - cam_x; vy = lt->pos[1] - cam_y; vz = lt->pos[2] - cam_z;
 		along = vx * fx + vy * fy + vz * fz;
-		if (along < 0.5f || along > 26.0f) continue;
+		if (along < 0.5f || along > 36.0f) continue;
 		px = vx - fx * along; py = vy - fy * along; pz = vz - fz * along;
 		d2 = px * px + py * py + pz * pz;
 		if (d2 < best_d2)
@@ -4027,22 +4321,215 @@ int openforge_env_adjust_bake_light(int idx, float d_radius, float d_intensity, 
 		return 0;
 	lt = &s_env.lights[idx];
 	lt->radius += d_radius;
-	if (lt->radius < 1.0f) lt->radius = 1.0f;
-	if (lt->radius > 40.0f) lt->radius = 40.0f;
+	if (lt->radius < 2.0f) lt->radius = 2.0f;
+	if (lt->radius > 120.0f) lt->radius = 120.0f;
 	lt->intensity += d_intensity;
 	if (lt->intensity < 0.1f) lt->intensity = 0.1f;
 	if (lt->intensity > 8.0f) lt->intensity = 8.0f;
 	if (d_cone != 0.0f)
 	{
 		lt->cone_cos += d_cone;
-		if (lt->cone_cos < 0.25f) lt->cone_cos = 0.25f;
-		if (lt->cone_cos > 0.96f) lt->cone_cos = 0.96f;
+		if (lt->cone_cos < 0.17f) lt->cone_cos = 0.17f;
+		if (lt->cone_cos > 0.98f) lt->cone_cos = 0.98f;
 	}
 	if (opt_dir)
 	{
-		lt->dir[0] = opt_dir[0]; lt->dir[1] = opt_dir[1]; lt->dir[2] = opt_dir[2];
+		float dlen = sqrtf(opt_dir[0] * opt_dir[0] + opt_dir[1] * opt_dir[1] + opt_dir[2] * opt_dir[2]);
+		if (dlen > 0.0001f)
+		{
+			lt->dir[0] = opt_dir[0] / dlen;
+			lt->dir[1] = opt_dir[1] / dlen;
+			lt->dir[2] = opt_dir[2] / dlen;
+		}
 	}
 	return 1;
+}
+
+static void ev_drag_expand_union(float const pos[3], float radius)
+{
+	int a;
+	for (a = 0; a < 3; a++)
+	{
+		float lo = pos[a] - radius;
+		float hi = pos[a] + radius;
+		if (lo < s_bake_drag.union_min[a]) s_bake_drag.union_min[a] = lo;
+		if (hi > s_bake_drag.union_max[a]) s_bake_drag.union_max[a] = hi;
+	}
+}
+
+void openforge_env_on_bake_light_grab_begin(int idx)
+{
+	struct openforge_bake_light const *lt;
+	int a;
+	ev_ensure_init();
+	if (idx < 0 || idx >= OPENFORGE_MAX_BAKE_LIGHTS || !s_env.lights[idx].active)
+	{
+		s_bake_drag.light_idx = -1;
+		s_bake_drag.moved = 0;
+		return;
+	}
+	lt = &s_env.lights[idx];
+	s_bake_drag.light_idx = idx;
+	s_bake_drag.moved = 0;
+	s_bake_drag.last_preview_ms = 0.0;
+	for (a = 0; a < 3; a++)
+	{
+		s_bake_drag.last_pos[a] = lt->pos[a];
+		s_bake_drag.last_dir[a] = lt->dir[a];
+		s_bake_drag.union_min[a] = lt->pos[a] - lt->radius;
+		s_bake_drag.union_max[a] = lt->pos[a] + lt->radius;
+	}
+	s_bake_drag.last_radius = lt->radius;
+	s_bake_drag.last_intensity = lt->intensity;
+	s_bake_drag.last_cone = lt->cone_cos;
+}
+
+void openforge_env_on_bake_light_dragging(int idx)
+{
+	struct openforge_bake_light const *lt;
+	float pos_d2, dir_d2, dr_rad, dr_int, dr_cone;
+	double now_ms, min_interval;
+	struct openforge_lightmap_grade eff;
+	struct openforge_lightmap_rebake_opts p_opts;
+	float dc[3], dr;
+	int a;
+
+	ev_ensure_init();
+	if (idx < 0 || idx >= OPENFORGE_MAX_BAKE_LIGHTS || !s_env.lights[idx].active)
+		return;
+	if (s_bake_drag.light_idx != idx)
+	{
+		openforge_env_on_bake_light_grab_begin(idx);
+		return;
+	}
+	lt = &s_env.lights[idx];
+	pos_d2 =
+		(lt->pos[0] - s_bake_drag.last_pos[0]) * (lt->pos[0] - s_bake_drag.last_pos[0]) +
+		(lt->pos[1] - s_bake_drag.last_pos[1]) * (lt->pos[1] - s_bake_drag.last_pos[1]) +
+		(lt->pos[2] - s_bake_drag.last_pos[2]) * (lt->pos[2] - s_bake_drag.last_pos[2]);
+	dir_d2 =
+		(lt->dir[0] - s_bake_drag.last_dir[0]) * (lt->dir[0] - s_bake_drag.last_dir[0]) +
+		(lt->dir[1] - s_bake_drag.last_dir[1]) * (lt->dir[1] - s_bake_drag.last_dir[1]) +
+		(lt->dir[2] - s_bake_drag.last_dir[2]) * (lt->dir[2] - s_bake_drag.last_dir[2]);
+	dr_rad = fabsf(lt->radius - s_bake_drag.last_radius);
+	dr_int = fabsf(lt->intensity - s_bake_drag.last_intensity);
+	dr_cone = fabsf(lt->cone_cos - s_bake_drag.last_cone);
+
+	if (pos_d2 <= 0.01f && dir_d2 <= 0.0004f &&
+		dr_rad <= 0.05f && dr_int <= 0.01f && dr_cone <= 0.003f)
+	{
+		return;
+	}
+
+	s_bake_drag.moved = 1;
+	ev_drag_expand_union(lt->pos, lt->radius);
+
+	if (openforge_lightmap_rebake_in_progress() ||
+		s_env.rebake.force_cpu ||
+		!openforge_lightmap_gpu_is_ready())
+	{
+		return;
+	}
+
+	now_ms = openforge_lightmap_gpu_now_ms();
+	min_interval = (lt->type == OPENFORGE_LIGHT_DIRECTIONAL) ? 180.0 : 55.0;
+	if (s_bake_drag.last_preview_ms != 0.0 && (now_ms - s_bake_drag.last_preview_ms) < min_interval)
+		return;
+
+	ev_ensure_sky_rad_loaded();
+	s_env.rebake.active = 1;
+	if (s_env.rebake.blend <= 0.01f)
+		s_env.rebake.blend = 1.0f;
+	ev_build_effective_grade(&eff);
+
+	p_opts = s_env.rebake;
+	p_opts.active = 1;
+	if (p_opts.blend <= 0.01f)
+		p_opts.blend = 1.0f;
+	p_opts.quality_preset = 0;
+	p_opts.denoise_passes = 0;
+	p_opts.uv_dilation_px = 1;
+
+	if (lt->type == OPENFORGE_LIGHT_DIRECTIONAL)
+	{
+		openforge_lightmap_rebake_dirty_begin_ex(
+			&p_opts, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff, NULL, 0.0f, 1);
+	}
+	else
+	{
+		float dx = lt->pos[0] - s_bake_drag.last_pos[0];
+		float dy = lt->pos[1] - s_bake_drag.last_pos[1];
+		float dz = lt->pos[2] - s_bake_drag.last_pos[2];
+		float half_d = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz);
+		float rmax = (lt->radius > s_bake_drag.last_radius) ? lt->radius : s_bake_drag.last_radius;
+		dc[0] = 0.5f * (lt->pos[0] + s_bake_drag.last_pos[0]);
+		dc[1] = 0.5f * (lt->pos[1] + s_bake_drag.last_pos[1]);
+		dc[2] = 0.5f * (lt->pos[2] + s_bake_drag.last_pos[2]);
+		dr = half_d + rmax + 1.5f;
+		openforge_lightmap_rebake_dirty_begin_ex(
+			&p_opts, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff, dc, dr, 1);
+	}
+
+	for (a = 0; a < 3; a++)
+	{
+		s_bake_drag.last_pos[a] = lt->pos[a];
+		s_bake_drag.last_dir[a] = lt->dir[a];
+	}
+	s_bake_drag.last_radius = lt->radius;
+	s_bake_drag.last_intensity = lt->intensity;
+	s_bake_drag.last_cone = lt->cone_cos;
+	s_bake_drag.last_preview_ms = now_ms;
+}
+
+void openforge_env_on_bake_light_moved(int idx)
+{
+	struct openforge_bake_light const *lt;
+	ev_ensure_init();
+	if (idx < 0 || idx >= OPENFORGE_MAX_BAKE_LIGHTS || !s_env.lights[idx].active)
+		return;
+	lt = &s_env.lights[idx];
+	if (s_bake_drag.light_idx == idx)
+	{
+		int was_moved = s_bake_drag.moved;
+		float umin[3], umax[3];
+		int a;
+		ev_drag_expand_union(lt->pos, lt->radius);
+		for (a = 0; a < 3; a++)
+		{
+			umin[a] = s_bake_drag.union_min[a];
+			umax[a] = s_bake_drag.union_max[a];
+		}
+		s_bake_drag.light_idx = -1;
+		s_bake_drag.moved = 0;
+		s_bake_drag.last_preview_ms = 0.0;
+		if (!was_moved)
+			return;
+		if (lt->type != OPENFORGE_LIGHT_DIRECTIONAL &&
+			!s_env.rebake.force_cpu &&
+			openforge_lightmap_gpu_is_ready())
+		{
+			struct openforge_lightmap_grade eff;
+			float dc[3], dx, dy, dz, dr;
+			ev_ensure_sky_rad_loaded();
+			s_env.rebake.active = 1;
+			if (s_env.rebake.blend <= 0.01f)
+				s_env.rebake.blend = 1.0f;
+			ev_build_effective_grade(&eff);
+			dc[0] = 0.5f * (umin[0] + umax[0]);
+			dc[1] = 0.5f * (umin[1] + umax[1]);
+			dc[2] = 0.5f * (umin[2] + umax[2]);
+			dx = umax[0] - umin[0];
+			dy = umax[1] - umin[1];
+			dz = umax[2] - umin[2];
+			dr = 0.5f * sqrtf(dx * dx + dy * dy + dz * dz) + 1.5f;
+			if (openforge_lightmap_rebake_dirty_begin_ex(
+				&s_env.rebake, s_env.lights, OPENFORGE_MAX_BAKE_LIGHTS, &eff, dc, dr, 0))
+			{
+				return;
+			}
+		}
+	}
+	ev_auto_rebake_light(idx, NULL, lt->radius);
 }
 
 int openforge_env_bake_light_info(int idx, float out_pos[3], float *out_radius, float *out_intensity, int *out_is_spot)
@@ -4057,4 +4544,12 @@ int openforge_env_bake_light_info(int idx, float out_pos[3], float *out_radius, 
 	if (out_intensity) *out_intensity = lt->intensity;
 	if (out_is_spot) *out_is_spot = (lt->type == OPENFORGE_LIGHT_SPOT);
 	return 1;
+}
+
+float openforge_env_bake_light_cone_cos(int idx)
+{
+	ev_ensure_init();
+	if (idx < 0 || idx >= OPENFORGE_MAX_BAKE_LIGHTS || !s_env.lights[idx].active)
+		return 0.72f;
+	return s_env.lights[idx].cone_cos;
 }

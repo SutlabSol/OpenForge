@@ -116,7 +116,7 @@ static void selection_tabs(struct map_selection_view const *view, point2d offset
 				draw_bitmap_in_rect(glow, &light, NULL, NULL, 0xCF168AFF, NULL, TRUE);
 			color = 0xFFEDFAFF;
 		}
-		else if (category && !view->hosting)
+		else if (category && !view->hosting && !view->solo)
 			color = 0xFF527290;
 		menu_panel_label(&box, label, TRUE, MENU_PANEL_CENTER, 0.75f, color);
 	}
@@ -386,7 +386,7 @@ void menu_map_selection_draw(struct map_selection_view const *view, point2d offs
 
 	if (!view->editor)
 		selection_tabs(view, offset, FALSE);
-	if (!view->solo && !view->gametype)
+	if (view->categories && !view->gametype)
 		selection_tabs(view, offset, TRUE);
 	set_rectangle2d(&panel, 400, PREVIEW_TOP, 620, PREVIEW_BOTTOM);
 	offset_rectangle2d(&panel, offset.x, offset.y);
@@ -406,7 +406,7 @@ void menu_map_selection_draw(struct map_selection_view const *view, point2d offs
 				PREVIEW_TOP + (row + 1) * pitch / rows - gap);
 		}
 		else
-			menu_map_selection_bounds(view->solo || view->gametype, FALSE, row, &box);
+			menu_map_selection_bounds(!view->categories || view->gametype, FALSE, row, &box);
 		offset_rectangle2d(&box, offset.x, offset.y);
 		text = box;
 		if (strip || selected)

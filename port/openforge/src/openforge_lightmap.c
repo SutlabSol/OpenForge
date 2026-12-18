@@ -131,6 +131,9 @@ struct of_lm_page_cache
 	uint8_t *orig_rgba; /* width * height * 4 */
 	uint8_t *rebake_rgba; /* width * height * 4 (when rebake ran) */
 	int has_rebake;
+	int has_bounds;
+	float bmin[3];
+	float bmax[3];
 };
 
 struct of_lm_mat_orig_normals
@@ -168,11 +171,16 @@ static double s_lm_last_bake_ms = 0.0;
 static struct
 {
 	int active;
+	int silent;
 	int cur_lmi;
 	int total_lmi;
 	int use_gpu;
 	double start_ms;
 	uint8_t page_done[OF_LM_MAX_PAGES];
+	uint8_t page_updated[OF_LM_MAX_PAGES];
+	int use_dirty_sphere;
+	float dirty_center[3];
+	float dirty_radius;
 	struct openforge_lightmap_rebake_opts opts;
 	struct openforge_bake_light compact_lights[OPENFORGE_MAX_BAKE_LIGHTS];
 	int compact_light_count;
@@ -539,6 +547,106 @@ static void lm_decode_dxt1_to_rgba(uint8_t const *src, int w, int h, uint8_t *rg
 	}
 }
 
+static void lm_encode_dxt1_block_4x4(uint8_t const *rgba, int w, int h, int bx, int by, uint8_t *blk)
+{
+	/* Ordered 4x4 Bayer offsets in [-7..+8] to reduce 5:6:5 banding on smooth lightmap gradients */
+	static const signed char k_bayer4[4][4] = {
+		{ -7,  1, -5,  3 },
+		{  5, -3,  7, -1 },
+		{ -4,  4, -6,  2 },
+		{  8,  0,  6, -2 }
+	};
+	int min_r = 255, min_g = 255, min_b = 255;
+	int max_r = 0, max_g = 0, max_b = 0;
+	int py, px;
+	int inset_r, inset_g, inset_b;
+	uint16_t c0, c1;
+	uint8_t pal[4][3];
+	uint32_t lut = 0;
+
+	for (py = 0; py < 4; py++)
+	{
+		int iy = by * 4 + py;
+		if (iy >= h) iy = h - 1;
+		for (px = 0; px < 4; px++)
+		{
+			int ix = bx * 4 + px;
+			uint8_t const *p;
+			if (ix >= w) ix = w - 1;
+			p = rgba + ((size_t)iy * (size_t)w + (size_t)ix) * 4u;
+			if (p[0] < min_r) min_r = p[0];
+			if (p[1] < min_g) min_g = p[1];
+			if (p[2] < min_b) min_b = p[2];
+			if (p[0] > max_r) max_r = p[0];
+			if (p[1] > max_g) max_g = p[1];
+			if (p[2] > max_b) max_b = p[2];
+		}
+	}
+
+	inset_r = (max_r - min_r) >> 4;
+	inset_g = (max_g - min_g) >> 4;
+	inset_b = (max_b - min_b) >> 4;
+	max_r -= inset_r; max_g -= inset_g; max_b -= inset_b;
+	min_r += inset_r; min_g += inset_g; min_b += inset_b;
+
+	c0 = lm_rgb8_to_565(max_r, max_g, max_b);
+	c1 = lm_rgb8_to_565(min_r, min_g, min_b);
+	if (c0 < c1)
+	{
+		uint16_t t = c0; c0 = c1; c1 = t;
+	}
+	else if (c0 == c1)
+	{
+		if (c0 < 0xFFFFu) c0++;
+		else c1--;
+	}
+
+	lm_rgb565_to_rgb8(c0, &pal[0][0], &pal[0][1], &pal[0][2]);
+	lm_rgb565_to_rgb8(c1, &pal[1][0], &pal[1][1], &pal[1][2]);
+	pal[2][0] = (uint8_t)((2 * pal[0][0] + pal[1][0] + 1) / 3);
+	pal[2][1] = (uint8_t)((2 * pal[0][1] + pal[1][1] + 1) / 3);
+	pal[2][2] = (uint8_t)((2 * pal[0][2] + pal[1][2] + 1) / 3);
+	pal[3][0] = (uint8_t)((pal[0][0] + 2 * pal[1][0] + 1) / 3);
+	pal[3][1] = (uint8_t)((pal[0][1] + 2 * pal[1][1] + 1) / 3);
+	pal[3][2] = (uint8_t)((pal[0][2] + 2 * pal[1][2] + 1) / 3);
+
+	for (py = 0; py < 4; py++)
+	{
+		int iy = by * 4 + py;
+		if (iy >= h) iy = h - 1;
+		for (px = 0; px < 4; px++)
+		{
+			int ix = bx * 4 + px;
+			uint8_t const *p;
+			int pr, pg, pb;
+			int d = (int)k_bayer4[iy & 3][ix & 3];
+			int ci, best_ci = 0;
+			uint32_t best_err = 0xFFFFFFFFu;
+			if (ix >= w) ix = w - 1;
+			p = rgba + ((size_t)iy * (size_t)w + (size_t)ix) * 4u;
+			pr = (int)p[0] + (d / 2);
+			pg = (int)p[1] + (d / 4);
+			pb = (int)p[2] + (d / 2);
+			for (ci = 0; ci < 4; ci++)
+			{
+				int dr = pr - (int)pal[ci][0];
+				int dg = pg - (int)pal[ci][1];
+				int db = pb - (int)pal[ci][2];
+				uint32_t err = (uint32_t)(dr * dr * 3 + dg * dg * 6 + db * db * 2);
+				if (err < best_err)
+				{
+					best_err = err;
+					best_ci = ci;
+				}
+			}
+			lut |= ((uint32_t)best_ci & 3u) << ((py * 4 + px) * 2);
+		}
+	}
+	lm_w16(blk + 0, c0);
+	lm_w16(blk + 2, c1);
+	lm_w32(blk + 4, lut);
+}
+
 static void lm_encode_dxt1_from_rgba(uint8_t const *rgba, int w, int h, uint8_t *dst)
 {
 	int bw = (w + 3) / 4;
@@ -548,91 +656,7 @@ static void lm_encode_dxt1_from_rgba(uint8_t const *rgba, int w, int h, uint8_t 
 	{
 		for (bx = 0; bx < bw; bx++)
 		{
-			uint8_t *blk = dst + (size_t)(by * bw + bx) * 8u;
-			int min_r = 255, min_g = 255, min_b = 255;
-			int max_r = 0, max_g = 0, max_b = 0;
-			int py, px;
-			int inset_r, inset_g, inset_b;
-			uint16_t c0, c1;
-			uint8_t pal[4][3];
-			uint32_t lut = 0;
-
-			for (py = 0; py < 4; py++)
-			{
-				int iy = by * 4 + py;
-				if (iy >= h) iy = h - 1;
-				for (px = 0; px < 4; px++)
-				{
-					int ix = bx * 4 + px;
-					uint8_t const *p;
-					if (ix >= w) ix = w - 1;
-					p = rgba + ((size_t)iy * (size_t)w + (size_t)ix) * 4u;
-					if (p[0] < min_r) min_r = p[0];
-					if (p[1] < min_g) min_g = p[1];
-					if (p[2] < min_b) min_b = p[2];
-					if (p[0] > max_r) max_r = p[0];
-					if (p[1] > max_g) max_g = p[1];
-					if (p[2] > max_b) max_b = p[2];
-				}
-			}
-
-			inset_r = (max_r - min_r) >> 4;
-			inset_g = (max_g - min_g) >> 4;
-			inset_b = (max_b - min_b) >> 4;
-			max_r -= inset_r; max_g -= inset_g; max_b -= inset_b;
-			min_r += inset_r; min_g += inset_g; min_b += inset_b;
-
-			c0 = lm_rgb8_to_565(max_r, max_g, max_b);
-			c1 = lm_rgb8_to_565(min_r, min_g, min_b);
-			if (c0 < c1)
-			{
-				uint16_t t = c0; c0 = c1; c1 = t;
-			}
-			else if (c0 == c1)
-			{
-				if (c0 < 0xFFFFu) c0++;
-				else c1--;
-			}
-
-			lm_rgb565_to_rgb8(c0, &pal[0][0], &pal[0][1], &pal[0][2]);
-			lm_rgb565_to_rgb8(c1, &pal[1][0], &pal[1][1], &pal[1][2]);
-			pal[2][0] = (uint8_t)((2 * pal[0][0] + pal[1][0] + 1) / 3);
-			pal[2][1] = (uint8_t)((2 * pal[0][1] + pal[1][1] + 1) / 3);
-			pal[2][2] = (uint8_t)((2 * pal[0][2] + pal[1][2] + 1) / 3);
-			pal[3][0] = (uint8_t)((pal[0][0] + 2 * pal[1][0] + 1) / 3);
-			pal[3][1] = (uint8_t)((pal[0][1] + 2 * pal[1][1] + 1) / 3);
-			pal[3][2] = (uint8_t)((pal[0][2] + 2 * pal[1][2] + 1) / 3);
-
-			for (py = 0; py < 4; py++)
-			{
-				int iy = by * 4 + py;
-				if (iy >= h) iy = h - 1;
-				for (px = 0; px < 4; px++)
-				{
-					int ix = bx * 4 + px;
-					uint8_t const *p;
-					int ci, best_ci = 0;
-					uint32_t best_err = 0xFFFFFFFFu;
-					if (ix >= w) ix = w - 1;
-					p = rgba + ((size_t)iy * (size_t)w + (size_t)ix) * 4u;
-					for (ci = 0; ci < 4; ci++)
-					{
-						int dr = (int)p[0] - (int)pal[ci][0];
-						int dg = (int)p[1] - (int)pal[ci][1];
-						int db = (int)p[2] - (int)pal[ci][2];
-						uint32_t err = (uint32_t)(dr * dr * 3 + dg * dg * 6 + db * db * 2);
-						if (err < best_err)
-						{
-							best_err = err;
-							best_ci = ci;
-						}
-					}
-					lut |= ((uint32_t)best_ci & 3u) << ((py * 4 + px) * 2);
-				}
-			}
-			lm_w16(blk + 0, c0);
-			lm_w16(blk + 2, c1);
-			lm_w32(blk + 4, lut);
+			lm_encode_dxt1_block_4x4(rgba, w, h, bx, by, dst + (size_t)(by * bw + bx) * 8u);
 		}
 	}
 }
@@ -721,92 +745,7 @@ static void lm_decode_dxt_alpha_color_to_rgba(uint8_t const *raw, int w, int h, 
 
 static void lm_encode_dxt1_block(uint8_t const *rgba, int w, int h, int bx, int by, uint8_t *blk)
 {
-	uint8_t min_r = 255, min_g = 255, min_b = 255;
-	uint8_t max_r = 0, max_g = 0, max_b = 0;
-	uint16_t c0, c1;
-	uint8_t pal[4][3];
-	uint32_t lut = 0;
-	int px, py;
-
-	for (py = 0; py < 4; py++)
-	{
-		int iy = by * 4 + py;
-		if (iy >= h) iy = h - 1;
-		for (px = 0; px < 4; px++)
-		{
-			int ix = bx * 4 + px;
-			uint8_t const *p;
-			if (ix >= w) ix = w - 1;
-			p = rgba + ((size_t)iy * (size_t)w + (size_t)ix) * 4u;
-			if (p[0] < min_r) min_r = p[0];
-			if (p[1] < min_g) min_g = p[1];
-			if (p[2] < min_b) min_b = p[2];
-			if (p[0] > max_r) max_r = p[0];
-			if (p[1] > max_g) max_g = p[1];
-			if (p[2] > max_b) max_b = p[2];
-		}
-	}
-	{
-		int inset_r = (max_r - min_r) >> 4;
-		int inset_g = (max_g - min_g) >> 4;
-		int inset_b = (max_b - min_b) >> 4;
-		c0 = lm_rgb8_to_565(max_r - inset_r, max_g - inset_g, max_b - inset_b);
-		c1 = lm_rgb8_to_565(min_r + inset_r, min_g + inset_g, min_b + inset_b);
-	}
-	if (c0 < c1)
-	{
-		uint16_t t = c0;
-		c0 = c1;
-		c1 = t;
-	}
-	lm_rgb565_to_rgb8(c0, &pal[0][0], &pal[0][1], &pal[0][2]);
-	lm_rgb565_to_rgb8(c1, &pal[1][0], &pal[1][1], &pal[1][2]);
-	if (c0 > c1)
-	{
-		for (px = 0; px < 3; px++)
-		{
-			pal[2][px] = (uint8_t)((2 * pal[0][px] + pal[1][px] + 1) / 3);
-			pal[3][px] = (uint8_t)((pal[0][px] + 2 * pal[1][px] + 1) / 3);
-		}
-	}
-	else
-	{
-		for (px = 0; px < 3; px++)
-		{
-			pal[2][px] = (uint8_t)((pal[0][px] + pal[1][px]) >> 1);
-			pal[3][px] = pal[2][px];
-		}
-	}
-	for (py = 0; py < 4; py++)
-	{
-		int iy = by * 4 + py;
-		if (iy >= h) iy = h - 1;
-		for (px = 0; px < 4; px++)
-		{
-			int ix = bx * 4 + px;
-			uint8_t const *p;
-			int ci, best_ci = 0;
-			uint32_t best_err = 0xFFFFFFFFu;
-			if (ix >= w) ix = w - 1;
-			p = rgba + ((size_t)iy * (size_t)w + (size_t)ix) * 4u;
-			for (ci = 0; ci < 4; ci++)
-			{
-				int dr = (int)p[0] - (int)pal[ci][0];
-				int dg = (int)p[1] - (int)pal[ci][1];
-				int db = (int)p[2] - (int)pal[ci][2];
-				uint32_t err = (uint32_t)(dr * dr * 3 + dg * dg * 6 + db * db * 2);
-				if (err < best_err)
-				{
-					best_err = err;
-					best_ci = ci;
-				}
-			}
-			lut |= ((uint32_t)best_ci & 3u) << ((py * 4 + px) * 2);
-		}
-	}
-	lm_w16(blk + 0, c0);
-	lm_w16(blk + 2, c1);
-	lm_w32(blk + 4, lut);
+	lm_encode_dxt1_block_4x4(rgba, w, h, bx, by, blk);
 }
 
 static void lm_encode_dxt35_from_rgba(uint8_t const *rgba, int w, int h, uint8_t *dst)
@@ -1286,9 +1225,10 @@ static void lm_flush_page_to_live_gpu(int page_idx, uint8_t const *rgba)
 	xgpu_texture_cache_invalidate_address(bd->base_address);
 }
 
-int openforge_lightmap_apply_live(
+static int openforge_lightmap_apply_page_subset(
 	struct openforge_lightmap_grade const *grade,
-	struct openforge_lightmap_rebake_opts const *rebake_opts)
+	struct openforge_lightmap_rebake_opts const *rebake_opts,
+	uint8_t const *page_mask)
 {
 	int i;
 	uint8_t *work = NULL;
@@ -1301,6 +1241,8 @@ int openforge_lightmap_apply_live(
 		struct of_lm_page_cache *pc = &s_lm_cache.pages[i];
 		uint8_t const *base_buf;
 		int use_grade;
+		if (page_mask && !page_mask[i])
+			continue;
 		if (!pc->valid || !pc->orig_rgba)
 			continue;
 		if (s_lm_cache.preview_before)
@@ -1328,6 +1270,13 @@ int openforge_lightmap_apply_live(
 	return 1;
 }
 
+int openforge_lightmap_apply_live(
+	struct openforge_lightmap_grade const *grade,
+	struct openforge_lightmap_rebake_opts const *rebake_opts)
+{
+	return openforge_lightmap_apply_page_subset(grade, rebake_opts, NULL);
+}
+
 /* ---------- In-Engine Radiosity & Shadow Ray Re-Baker */
 
 static void lm_build_ortho_basis(float const d[3], float u[3], float v[3])
@@ -1345,6 +1294,15 @@ static void lm_build_ortho_basis(float const d[3], float u[3], float v[3])
 	v[0] = d[1] * u[2] - d[2] * u[1];
 	v[1] = d[2] * u[0] - d[0] * u[2];
 	v[2] = d[0] * u[1] - d[1] * u[0];
+}
+
+static float lm_soft_knee(float x)
+{
+	float over;
+	if (x <= 0.0f) return 0.0f;
+	if (x <= 0.72f) return x;
+	over = x - 0.72f;
+	return 0.72f + 0.28f * (over / (0.28f + over));
 }
 
 static void lm_eval_illumination(
@@ -1386,7 +1344,7 @@ static void lm_eval_illumination(
 		sdir[0] = 0.0f; sdir[1] = 0.0f; sdir[2] = 1.0f;
 	}
 	sun_ndotl = N[0] * sdir[0] + N[1] * sdir[1] + N[2] * sdir[2];
-	bias = 0.08f + 0.06f * (1.0f - lm_clampf(sun_ndotl, 0.0f, 1.0f));
+	bias = 0.035f;
 
 	/* Hemisphere Sky-Visibility AO so base interiors stay naturally shaded */
 	if (allow_collision_rays && opts->use_collision_rays &&
@@ -1510,9 +1468,10 @@ static void lm_eval_illumination(
 				float su[3], sv[3];
 				real_point3d ro;
 				int ri, unoccluded = 0;
-				ro.x = P[0] + N[0] * bias;
-				ro.y = P[1] + N[1] * bias;
-				ro.z = P[2] + N[2] * bias;
+				float lbias = 0.03f + 0.04f * (1.0f - lm_clampf(ndotl, 0.0f, 1.0f));
+				ro.x = P[0] + N[0] * lbias;
+				ro.y = P[1] + N[1] * lbias;
+				ro.z = P[2] + N[2] * lbias;
 				lm_build_ortho_basis(sl->dir, su, sv);
 				for (ri = 0; ri < n_sun; ri++)
 				{
@@ -1552,9 +1511,10 @@ static void lm_eval_illumination(
 			float su[3], sv[3];
 			real_point3d ro;
 			int ri, unoccluded = 0;
-			ro.x = P[0] + N[0] * bias;
-			ro.y = P[1] + N[1] * bias;
-			ro.z = P[2] + N[2] * bias;
+			float lbias = 0.03f + 0.04f * (1.0f - lm_clampf(sun_ndotl, 0.0f, 1.0f));
+			ro.x = P[0] + N[0] * lbias;
+			ro.y = P[1] + N[1] * lbias;
+			ro.z = P[2] + N[2] * lbias;
 			lm_build_ortho_basis(sdir, su, sv);
 			for (ri = 0; ri < n_sun; ri++)
 			{
@@ -1595,11 +1555,30 @@ static void lm_eval_illumination(
 			float dx = dlen > 0.0001f ? (-lt->dir[0] / dlen) : 0.0f;
 			float dy = dlen > 0.0001f ? (-lt->dir[1] / dlen) : 0.0f;
 			float dz = dlen > 0.0001f ? (-lt->dir[2] / dlen) : 1.0f;
+			float dvis = 1.0f;
 			ndotl = N[0] * dx + N[1] * dy + N[2] * dz;
 			if (ndotl <= 0.0f) continue;
-			rad_r += lt->color[0] * lt->intensity * ndotl;
-			rad_g += lt->color[1] * lt->intensity * ndotl;
-			rad_b += lt->color[2] * lt->intensity * ndotl;
+			if (allow_collision_rays && opts->use_collision_rays && lt->cast_shadows)
+			{
+				real_point3d ro;
+				real_vector3d rv;
+				struct collision_result hit;
+				float lbias = 0.03f + 0.04f * (1.0f - lm_clampf(ndotl, 0.0f, 1.0f));
+				ro.x = P[0] + N[0] * lbias;
+				ro.y = P[1] + N[1] * lbias;
+				ro.z = P[2] + N[2] * lbias;
+				rv.i = dx * 400.0f;
+				rv.j = dy * 400.0f;
+				rv.k = dz * 400.0f;
+				if (collision_test_vector(col_flags, &ro, &rv, NONE, &hit))
+					dvis = 0.0f;
+			}
+			{
+				float dterm = lt->intensity * ndotl * (dvis + opts->bounce_strength * 0.25f * (1.0f - dvis));
+				rad_r += lt->color[0] * dterm;
+				rad_g += lt->color[1] * dterm;
+				rad_b += lt->color[2] * dterm;
+			}
 			continue;
 		}
 
@@ -1620,13 +1599,18 @@ static void lm_eval_illumination(
 
 		{
 			float qf = 1.0f - (dist2 / (lt->radius * lt->radius));
-			atten = qf * qf * ndotl * lt->intensity;
+			float inv_sq = 1.0f / (1.0f + dist2 / fmaxf(0.06f * lt->radius * lt->radius, 0.5f));
+			atten = qf * qf * inv_sq * ndotl * lt->intensity;
 		}
 		if (lt->type == OPENFORGE_LIGHT_SPOT)
 		{
-			float spot_cos = -(lx * lt->dir[0] + ly * lt->dir[1] + lz * lt->dir[2]);
-			float cmin = lt->cone_cos;
-			float cmax = lm_clampf(cmin + 0.12f, cmin + 0.01f, 0.999f);
+			float dlen = sqrtf(lt->dir[0] * lt->dir[0] + lt->dir[1] * lt->dir[1] + lt->dir[2] * lt->dir[2]);
+			float sdx = dlen > 0.0001f ? (lt->dir[0] / dlen) : 0.0f;
+			float sdy = dlen > 0.0001f ? (lt->dir[1] / dlen) : 0.0f;
+			float sdz = dlen > 0.0001f ? (lt->dir[2] / dlen) : -1.0f;
+			float spot_cos = -(lx * sdx + ly * sdy + lz * sdz);
+			float cmin = lm_clampf(lt->cone_cos, 0.05f, 0.985f);
+			float cmax = lm_clampf(cmin + (1.0f - cmin) * 0.35f, cmin + 0.015f, 0.999f);
 			if (spot_cos <= cmin)
 				continue;
 			if (spot_cos < cmax)
@@ -1636,30 +1620,55 @@ static void lm_eval_illumination(
 			}
 		}
 
-		if (allow_collision_rays && opts->use_collision_rays && lt->cast_shadows && dist > 0.15f)
+		if (allow_collision_rays && opts->use_collision_rays && lt->cast_shadows && dist > 0.12f)
 		{
 			real_point3d ro;
-			real_vector3d rv;
-			struct collision_result hit;
-			ro.x = P[0] + N[0] * bias;
-			ro.y = P[1] + N[1] * bias;
-			ro.z = P[2] + N[2] * bias;
-			rv.i = (lt->pos[0] - ro.x) * 0.98f;
-			rv.j = (lt->pos[1] - ro.y) * 0.98f;
-			rv.k = (lt->pos[2] - ro.z) * 0.98f;
-			if (collision_test_vector(col_flags, &ro, &rv, NONE, &hit))
-				vis = 0.0f;
+			float lbias = 0.025f + 0.035f * (1.0f - lm_clampf(ndotl, 0.0f, 1.0f));
+			float srad = lt->source_radius > 0.0f ? lt->source_radius : 0.0f;
+			ro.x = P[0] + N[0] * lbias;
+			ro.y = P[1] + N[1] * lbias;
+			ro.z = P[2] + N[2] * lbias;
+			if (q > 0 && srad > 0.01f)
+			{
+				static float const s_lpcf[3][2] = { { 0.0f, 0.0f }, { 0.85f, 0.0f }, { -0.85f, 0.5f } };
+				float lvec[3], lu[3], lv[3];
+				float sr = srad < dist * 0.25f ? srad : dist * 0.25f;
+				int unocc = 0, ri;
+				lvec[0] = lx; lvec[1] = ly; lvec[2] = lz;
+				lm_build_ortho_basis(lvec, lu, lv);
+				for (ri = 0; ri < 3; ri++)
+				{
+					real_vector3d rv;
+					struct collision_result hit;
+					rv.i = (lt->pos[0] + (lu[0] * s_lpcf[ri][0] + lv[0] * s_lpcf[ri][1]) * sr - ro.x) * 0.98f;
+					rv.j = (lt->pos[1] + (lu[1] * s_lpcf[ri][0] + lv[1] * s_lpcf[ri][1]) * sr - ro.y) * 0.98f;
+					rv.k = (lt->pos[2] + (lu[2] * s_lpcf[ri][0] + lv[2] * s_lpcf[ri][1]) * sr - ro.z) * 0.98f;
+					if (!collision_test_vector(col_flags, &ro, &rv, NONE, &hit))
+						unocc++;
+				}
+				vis = (float)unocc / 3.0f;
+			}
+			else
+			{
+				real_vector3d rv;
+				struct collision_result hit;
+				rv.i = (lt->pos[0] - ro.x) * 0.98f;
+				rv.j = (lt->pos[1] - ro.y) * 0.98f;
+				rv.k = (lt->pos[2] - ro.z) * 0.98f;
+				if (collision_test_vector(col_flags, &ro, &rv, NONE, &hit))
+					vis = 0.0f;
+			}
 		}
 
-		atten *= (vis + opts->bounce_strength * (1.0f - vis));
+		atten *= (vis + opts->bounce_strength * 0.25f * (1.0f - vis));
 		rad_r += lt->color[0] * atten;
 		rad_g += lt->color[1] * atten;
 		rad_b += lt->color[2] * atten;
 	}
 
-	out_rgb[0] = lm_clampf(rad_r, 0.0f, 1.0f);
-	out_rgb[1] = lm_clampf(rad_g, 0.0f, 1.0f);
-	out_rgb[2] = lm_clampf(rad_b, 0.0f, 1.0f);
+	out_rgb[0] = lm_soft_knee(rad_r);
+	out_rgb[1] = lm_soft_knee(rad_g);
+	out_rgb[2] = lm_soft_knee(rad_b);
 }
 
 static float lm_edge_fn(float ax, float ay, float bx, float by, float cx, float cy)
@@ -1919,11 +1928,14 @@ static int lm_tri_vec_reserve(struct of_lm_tri_vec *v, int needed)
 	return 1;
 }
 
-static int lm_tri_vec_push(
+static int lm_tri_vec_push_color(
 	struct of_lm_tri_vec *v,
 	float const a[3],
 	float const b[3],
-	float const c[3])
+	float const c[3],
+	float cr,
+	float cg,
+	float cb)
 {
 	float e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
 	float e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
@@ -1937,10 +1949,19 @@ static int lm_tri_vec_push(
 	if (!lm_tri_vec_reserve(v, v->count + 1))
 		return 0;
 	t = &v->data[v->count++];
-	t->v0[0] = a[0]; t->v0[1] = a[1]; t->v0[2] = a[2]; t->v0[3] = 0.0f;
-	t->e1[0] = e1x;  t->e1[1] = e1y;  t->e1[2] = e1z;  t->e1[3] = 0.0f;
-	t->e2[0] = e2x;  t->e2[1] = e2y;  t->e2[2] = e2z;  t->e2[3] = 0.0f;
+	t->v0[0] = a[0]; t->v0[1] = a[1]; t->v0[2] = a[2]; t->v0[3] = cr;
+	t->e1[0] = e1x;  t->e1[1] = e1y;  t->e1[2] = e1z;  t->e1[3] = cg;
+	t->e2[0] = e2x;  t->e2[1] = e2y;  t->e2[2] = e2z;  t->e2[3] = cb;
 	return 1;
+}
+
+static int lm_tri_vec_push(
+	struct of_lm_tri_vec *v,
+	float const a[3],
+	float const b[3],
+	float const c[3])
+{
+	return lm_tri_vec_push_color(v, a, b, c, 0.44f, 0.44f, 0.44f);
 }
 
 static void lm_append_proxy_box_tris_vec(
@@ -2285,9 +2306,32 @@ static int lm_ensure_gpu_scene(struct structure_bsp *sbsp)
 		for (mi = 0; mi < lm->materials.count; mi++)
 		{
 			struct structure_material const *mat = TAG_BLOCK_GET_ELEMENT(&lm->materials, mi, struct structure_material);
+			struct shader const *sh;
+			float cr = 0.48f, cg = 0.46f, cb = 0.44f;
 			int si;
 			if (!mat || mat->surface_count <= 0)
 				continue;
+			sh = (mat->shader.index != NONE) ? shader_definition_get(mat->shader.index) : NULL;
+			if (sh)
+			{
+				struct shader_radiosity_properties const *rp = &sh->base.radiosity;
+				float em_sum = rp->color_of_emitted_light.red + rp->color_of_emitted_light.green + rp->color_of_emitted_light.blue;
+				float tn_sum = rp->tint_color.red + rp->tint_color.green + rp->tint_color.blue;
+				if (rp->power > 0.05f && em_sum > 0.01f)
+				{
+					/* Negative RGB encodes emissive BSP light panels for 1-bounce GPU radiosity */
+					float pwr = lm_clampf(rp->power, 0.05f, 6.0f);
+					cr = -lm_clampf(rp->color_of_emitted_light.red, 0.0f, 2.0f) * pwr;
+					cg = -lm_clampf(rp->color_of_emitted_light.green, 0.0f, 2.0f) * pwr;
+					cb = -lm_clampf(rp->color_of_emitted_light.blue, 0.0f, 2.0f) * pwr;
+				}
+				else if (tn_sum > 0.02f)
+				{
+					cr = lm_clampf(rp->tint_color.red, 0.08f, 0.92f);
+					cg = lm_clampf(rp->tint_color.green, 0.08f, 0.92f);
+					cb = lm_clampf(rp->tint_color.blue, 0.08f, 0.92f);
+				}
+			}
 			for (si = 0; si < mat->surface_count; si++)
 			{
 				long surf_idx = mat->first_surface_index + si;
@@ -2309,13 +2353,13 @@ static int lm_ensure_gpu_scene(struct structure_bsp *sbsp)
 				if (k < 3)
 					continue;
 				prev_c = vec.count;
-				if (lm_tri_vec_push(&vec, p[0], p[1], p[2]) && vec.count > prev_c)
+				if (lm_tri_vec_push_color(&vec, p[0], p[1], p[2], cr, cg, cb) && vec.count > prev_c)
 					bsp_tris++;
 			}
 		}
 	}
 
-	object_iterator_new(&it, _object_mask_scenery | _object_mask_machine | _object_mask_control, 0);
+	object_iterator_new(&it, _object_mask_scenery | _object_mask_machine | _object_mask_control | _object_mask_light_fixture, 0);
 	while ((obj = (struct object_datum *)object_iterator_next(&it)) != NULL)
 	{
 		int added = 0;
@@ -2365,27 +2409,31 @@ static int lm_ensure_gpu_scene(struct structure_bsp *sbsp)
 	return ok;
 }
 
-static int lm_ensure_gpu_page_gbuffer(struct structure_bsp *sbsp, int bitmap_index, int w, int h, struct of_lm_page_cache const *pc)
+static int lm_ensure_gpu_page_gbuffer(struct structure_bsp *sbsp, int bitmap_index, int w, int h, struct of_lm_page_cache *pc)
 {
 	size_t n_pix;
 	float *pos_cov, *nrm_pad, *orig_rgb;
+	uint8_t *exact_cov;
 	int lmi, mi, i, ok = 0;
 
 	if (!sbsp || bitmap_index < 0 || !pc || !pc->orig_rgba)
 		return 0;
-	if (openforge_lightmap_gpu_has_page_gbuffer(s_lm_cache.bsp_tag_index, bitmap_index, w, h))
+	if (pc->has_bounds && openforge_lightmap_gpu_has_page_gbuffer(s_lm_cache.bsp_tag_index, bitmap_index, w, h))
 		return 1;
 
 	lm_ensure_surface_indoor_mask(sbsp);
+	pc->has_bounds = 0;
 	n_pix = (size_t)w * (size_t)h;
 	pos_cov = (float *)calloc(n_pix * 4u, sizeof(float));
 	nrm_pad = (float *)calloc(n_pix * 4u, sizeof(float));
 	orig_rgb = (float *)calloc(n_pix * 4u, sizeof(float));
-	if (!pos_cov || !nrm_pad || !orig_rgb)
+	exact_cov = (uint8_t *)calloc(n_pix, 1u);
+	if (!pos_cov || !nrm_pad || !orig_rgb || !exact_cov)
 	{
 		free(pos_cov);
 		free(nrm_pad);
 		free(orig_rgb);
+		free(exact_cov);
 		return 0;
 	}
 
@@ -2457,12 +2505,14 @@ static int lm_ensure_gpu_page_gbuffer(struct structure_bsp *sbsp, int bitmap_ind
 						float w0, w1, w2;
 						float wp[3], wn[3], nl;
 						int pidx = py * w + px;
-						if (pos_cov[pidx * 4 + 3] > 0.5f)
-							continue;
+						int is_exact;
 						w0 = lm_edge_fn(sx[1], sy[1], sx[2], sy[2], cx, cy) * inv_area;
 						w1 = lm_edge_fn(sx[2], sy[2], sx[0], sy[0], cx, cy) * inv_area;
 						w2 = lm_edge_fn(sx[0], sy[0], sx[1], sy[1], cx, cy) * inv_area;
 						if (w0 < -0.15f || w1 < -0.15f || w2 < -0.15f)
+							continue;
+						is_exact = (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) ? 1 : 0;
+						if (exact_cov[pidx] || (pos_cov[pidx * 4 + 3] > 0.5f && !is_exact))
 							continue;
 						w0 = lm_clampf(w0, 0.0f, 1.0f);
 						w1 = lm_clampf(w1, 0.0f, 1.0f);
@@ -2480,6 +2530,23 @@ static int lm_ensure_gpu_page_gbuffer(struct structure_bsp *sbsp, int bitmap_ind
 						if (nl > 0.0001f) { wn[0] /= nl; wn[1] /= nl; wn[2] /= nl; }
 						else { wn[0] = 0.0f; wn[1] = 0.0f; wn[2] = 1.0f; }
 
+						if (is_exact) exact_cov[pidx] = 1u;
+						if (!pc->has_bounds)
+						{
+							pc->has_bounds = 1;
+							pc->bmin[0] = pc->bmax[0] = wp[0];
+							pc->bmin[1] = pc->bmax[1] = wp[1];
+							pc->bmin[2] = pc->bmax[2] = wp[2];
+						}
+						else
+						{
+							if (wp[0] < pc->bmin[0]) pc->bmin[0] = wp[0];
+							if (wp[1] < pc->bmin[1]) pc->bmin[1] = wp[1];
+							if (wp[2] < pc->bmin[2]) pc->bmin[2] = wp[2];
+							if (wp[0] > pc->bmax[0]) pc->bmax[0] = wp[0];
+							if (wp[1] > pc->bmax[1]) pc->bmax[1] = wp[1];
+							if (wp[2] > pc->bmax[2]) pc->bmax[2] = wp[2];
+						}
 						pos_cov[pidx * 4 + 0] = wp[0];
 						pos_cov[pidx * 4 + 1] = wp[1];
 						pos_cov[pidx * 4 + 2] = wp[2];
@@ -2499,6 +2566,7 @@ static int lm_ensure_gpu_page_gbuffer(struct structure_bsp *sbsp, int bitmap_ind
 	free(pos_cov);
 	free(nrm_pad);
 	free(orig_rgb);
+	free(exact_cov);
 	return ok;
 }
 
@@ -2569,23 +2637,41 @@ static void lm_fill_gpu_params(
 	for (i = 0; i < light_count && bl_cnt < OF_GPU_LM_MAX_BAKE_LIGHTS; i++)
 	{
 		struct openforge_bake_light const *b = &lights[i];
+		float dlen, dx, dy, dz, cmin, inner_cos, srad;
 		if (!b || !b->active || b->intensity <= 0.001f)
 			continue;
+		dlen = sqrtf(b->dir[0] * b->dir[0] + b->dir[1] * b->dir[1] + b->dir[2] * b->dir[2]);
+		if (dlen > 0.0001f)
+		{
+			dx = b->dir[0] / dlen;
+			dy = b->dir[1] / dlen;
+			dz = b->dir[2] / dlen;
+		}
+		else
+		{
+			dx = 0.0f;
+			dy = 0.0f;
+			dz = -1.0f;
+		}
+		cmin = lm_clampf(b->cone_cos, 0.05f, 0.985f);
+		inner_cos = lm_clampf(cmin + (1.0f - cmin) * 0.35f, cmin + 0.015f, 0.999f);
+		srad = b->source_radius >= 0.0f ? b->source_radius : 0.35f;
 		out->bake_lights[bl_cnt].pos_radius[0] = b->pos[0];
 		out->bake_lights[bl_cnt].pos_radius[1] = b->pos[1];
 		out->bake_lights[bl_cnt].pos_radius[2] = b->pos[2];
 		out->bake_lights[bl_cnt].pos_radius[3] = b->radius;
-		out->bake_lights[bl_cnt].dir_cone[0] = b->dir[0];
-		out->bake_lights[bl_cnt].dir_cone[1] = b->dir[1];
-		out->bake_lights[bl_cnt].dir_cone[2] = b->dir[2];
-		out->bake_lights[bl_cnt].dir_cone[3] = b->cone_cos;
+		out->bake_lights[bl_cnt].dir_cone[0] = dx;
+		out->bake_lights[bl_cnt].dir_cone[1] = dy;
+		out->bake_lights[bl_cnt].dir_cone[2] = dz;
+		out->bake_lights[bl_cnt].dir_cone[3] = cmin;
 		out->bake_lights[bl_cnt].color_intensity[0] = b->color[0];
 		out->bake_lights[bl_cnt].color_intensity[1] = b->color[1];
 		out->bake_lights[bl_cnt].color_intensity[2] = b->color[2];
 		out->bake_lights[bl_cnt].color_intensity[3] = b->intensity;
 		out->bake_lights[bl_cnt].meta[0] = (float)b->type;
 		out->bake_lights[bl_cnt].meta[1] = b->cast_shadows ? 1.0f : 0.0f;
-		out->bake_lights[bl_cnt].meta[2] = 1.0f;
+		out->bake_lights[bl_cnt].meta[2] = inner_cos;
+		out->bake_lights[bl_cnt].meta[3] = srad;
 		bl_cnt++;
 	}
 
@@ -2723,12 +2809,14 @@ static void lm_rebake_single_bsp_lightmap(
 						float w0, w1, w2;
 						float world_p[3], world_n[3], rgb[3], orig_rgb[3];
 						int pidx = py * w + px;
-						if (cov[pidx])
-							continue;
+						int is_exact;
 						w0 = lm_edge_fn(sx[1], sy[1], sx[2], sy[2], cx, cy) * inv_area;
 						w1 = lm_edge_fn(sx[2], sy[2], sx[0], sy[0], cx, cy) * inv_area;
 						w2 = lm_edge_fn(sx[0], sy[0], sx[1], sy[1], cx, cy) * inv_area;
 						if (w0 < -0.15f || w1 < -0.15f || w2 < -0.15f)
+							continue;
+						is_exact = (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) ? 1 : 0;
+						if (cov[pidx] >= 2u || (cov[pidx] && !is_exact))
 							continue;
 						w0 = lm_clampf(w0, 0.0f, 1.0f);
 						w1 = lm_clampf(w1, 0.0f, 1.0f);
@@ -2746,6 +2834,22 @@ static void lm_rebake_single_bsp_lightmap(
 							float nl = sqrtf(world_n[0] * world_n[0] + world_n[1] * world_n[1] + world_n[2] * world_n[2]);
 							if (nl > 0.0001f) { world_n[0] /= nl; world_n[1] /= nl; world_n[2] /= nl; }
 						}
+						if (!pc->has_bounds)
+						{
+							pc->has_bounds = 1;
+							pc->bmin[0] = pc->bmax[0] = world_p[0];
+							pc->bmin[1] = pc->bmax[1] = world_p[1];
+							pc->bmin[2] = pc->bmax[2] = world_p[2];
+						}
+						else
+						{
+							if (world_p[0] < pc->bmin[0]) pc->bmin[0] = world_p[0];
+							if (world_p[1] < pc->bmin[1]) pc->bmin[1] = world_p[1];
+							if (world_p[2] < pc->bmin[2]) pc->bmin[2] = world_p[2];
+							if (world_p[0] > pc->bmax[0]) pc->bmax[0] = world_p[0];
+							if (world_p[1] > pc->bmax[1]) pc->bmax[1] = world_p[1];
+							if (world_p[2] > pc->bmax[2]) pc->bmax[2] = world_p[2];
+						}
 						orig_rgb[0] = (float)pc->orig_rgba[pidx * 4 + 0] / 255.0f;
 						orig_rgb[1] = (float)pc->orig_rgba[pidx * 4 + 1] / 255.0f;
 						orig_rgb[2] = (float)pc->orig_rgba[pidx * 4 + 2] / 255.0f;
@@ -2754,7 +2858,7 @@ static void lm_rebake_single_bsp_lightmap(
 								s_lm_cache.surf_indoor[surf_idx]) ? 1 : 0;
 							lm_eval_illumination(world_p, world_n, orig_rgb, is_in, opts, lights, light_count, 1, rgb);
 						}
-						cov[pidx] = 1;
+						cov[pidx] = (uint8_t)(is_exact ? 2u : 1u);
 						accum[pidx * 3 + 0] = rgb[0];
 						accum[pidx * 3 + 1] = rgb[1];
 						accum[pidx * 3 + 2] = rgb[2];
@@ -2933,11 +3037,32 @@ int openforge_lightmap_rebake_live(
 	return openforge_lightmap_apply_live(grade, opts);
 }
 
-int openforge_lightmap_rebake_begin(
+static int lm_sphere_intersects_aabb(
+	float const center[3],
+	float radius,
+	float const bmin[3],
+	float const bmax[3])
+{
+	float d2 = 0.0f;
+	int a;
+	for (a = 0; a < 3; a++)
+	{
+		float d = 0.0f;
+		if (center[a] < bmin[a]) d = bmin[a] - center[a];
+		else if (center[a] > bmax[a]) d = center[a] - bmax[a];
+		d2 += d * d;
+	}
+	return d2 <= radius * radius;
+}
+
+int openforge_lightmap_rebake_dirty_begin_ex(
 	struct openforge_lightmap_rebake_opts const *opts,
 	struct openforge_bake_light const *lights,
 	int light_count,
-	struct openforge_lightmap_grade const *grade)
+	struct openforge_lightmap_grade const *grade,
+	float const *dirty_center,
+	float dirty_radius,
+	int silent)
 {
 	struct structure_bsp *sbsp = global_structure_bsp_get();
 	if (!opts || !sbsp || !lm_ensure_live_cache() || sbsp->lightmaps.count <= 0)
@@ -2945,6 +3070,7 @@ int openforge_lightmap_rebake_begin(
 	s_lm_cache.preview_before = 0;
 	memset(&s_async_rebake, 0, sizeof(s_async_rebake));
 	s_async_rebake.active = 1;
+	s_async_rebake.silent = silent ? 1 : 0;
 	s_async_rebake.cur_lmi = 0;
 	s_async_rebake.total_lmi = (int)sbsp->lightmaps.count;
 	s_async_rebake.opts = *opts;
@@ -2952,9 +3078,38 @@ int openforge_lightmap_rebake_begin(
 		lights, light_count, s_async_rebake.compact_lights, OPENFORGE_MAX_BAKE_LIGHTS);
 	if (grade) s_async_rebake.grade = *grade;
 	else openforge_lightmap_grade_defaults(&s_async_rebake.grade);
+	if (dirty_center && dirty_radius > 0.05f)
+	{
+		s_async_rebake.use_dirty_sphere = 1;
+		s_async_rebake.dirty_center[0] = dirty_center[0];
+		s_async_rebake.dirty_center[1] = dirty_center[1];
+		s_async_rebake.dirty_center[2] = dirty_center[2];
+		s_async_rebake.dirty_radius = dirty_radius;
+	}
 	s_async_rebake.start_ms = openforge_lightmap_gpu_now_ms();
 	s_async_rebake.use_gpu = (!opts->force_cpu && lm_ensure_gpu_scene(sbsp)) ? 1 : 0;
 	return 1;
+}
+
+int openforge_lightmap_rebake_dirty_begin(
+	struct openforge_lightmap_rebake_opts const *opts,
+	struct openforge_bake_light const *lights,
+	int light_count,
+	struct openforge_lightmap_grade const *grade,
+	float const *dirty_center,
+	float dirty_radius)
+{
+	return openforge_lightmap_rebake_dirty_begin_ex(
+		opts, lights, light_count, grade, dirty_center, dirty_radius, 0);
+}
+
+int openforge_lightmap_rebake_begin(
+	struct openforge_lightmap_rebake_opts const *opts,
+	struct openforge_bake_light const *lights,
+	int light_count,
+	struct openforge_lightmap_grade const *grade)
+{
+	return openforge_lightmap_rebake_dirty_begin(opts, lights, light_count, grade, NULL, 0.0f);
 }
 
 int openforge_lightmap_rebake_step(void)
@@ -2969,26 +3124,58 @@ int openforge_lightmap_rebake_step(void)
 		s_async_rebake.active = 0;
 		return 0;
 	}
-	batch = s_async_rebake.use_gpu ? 8 : 1;
+	batch = s_async_rebake.use_gpu ? (s_async_rebake.silent ? 16 : 8) : 1;
 	while (done_this_tick < batch && s_async_rebake.cur_lmi < s_async_rebake.total_lmi)
 	{
-		lm_rebake_single_bsp_lightmap(
-			sbsp, s_async_rebake.cur_lmi,
-			&s_async_rebake.opts,
-			s_async_rebake.compact_lights,
-			s_async_rebake.compact_light_count,
-			s_async_rebake.use_gpu,
-			s_async_rebake.page_done);
+		struct structure_lightmap const *lm = TAG_BLOCK_GET_ELEMENT(
+			&sbsp->lightmaps, s_async_rebake.cur_lmi, struct structure_lightmap);
+		int bm_idx = (lm && lm->bitmap_index >= 0 && lm->bitmap_index < s_lm_cache.page_count)
+			? lm->bitmap_index : -1;
+		int skip = 0;
+		if (bm_idx >= 0 && bm_idx < OF_LM_MAX_PAGES && s_async_rebake.page_done[bm_idx])
+			skip = 1;
+		else if (bm_idx >= 0 && bm_idx < OF_LM_MAX_PAGES && s_async_rebake.use_dirty_sphere)
+		{
+			struct of_lm_page_cache const *pc = &s_lm_cache.pages[bm_idx];
+			if (pc->has_rebake && pc->has_bounds &&
+				!lm_sphere_intersects_aabb(
+					s_async_rebake.dirty_center,
+					s_async_rebake.dirty_radius + 1.0f,
+					pc->bmin,
+					pc->bmax))
+			{
+				s_async_rebake.page_done[bm_idx] = 1u;
+				skip = 1;
+			}
+		}
+		if (!skip)
+		{
+			lm_rebake_single_bsp_lightmap(
+				sbsp, s_async_rebake.cur_lmi,
+				&s_async_rebake.opts,
+				s_async_rebake.compact_lights,
+				s_async_rebake.compact_light_count,
+				s_async_rebake.use_gpu,
+				s_async_rebake.page_done);
+			if (bm_idx >= 0 && bm_idx < OF_LM_MAX_PAGES)
+				s_async_rebake.page_updated[bm_idx] = 1u;
+			done_this_tick++;
+		}
 		s_async_rebake.cur_lmi++;
-		done_this_tick++;
 	}
 	if (s_async_rebake.cur_lmi >= s_async_rebake.total_lmi)
 	{
 		extern void forge_set_status(char const *fmt, ...);
+		int was_silent = s_async_rebake.silent;
 		s_async_rebake.active = 0;
 		s_lm_last_used_gpu = s_async_rebake.use_gpu;
 		s_lm_last_bake_ms = openforge_lightmap_gpu_now_ms() - s_async_rebake.start_ms;
-		openforge_lightmap_apply_live(&s_async_rebake.grade, &s_async_rebake.opts);
+		openforge_lightmap_apply_page_subset(
+			&s_async_rebake.grade,
+			&s_async_rebake.opts,
+			s_async_rebake.use_dirty_sphere ? s_async_rebake.page_updated : NULL);
+		if (was_silent)
+			return 3; /* silent preview finished */
 		forge_set_status("%s Lightmap Re-Bake Complete (%d/%d pages in %.0f ms)",
 			s_lm_last_used_gpu ? "GPU" : "CPU",
 			openforge_lightmap_baked_page_count(),
@@ -3014,7 +3201,7 @@ void openforge_lightmap_draw_progress_hud(short win_x0, short win_y0, short win_
 	short x0, y0, bar_w, fill_w;
 	char msg[96];
 	(void)win_y0;
-	if (!s_async_rebake.active || s_async_rebake.total_lmi <= 0)
+	if (!s_async_rebake.active || s_async_rebake.silent || s_async_rebake.total_lmi <= 0)
 		return;
 	pct = (s_async_rebake.cur_lmi * 100) / s_async_rebake.total_lmi;
 	x0 = (short)((win_x0 + win_x1 - bw) / 2);

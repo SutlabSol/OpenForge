@@ -203,10 +203,13 @@ static void of_ensure_parent_dirs(const char *file_path)
 
 static int of_sibling_halo_exists(void)
 {
-	char halo_path[1200];
+	char exe_path[1200];
 
-	updater_path(halo_path, sizeof(halo_path), "halo.exe");
-	return SDL_GetPathInfo(halo_path, NULL) ? 1 : 0;
+	updater_path(exe_path, sizeof(exe_path), "OpenCE.exe");
+	if (SDL_GetPathInfo(exe_path, NULL))
+		return 1;
+	updater_path(exe_path, sizeof(exe_path), "halo.exe");
+	return SDL_GetPathInfo(exe_path, NULL) ? 1 : 0;
 }
 
 static int of_should_skip_replace_side_by_side(const char *name)

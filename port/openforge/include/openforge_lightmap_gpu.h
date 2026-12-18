@@ -34,7 +34,7 @@ struct of_gpu_bake_light
 	float pos_radius[4];      /* xyz = world pos, w = radius */
 	float dir_cone[4];        /* xyz = normalized spot/dir vector, w = cone_cos */
 	float color_intensity[4]; /* rgb = color, w = intensity */
-	float meta[4];            /* x = type, y = cast_shadows, z = active */
+	float meta[4];            /* x = type (0=point, 1=spot, 2=dir), y = cast_shadows, z = inner_cone_cos, w = source_radius */
 };
 
 /* All-vec4 std430 parameter block matching GPU uniform/storage buffer 1:1 */

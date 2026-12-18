@@ -12,6 +12,7 @@ BUILD_WIN = ROOT / "build/windows"
 VERSION_H = ROOT / "port/openforge/include/openforge_version.h"
 
 FORBIDDEN_VANILLA_ROOT_FILES = {
+    "OpenCE.exe",
     "halo.exe",
     "SDL3.dll",
     "brokers.txt",
@@ -29,6 +30,7 @@ FORBIDDEN_VANILLA_ROOT_FILES = {
 }
 
 FORBIDDEN_STANDALONE_ENTRIES = {
+    "OpenCE.exe",
     "halo.exe",
     "config.toml",
     "openforge.toml",
@@ -54,7 +56,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.30.0"
+    return "1.31.1"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -72,6 +74,14 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.31.1:\n"
+        "- Bake Light Grab Controls & Scroll Fix: fixed mouse wheel scroll capture while holding a Bake Light, added [Scroll] hold distance, [Shift+Scroll] radius, [Shift+Q/E] intensity without Monitor vertical flight interference, [Ctrl+Scroll] spotlight cone angle, [V] aim direction, and live pill-bar readouts\n"
+        "- Live Light Drag Preview: moving or adjusting a held Spotlight or Point Light now triggers throttled silent fast-preview GPU dirty-page lightmap rebakes in real time and commits a final clean dirty-region rebake on placement\n"
+        "- Expanded Monitor Visor HUD Overlay: widened the 343 Spark / Sentinel optical visor lens ring radii (0.600..0.650, wash end 0.704) while keeping all HUD corners clear\n\n"
+        "New in v1.31.0:\n"
+        "- Edit Map Campaign & Multiplayer Tabs: added the XBOX/CE/MCC Campaign & Multiplayer category tab bar directly to Edit Map so solo Forge creators can pick Campaign or Multiplayer maps across all three formats\n"
+        "- Upgraded Spotlight & Lightmap Engine ([F7] Environment Studio): added immediate GPU auto-rebake when placing/editing/releasing Bake Lights (including selective dirty-page rebaking), fixed spotlight vector normalization and fallback direction across CPU/GPU/gizmo, exposed per-light Color Presets, Intensity, Radius, Spotlight Cone Angle (`Shift+Scroll` in grab), Soft Shadow/Penumbra Radius, Directional shadows, and Move/Aim to Camera\n"
+        "- True 1-Bounce GI, Emissives & Wavelet Denoising: added BVH closest-hit colored 1-bounce Global Illumination, negative-RGB emissive BSP panels, Edge-Avoiding A-Trous Wavelet denoising, windowed inverse-square light falloff with soft-knee highlight compression, exact-barycentric G-buffer priority, and Bayer 4x4 ordered-dithered DXT1 compression\n\n"
         "New in v1.30.0:\n"
         "- Synced Engine Base to Latest OpenCE (f723d523, network v46 / capabilities v45-46): merged 68 upstream commits including lobby status/map voting updates, 4x HUD texture upscaling, mod picture/sound fixes, custom map loading & shader updates, and driver threading improvements\n"
         "- OpenForge Standalone Preservation & Protocol Isolation: kept standalone OpenForge.exe (no legacy halo.exe/OpenCE.exe rename), preserved OpenForge & Social menus cleanly across menus.json and network_chat.c, updated updater paths for OpenForge.exe, and bumped Co-Op Forge isolated protocol version to 0x4F460007 (advertising OpenForge version cleanly while Test Map switches dynamically to OpenCE v44/v46)\n\n"

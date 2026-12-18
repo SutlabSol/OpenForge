@@ -24,6 +24,7 @@ def generated(fault=None):
     "invalid_sky",
     "bvh_occlusion",
     "tri_strip_decode",
+    "bvh_tri_albedo_emissive",
 ])
 def test_case(case):
     status, output = run(build("forge_lightmap", generated()), case)

@@ -13,9 +13,9 @@ HEIGHT = 1080
 
 # Aspect-corrected circular radii (normalized to screen height; center = 0).
 # Kept well inside all four HUD corners (radar, shield/Forge counter, ammo).
-R_INNER = 0.540
-R_OUTER = 0.590
-R_WASH_END = 0.666
+R_INNER = 0.600
+R_OUTER = 0.650
+R_WASH_END = 0.704
 
 
 def _clamp01(a: np.ndarray) -> np.ndarray:
