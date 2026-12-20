@@ -222,11 +222,13 @@ SCREENS = {
         "same_place": ["hud_button_style_xbox", "hud_button_style_ps", "hud_button_style_switch", "detected_button_style"],
         "rows": [
             ("AUTO BUTTON DETECTION:", "input.auto_button_detection", ON_OFF,
-             "Detect controller artwork and, with Keyboard\nGlyphs enabled, follow keyboard/mouse activity.", None),
+             "Use controller prompts while a pad is connected.\nUnplug it to return to keyboard prompts.", None),
             ("KEYBOARD GLYPHS:", "display.keyboard_glyphs", ON_OFF,
-             "Opt in to automatic keyboard/mouse keycaps.\nRequires Auto Button Detection.", None),
+             "Show keycaps when using a keyboard or mouse.\nRequires Auto Button Detection.", None),
             ("MENU GLYPHS:", "display.menu_button_glyphs", ON_OFF,
              "Use dark gems for Xbox and PlayStation, gems for\nSwitch, or keycaps for keyboard menu controls.", None),
+            ("CONTROLLER NAVIGATION:", "input.controller_navigation", ON_OFF,
+             "Use controller shortcuts in PC menus. With Menu\nGlyphs off, prompts use Xbox buttons.", None),
             ("BUTTON STYLE:", "display.hud_button_style", XBOX_BUTTON_STYLES + PS_BUTTON_STYLES + SWITCH_BUTTON_STYLES + [("KEYBOARD", "keyboard")],
              "Manual style when auto detection is off. Keyboard\nuses current bindings; controllers need High-Res HUD.", None),
             ("BUTTON STYLE:", "display.hud_button_style_xbox", XBOX_BUTTON_STYLES,
@@ -420,7 +422,7 @@ SCREENS["video_settings/shadows"] = {
     "rows": [
         ("SHADOW MODE:", "display.modern_shadows",
          [("CLASSIC", "off"), ("MODERN HARD", "hard"), ("MODERN SOFT", "soft")],
-         "Choose Classic, Hard or Soft shadows.\nApplies on next map load.", "desktop"),
+         "Choose a shadow mode supported by your GPU.\nApplies on next map load.", "desktop"),
         ("SHADOW RESOLUTION:", "display.shadow_resolution",
          [(str(size), str(size)) for size in (128, 256, 512, 1024, 2048)],
          "Shadow map size. For Modern shadows, use 2048 on\nmid-range or faster GPUs and 1024 on lower-end GPUs.", None),
@@ -1549,6 +1551,7 @@ BITMAP_FRAMES = {
 # the titles this port has that the PC version has not, set as its headers
 # are (port/assets/menus/port_svg): bitmap name, text
 TITLES = {
+    "main_menu/header_enter_name": "ENTER NAME",
     "main_menu/mods/header_mods": "MODS",
     f"{MT}/join_game/header_server_browser": "SERVER BROWSER",
     f"{MT}/join_game/header_direct_link": "DIRECT LINK",
@@ -2421,8 +2424,8 @@ def _lobby() -> list:
                                                 ("font", "ui\\large_ui"), ("color", "#FF2896FF")], [])
     lines += _widget(f"{base}/preview_button_bar", [("type", "column_list"), ("width", 640), ("height", 28),
                                                     ("flags", "pass_unhandled_to_focused_child left_right_tabs_items")],
-                     [f'<child widget="{base}/preview_button_join" x="250" y="1"/>',
-                      f'<child widget="{base}/preview_button_add" x="380" y="1"/>',
+                     [f'<child widget="{base}/preview_button_add" x="250" y="1"/>',
+                      f'<child widget="{base}/preview_button_join" x="380" y="1"/>',
                       f'<child widget="{base}/preview_button_back" x="510" y="1"/>'])
     for key, caption, run in (("join", "JOIN GAME", "port lobby preview join"),
                               ("add", "ADD PLAYER", "port lobby add player"),

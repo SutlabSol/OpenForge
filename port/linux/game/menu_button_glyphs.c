@@ -6,6 +6,8 @@ or the fixed menu keys, independently of gameplay bindings.
 */
 #include "cseries.h"
 #include "menu_button_glyphs.h"
+#include "menu_map_vote.h"
+#include "input/input.h"
 #include "controller_glyphs.h"
 #include "controller_buttons.h"
 #include "keyboard_prompts.h"
@@ -18,9 +20,29 @@ or the fixed menu keys, independently of gameplay bindings.
 #include <string.h>
 #include <wchar.h>
 
+unsigned long config_changes(void);
 int config_boolean(char const *name);
 char const *config_string(char const *name);
 struct bitmap_data *hud_hires_button_bitmap(short style, short slot);
+
+boolean menu_controller_navigation(short port)
+{
+    static unsigned long read_at;
+    static enum { unread, off, automatic, always } mode;
+    unsigned long changes = config_changes();
+
+    if (port < 0 || port >= 4) return FALSE;
+    /* (each prompt uses the same settings, but pads can come and go between draws) */
+    if (mode == unread || read_at != changes)
+    {
+        if (!config_boolean("input.controller_navigation") || strcmp(config_string("display.menus"), "pc"))
+            mode = off;
+        else
+            mode = config_boolean("input.auto_button_detection") ? automatic : always;
+        read_at = changes;
+    }
+    return mode == always || (mode == automatic && keyboard_prompt_pad_connected(port));
+}
 
 static boolean menu_button_glyph_enabled(short button, short port)
 {
@@ -90,15 +112,41 @@ short menu_button_glyph_compact_key_width(short button)
     return (short)(menu_button_key_layout(button, NULL, 0, TRUE) + .999f);
 }
 
+static struct bitmap_data *menu_button_bitmap(short button, short port, boolean styled, boolean shortcut,
+    real_rectangle2d *uv)
+{
+    struct bitmap_data *bitmap;
+    real x, y, art_width, art_height;
+    short style;
+
+    style = styled ? (short)controller_menu_button_style(port) : 2;
+    /* (the menu groups the Xbox styles together, but modern Xbox always uses LB and RB) */
+    if (style < 3 && (button >= 6 || (button >= 4 && (shortcut || controller_button_style_for_port(port) == 3))))
+        style = 3;
+    bitmap = style >= 3 || button >= 4 ? controller_glyph_bitmap(style, button, uv) : NULL;
+    if (!bitmap && style < 3)
+    {
+        bitmap = hud_hires_button_bitmap(style, button);
+        x = y = 0.0f; art_width = 21.0f; art_height = 26.0f;
+        hud_button_face_bounds(style, button, &x, &y, &art_width, &art_height);
+        /* Legacy helper describes the 168x208 sampled portion of its 256px sheet. */
+        uv->x0 = -x / art_width * (168.0f / 256.0f);
+        uv->y0 = -y / art_height * (208.0f / 256.0f);
+        uv->x1 = (21.0f - x) / art_width * (168.0f / 256.0f);
+        uv->y1 = (26.0f - y) / art_height * (208.0f / 256.0f);
+    }
+    return bitmap;
+}
+
 static boolean menu_button_draw(short button, short port, rectangle2d const *bounds,
-    rectangle2d const *clip, pixel32 color, boolean styled)
+    rectangle2d const *clip, pixel32 color, boolean styled, boolean shortcut)
 {
     struct bitmap_data *bitmap;
     struct rasterizer_dynamic_screen_geometry_parameters parameters;
     struct dynamic_screen_vertex vertices[4];
     real_rectangle2d uv;
     rectangle2d key_box;
-    short style, i;
+    short i;
     boolean compact;
     real width, height, fit, x, y, art_width, art_height;
     width = bounds->x1 - bounds->x0; height = bounds->y1 - bounds->y0;
@@ -106,7 +154,7 @@ static boolean menu_button_draw(short button, short port, rectangle2d const *bou
     /* A partially clipped slot keeps the native renderer's clipping contract. */
     if (clip && (bounds->x0 < clip->x0 || bounds->y0 < clip->y0 ||
         bounds->x1 > clip->x1 || bounds->y1 > clip->y1)) return FALSE;
-    if (styled && keyboard_prompt_enabled(port))
+    if (styled && !shortcut && keyboard_prompt_enabled(port))
     {
         if (button >= 4)
             return menu_button_key_layout(button, bounds, color, TRUE) > 0.0f;
@@ -119,22 +167,7 @@ static boolean menu_button_draw(short button, short port, rectangle2d const *bou
         if (key_box.x0 < 0) return FALSE;
         return menu_button_key_layout(button, &key_box, color, compact) > 0.0f;
     }
-    style = styled ? (short)controller_menu_button_style(port) : 2;
-    /* (the menu groups the Xbox styles together, but modern Xbox always uses LB and RB) */
-    if (style < 3 && (button >= 6 || (button >= 4 && controller_button_style_for_port(port) == 3)))
-        style = 3;
-    bitmap = style >= 3 || button >= 4 ? controller_glyph_bitmap(style, button, &uv) : NULL;
-    if (!bitmap && style < 3)
-    {
-        bitmap = hud_hires_button_bitmap(style, button);
-        x = y = 0.0f; art_width = 21.0f; art_height = 26.0f;
-        hud_button_face_bounds(style, button, &x, &y, &art_width, &art_height);
-        /* Legacy helper describes the 168x208 sampled portion of its 256px sheet. */
-        uv.x0 = -x / art_width * (168.0f / 256.0f);
-        uv.y0 = -y / art_height * (208.0f / 256.0f);
-        uv.x1 = (21.0f - x) / art_width * (168.0f / 256.0f);
-        uv.y1 = (26.0f - y) / art_height * (208.0f / 256.0f);
-    }
+    bitmap = menu_button_bitmap(button, port, styled, shortcut, &uv);
     if (!bitmap) return FALSE;
     art_width = uv.x1 - uv.x0; art_height = uv.y1 - uv.y0;
     fit = MIN(width / art_width, height / art_height);
@@ -161,7 +194,7 @@ boolean menu_button_glyph_draw(short button, short port, rectangle2d const *boun
     rectangle2d const *clip, pixel32 color)
 {
     return menu_button_glyph_enabled(button, port) &&
-        menu_button_draw(button, port, bounds, clip, color, TRUE);
+        menu_button_draw(button, port, bounds, clip, color, TRUE, FALSE);
 }
 
 /* inline actions have no widget bitmap to fall back on when the
@@ -169,13 +202,31 @@ optional glyphs are off */
 boolean menu_button_glyph_legend(short button, short port, rectangle2d const *bounds)
 {
     return button >= 0 && button < 4 &&
-        menu_button_draw(button, port, bounds, NULL, 0xFFFFFFFFUL, menu_button_glyph_enabled(button, port));
+        menu_button_draw(button, port, bounds, NULL, 0xFFFFFFFFUL, menu_button_glyph_enabled(button, port), FALSE);
 }
 
 void menu_button_glyph_tab(boolean trigger, boolean right, short port, rectangle2d const *bounds)
 {
     short slot = trigger ? (right ? 7 : 6) : (right ? 4 : 5);
-    menu_button_draw(slot, port, bounds, NULL, 0xFFFFFFFFUL, TRUE);
+    menu_button_draw(slot, port, bounds, NULL, 0xFFFFFFFFUL, TRUE, FALSE);
+}
+
+boolean menu_controller_shortcut(short button, short port, rectangle2d const *bounds, pixel32 color)
+{
+    return menu_button_draw(button, port, bounds, NULL, color, config_boolean("display.menu_button_glyphs"), TRUE);
+}
+
+void menu_controller_page_glyph(boolean trigger, boolean right, short port, short x, short y, pixel32 color)
+{
+    short half = trigger ? 10 : 12;
+    short slot = trigger ? (right ? 7 : 6) : (right ? 4 : 5);
+    rectangle2d bounds;
+
+    bounds.x0 = x - half;
+    bounds.x1 = x + half;
+    bounds.y0 = y - 7;
+    bounds.y1 = y + 7;
+    menu_controller_shortcut(slot, port, &bounds, color);
 }
 
 boolean menu_button_glyph_inline(short icon, short port, rectangle2d *cursor)
@@ -196,12 +247,62 @@ boolean menu_button_glyph_inline(short icon, short port, rectangle2d *cursor)
     return TRUE;
 }
 
-wchar_t const *menu_button_glyph_join_hint(boolean can_join, short port)
+short menu_join_controller(short player)
 {
-    if (menu_button_glyph_enabled(0, port) && keyboard_prompt_enabled(port))
-        return can_join ? L"SPACE: join" : L"";
-    return can_join ? L"SPACE: join    ENTER: select    ESC: back" :
-        L"ENTER: select    ESC: back";
+    short port;
+
+    if (menu_controller_navigation(player)) return player;
+    for (port = 0; port < 4; port++)
+        if (port != player && menu_controller_navigation(port)) return port;
+    return NONE;
+}
+
+/* the carnage report is drawn over the game, without a menu button bar */
+boolean menu_postgame_prompts(boolean host, short top, real alpha)
+{
+    short port = menu_join_controller(0);
+    boolean navigation = port != NONE;
+    boolean styled = menu_button_glyph_enabled(0, 0);
+    boolean keyboard;
+    real_rectangle2d uv;
+    short button, right = 610;
+    pixel32 fade = (pixel32)(alpha * 255.0f) << 24;
+
+    if (!navigation && !styled)
+        return FALSE;
+    if (!navigation)
+        port = 0;
+    keyboard = !navigation && keyboard_prompt_enabled(port);
+
+    /* (check the host's other button before drawing LEAVE: the map's
+    fallback replaces the whole line) */
+    if (host && !keyboard && !menu_button_bitmap(_gamepad_analog_button_a, port, styled, navigation, &uv))
+        return FALSE;
+
+    /* (keep LEAVE in the same place for hosts and clients) */
+    for (button = _gamepad_analog_button_b; button >= _gamepad_analog_button_a; button--)
+    {
+        wchar_t const *caption = button == _gamepad_analog_button_b ? L"LEAVE" : L"CONTINUE";
+        short width = menu_panel_width(caption, FALSE, 1.0f);
+        rectangle2d label, icon;
+
+        if (!width)
+            return FALSE;
+        label.x1 = right;
+        label.x0 = right - width;
+        label.y0 = top + 5;
+        label.y1 = top + 27;
+        icon = label;
+        icon.x1 = label.x0 - 5;
+        icon.x0 = icon.x1 - (keyboard ? menu_button_glyph_key_width(button) : 18);
+        if (!menu_button_draw(button, port, &icon, NULL, fade | 0xFFFFFF, styled, navigation))
+            return FALSE;
+        menu_panel_text(&label, caption, FALSE, TRUE, 1.0f, fade | 0xD4D4D4);
+        if (!host)
+            break;
+        right = icon.x0 - 19;
+    }
+    return TRUE;
 }
 
 /* The stock mixed text/icon routine measures each run separately. For this
@@ -218,7 +319,8 @@ boolean menu_button_glyph_join_draw(wchar_t const *text, short port, rectangle2d
     short style, justification, initial, paragraph, middle;
     unsigned long flags;
     boolean drawn = FALSE;
-    if (!menu_button_glyph_enabled(0, port)) return FALSE;
+    boolean navigation = menu_controller_navigation(port);
+    if (!navigation && !menu_button_glyph_enabled(0, port)) return FALSE;
     token = wcsstr(text, L"%a-button");
     if (!token || wcschr(token + 9, L'%')) return FALSE;
     length = token - text;
@@ -232,7 +334,7 @@ boolean menu_button_glyph_join_draw(wchar_t const *text, short port, rectangle2d
     measure.x0 = 0; measure.x1 = 2048;
     rasterizer_unicode_string_ink_bounds(&measure, prefix, &before);
     rasterizer_unicode_string_ink_bounds(&measure, suffix, &after);
-    icon_width = keyboard_prompt_enabled(port) ? (real)menu_button_glyph_key_width(0) : 26.0f;
+    icon_width = !navigation && keyboard_prompt_enabled(port) ? (real)menu_button_glyph_key_width(0) : 26.0f;
     width = before.x1 - before.x0 + after.x1 - after.x0 + icon_width + 12.0f;
     if (width <= bounds->x1 - bounds->x0)
     {
@@ -242,8 +344,8 @@ boolean menu_button_glyph_join_draw(wchar_t const *text, short port, rectangle2d
         middle = draw_unicode_string_capital_middle(&measure, L"");
         box.y0 = middle - 13; box.y1 = middle + 13;
         draw_string_get_color(&color);
-        drawn = menu_button_glyph_draw(0, port, &box, NULL,
-            ((pixel32)(color.alpha * 255.0f) << 24) | 0xffffffUL);
+        drawn = menu_button_draw(0, port, &box, NULL,
+            ((pixel32)(color.alpha * 255.0f) << 24) | 0xffffffUL, menu_button_glyph_enabled(0, port), navigation);
         if (drawn)
         {
             after_x = x + before.x1 - before.x0 + icon_width + 12.0f;
