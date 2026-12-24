@@ -59,7 +59,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 ## Main Menu & Workflows
 
 - **Edit Map** — Opens the map selector for Xbox (`maps/`), Custom Edition (`custom_maps/`), and MCC (`mcc_maps/`) maps in 3D Forge mode.
-- **Co-Op Forge** — Hosts or joins multiplayer Forge sessions over an isolated protocol (`0x4F460007`) so Forge editing rooms never mix with vanilla OpenCE lobbies.
+- **Co-Op Forge** — Hosts or joins multiplayer Forge sessions over an isolated protocol (`0x4F460008`) so Forge editing rooms never mix with vanilla OpenCE lobbies.
 - **Test Map** — Launches a baked map in Solo, Co-Op, or Multiplayer (matching the in-game `[F6]` Test Mode toggle). Test Mode dynamically switches to vanilla OpenCE network versions (`43–45`) so players running stock `halo.exe` can join.
 - **Asset Packs** — Opens the Cross-Map Tag Browser, rebuilds the stock Xbox tag cache, opens `OpenForge/packs/`, and rescans installed `.ofpack` packs.
 - **Script Profiles** — Opens the `.ofprofile` Community Script & Game-Mode Profile Hub to browse, install, configure, or export declarative game-mode templates.

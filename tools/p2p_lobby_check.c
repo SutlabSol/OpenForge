@@ -304,7 +304,7 @@ static void lobby_checks(void)
 	hosting_token = token;
 	/* hosting a public game: listed */
 	p2p_set_hosting_public(1);
-	p2p_set_game_listing("Test game", "bloodgulch", P2P_MAP_UNKNOWN, "Slayer", 2, 0x81, 1, 0, 1, network_version_advertised(0));
+	p2p_set_game_listing("Test game", "bloodgulch", P2P_MAP_UNKNOWN, "Slayer", 2, 0x81, 1, 0, 1, 0, 0, network_version_advertised(0));
 	lobby_update(token, 3, 16);
 	check(publish_count == 1 && !published_closing && p2p_lobby_listed(), "the host publishes its listing");
 	memcpy(first, published, (size_t)published_size);
@@ -347,7 +347,7 @@ static void lobby_checks(void)
 	check(probe_count == count, "a host just timed is not probed again in the same millisecond");
 	/* a change: published again after TRIGGER_INTERVAL */
 	host_bots = 5;
-	p2p_set_game_listing(NULL, NULL, P2P_MAP_XBOX, NULL, 2, 0x81, 1, 1, 1, network_version_advertised(0));
+	p2p_set_game_listing(NULL, NULL, P2P_MAP_XBOX, NULL, 2, 0x81, 1, 1, 1, 0, 0, network_version_advertised(0));
 	clock_now += 1000;
 	lobby_update(token, 3, 16);
 	check(publish_count == 1, "no publish sooner than 5 s after the last");
@@ -572,7 +572,7 @@ static void lobby_checks(void)
 	check(games(NULL) == 0, "a game no master lists goes 7 s after Refresh's query");
 
 	dedicated = 1;
-	p2p_set_game_listing(NULL, "Arena", P2P_MAP_MCC, NULL, 2, 0x81, 1, 1, 1, network_version_advertised(0));
+	p2p_set_game_listing(NULL, "Arena", P2P_MAP_MCC, NULL, 2, 0x81, 1, 1, 1, 0, 0, network_version_advertised(0));
 	lobby_update(token, 3, 16);
 	count = master_changes;
 	host_bots = 13;
@@ -583,12 +583,12 @@ static void lobby_checks(void)
 		games(&listing) == 1 && listing.dedicated && listing.player_count == 3 && listing.bot_count == 13,
 		"the master's signed listing keeps the split");
 	check(listing.map_format == P2P_MAP_MCC, "the master keeps the MCC format");
-	p2p_set_game_listing(NULL, "Arena", P2P_MAP_CE, NULL, 2, 0x81, 1, 1, 1, network_version_advertised(0));
+	p2p_set_game_listing(NULL, "Arena", P2P_MAP_CE, NULL, 2, 0x81, 1, 1, 1, 0, 0, network_version_advertised(0));
 	lobby_update(token, 3, 16);
 	first_size = p2p_lobby_host_listing(first, sizeof(first));
 	check(first_size && p2p_lobby_take_master_listing(first, first_size, "Publisher", "EU", 0, 1, NULL, "4c5f15237c866f6f") &&
 		games(&listing) == 1 && listing.map_format == P2P_MAP_CE, "a new format replaces the same map title");
-	p2p_set_game_listing(NULL, "Arena", 255, NULL, 2, 0x81, 1, 1, 1, network_version_advertised(0));
+	p2p_set_game_listing(NULL, "Arena", 255, NULL, 2, 0x81, 1, 1, 1, 0, 0, network_version_advertised(0));
 	lobby_update(token, 3, 16);
 	first_size = p2p_lobby_host_listing(first, sizeof(first));
 	check(first_size && p2p_lobby_take_master_listing(first, first_size, "Publisher", "EU", 0, 1, NULL, "4c5f15237c866f6f") &&
@@ -632,7 +632,7 @@ static void probe_order_checks(void)
 		p2p_ed25519_public(seed, signing_key, x25519_secret);
 		p2p_x25519(x25519_public, x25519_secret, NULL);
 		p2p_set_hosting_public(1);
-		p2p_set_game_listing(names[index], "bloodgulch", P2P_MAP_XBOX, "Slayer", 2, 0, 1, 0, 0, network_version_advertised(0));
+		p2p_set_game_listing(names[index], "bloodgulch", P2P_MAP_XBOX, "Slayer", 2, 0, 1, 0, 0, 0, 0, network_version_advertised(0));
 		clock_now += 6000;
 		lobby_update(token, player_counts[index], 16);
 		memcpy(payloads[index], published, (size_t)published_size);

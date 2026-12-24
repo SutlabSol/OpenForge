@@ -194,7 +194,25 @@ int main(int argc, char **argv)
 			network_game_client_initiate_join_game(&client, &direct, &parameters, &address);
 			CHECK(network_game_client_join_version == (46 | HALO_PORT_JOIN_FEATURES | HALO_PORT_JOIN_LOBBY),
 				"lost preview behind a compatible advertisement");
+			/* stock OpenCE 0x08 capabilities flag on non-modded host */
+			network_game_client_advertised_versions[0].flags = HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG;
+			network_game_client_joining_with_link = FALSE;
+			network_game_client_initiate_join_game(&client, &client.available_games[0], &parameters, &address);
+			CHECK(network_game_client_join_version == (versions[i] == 46 ?
+				(46 | HALO_PORT_JOIN_FEATURES | HALO_PORT_JOIN_LOBBY) : (45 | HALO_PORT_JOIN_FEATURES)),
+				"stock 0x08 capabilities ignored");
 		}
+		/* modded advertisement: 0x08/0x10 mean skulls/skull drops, not capabilities/preview */
+		network_game_client_advertised_versions[0].version = HALO_PORT_MODDED_VERSION_MARK | 5;
+		network_game_client_advertised_versions[0].flags = HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG |
+			HALO_PORT_ADVERTISED_PREVIEW_FLAG;
+		network_game_client_joining_with_link = FALSE;
+		network_game_client_initiate_join_game(&client, &client.available_games[0], &parameters, &address);
+		CHECK(network_game_client_join_version == 46, "modded 0x08|0x10 misread as capabilities/preview");
+		network_game_client_advertised_versions[0].flags |= HALO_PORT_ADVERTISED_CAPABILITIES_FLAG;
+		network_game_client_initiate_join_game(&client, &client.available_games[0], &parameters, &address);
+		CHECK(network_game_client_join_version == (45 | HALO_PORT_JOIN_FEATURES),
+			"modded 0x80|0x10 misread as preview");
 		network_game_client_joining_with_link = FALSE;
 		network_game_client_initiate_join_game(&client, &direct, &parameters, &address);
 		CHECK(network_game_client_join_version == (46 | HALO_PORT_JOIN_FEATURES | HALO_PORT_JOIN_LOBBY),

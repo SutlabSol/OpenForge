@@ -412,6 +412,104 @@ void openforge_lightmap_level_reset(void)
 	openforge_lightmap_gpu_level_reset();
 }
 
+static struct
+{
+	int active;
+	int page_count;
+	struct
+	{
+		int valid;
+		int width;
+		int height;
+		uint8_t *rgba;
+	} pages[OF_LM_MAX_PAGES];
+} s_lm_test_stash;
+
+void openforge_lightmap_clear_test_stash(void)
+{
+	int i;
+	for (i = 0; i < OF_LM_MAX_PAGES; i++)
+	{
+		free(s_lm_test_stash.pages[i].rgba);
+		s_lm_test_stash.pages[i].rgba = NULL;
+		s_lm_test_stash.pages[i].valid = 0;
+		s_lm_test_stash.pages[i].width = 0;
+		s_lm_test_stash.pages[i].height = 0;
+	}
+	s_lm_test_stash.active = 0;
+	s_lm_test_stash.page_count = 0;
+}
+
+int openforge_lightmap_stash_for_test_mode(void)
+{
+	int i, stashed = 0;
+	openforge_lightmap_clear_test_stash();
+	if (!s_lm_cache.initialized || openforge_lightmap_baked_page_count() <= 0)
+		return 0;
+	for (i = 0; i < s_lm_cache.page_count && i < OF_LM_MAX_PAGES; i++)
+	{
+		struct of_lm_page_cache const *pc = &s_lm_cache.pages[i];
+		size_t nbytes;
+		if (!pc->valid || !pc->has_rebake || !pc->rebake_rgba || pc->width <= 0 || pc->height <= 0)
+			continue;
+		nbytes = (size_t)pc->width * (size_t)pc->height * 4u;
+		s_lm_test_stash.pages[i].rgba = (uint8_t *)malloc(nbytes);
+		if (!s_lm_test_stash.pages[i].rgba)
+			continue;
+		memcpy(s_lm_test_stash.pages[i].rgba, pc->rebake_rgba, nbytes);
+		s_lm_test_stash.pages[i].valid = 1;
+		s_lm_test_stash.pages[i].width = pc->width;
+		s_lm_test_stash.pages[i].height = pc->height;
+		stashed++;
+	}
+	if (stashed > 0)
+	{
+		s_lm_test_stash.active = 1;
+		s_lm_test_stash.page_count = s_lm_cache.page_count;
+	}
+	return stashed;
+}
+
+static int lm_ensure_live_cache(void);
+
+int openforge_lightmap_restore_from_test_mode(
+	struct openforge_lightmap_grade const *grade,
+	struct openforge_lightmap_rebake_opts const *rebake_opts)
+{
+	int i, restored = 0;
+	if (!s_lm_test_stash.active)
+		return 0;
+	if (!lm_ensure_live_cache() || s_lm_cache.page_count != s_lm_test_stash.page_count)
+	{
+		openforge_lightmap_clear_test_stash();
+		return 0;
+	}
+	for (i = 0; i < s_lm_cache.page_count && i < OF_LM_MAX_PAGES; i++)
+	{
+		struct of_lm_page_cache *pc = &s_lm_cache.pages[i];
+		size_t nbytes;
+		if (!s_lm_test_stash.pages[i].valid || !s_lm_test_stash.pages[i].rgba)
+			continue;
+		if (pc->width != s_lm_test_stash.pages[i].width || pc->height != s_lm_test_stash.pages[i].height)
+			continue;
+		nbytes = (size_t)pc->width * (size_t)pc->height * 4u;
+		if (!pc->rebake_rgba)
+			pc->rebake_rgba = (uint8_t *)malloc(nbytes);
+		if (!pc->rebake_rgba)
+			continue;
+		memcpy(pc->rebake_rgba, s_lm_test_stash.pages[i].rgba, nbytes);
+		pc->has_rebake = 1;
+		restored++;
+	}
+	openforge_lightmap_clear_test_stash();
+	if (restored > 0)
+	{
+		openforge_lightmap_apply_live(grade, rebake_opts);
+		return 1;
+	}
+	return 0;
+}
+
 /* ---------- Xbox swizzle & DXT1 / RGB565 / BGRA8 codecs */
 
 static void lm_swizzle_masks(int w, int h, uint32_t *out_xm, uint32_t *out_ym)
@@ -1225,13 +1323,32 @@ static void lm_flush_page_to_live_gpu(int page_idx, uint8_t const *rgba)
 	xgpu_texture_cache_invalidate_address(bd->base_address);
 }
 
+static void lm_capture_orig_normals_if_needed(struct structure_bsp *sbsp);
+
+static void lm_invalidate_object_lighting_cache(void)
+{
+	struct object_iterator it;
+	struct object_datum *obj;
+	object_iterator_new(&it,
+		_object_mask_scenery | _object_mask_machine | _object_mask_control |
+		_object_mask_light_fixture | _object_mask_vehicle | _object_mask_weapon |
+		_object_mask_equipment,
+		0);
+	while ((obj = (struct object_datum *)object_iterator_next(&it)) != NULL)
+	{
+		obj->object.cached_render_state_index = NONE;
+	}
+}
+
 static int openforge_lightmap_apply_page_subset(
 	struct openforge_lightmap_grade const *grade,
 	struct openforge_lightmap_rebake_opts const *rebake_opts,
 	uint8_t const *page_mask)
 {
 	int i;
+	int flushed_any = 0;
 	uint8_t *work = NULL;
+	struct structure_bsp *sbsp;
 
 	if (!lm_ensure_live_cache())
 		return 0;
@@ -1265,8 +1382,39 @@ static int openforge_lightmap_apply_page_subset(
 		else
 			memcpy(work, base_buf, (size_t)pc->width * (size_t)pc->height * 4u);
 		lm_flush_page_to_live_gpu(i, work);
+		flushed_any = 1;
 		free(work);
 	}
+
+	/* Refresh BSP default_lighting and cached object lighting so scenery matches the rebake/grade */
+	sbsp = global_structure_bsp_get();
+	if (sbsp && rebake_opts && rebake_opts->active)
+	{
+		if (s_lm_cache.preview_before)
+		{
+			if (s_lm_cache.has_orig_normals && s_lm_cache.orig_normals_bsp == (long)global_structure_bsp_index &&
+				s_lm_cache.orig_default_lighting_sz > 0)
+			{
+				memcpy(&sbsp->default_lighting, s_lm_cache.orig_default_lighting, s_lm_cache.orig_default_lighting_sz);
+			}
+		}
+		else if (!rebake_opts->use_sky_radiosity)
+		{
+			lm_capture_orig_normals_if_needed(sbsp);
+			sbsp->default_lighting.ambient_color.red = lm_clampf(0.5f * (rebake_opts->sky_top[0] + rebake_opts->sky_ground[0]), 0.02f, 1.0f);
+			sbsp->default_lighting.ambient_color.green = lm_clampf(0.5f * (rebake_opts->sky_top[1] + rebake_opts->sky_ground[1]), 0.02f, 1.0f);
+			sbsp->default_lighting.ambient_color.blue = lm_clampf(0.5f * (rebake_opts->sky_top[2] + rebake_opts->sky_ground[2]), 0.02f, 1.0f);
+			if (sbsp->default_lighting.distant_light_count > 0)
+			{
+				float si = lm_clampf(rebake_opts->sun_intensity, 0.02f, 1.0f);
+				sbsp->default_lighting.distant_lights[0].color.red = rebake_opts->sun_color[0] * si;
+				sbsp->default_lighting.distant_lights[0].color.green = rebake_opts->sun_color[1] * si;
+				sbsp->default_lighting.distant_lights[0].color.blue = rebake_opts->sun_color[2] * si;
+			}
+		}
+	}
+	if (flushed_any)
+		lm_invalidate_object_lighting_cache();
 	return 1;
 }
 
@@ -1402,13 +1550,6 @@ static void lm_eval_illumination(
 			rad_r = opts->sky_rad.outdoor_ambient_color[0] * k_out;
 			rad_g = opts->sky_rad.outdoor_ambient_color[1] * k_out;
 			rad_b = opts->sky_rad.outdoor_ambient_color[2] * k_out;
-			if (orig_rgb && opts->keep_interior_lamps > 0.01f)
-			{
-				float iw = (1.0f - sky_vis) * lm_clampf(opts->keep_interior_lamps, 0.0f, 1.0f);
-				rad_r += orig_rgb[0] * iw;
-				rad_g += orig_rgb[1] * iw;
-				rad_b += orig_rgb[2] * iw;
-			}
 		}
 	}
 	else
@@ -1422,10 +1563,10 @@ static void lm_eval_illumination(
 			rad_b = (opts->sky_ground[2] + (opts->sky_top[2] - opts->sky_ground[2]) * hemi_t) * ao_fac;
 		}
 
-		/* Preserve original baked indoor lamps inside sheltered / low-sky-vis rooms */
-		if (orig_rgb && opts->keep_interior_lamps > 0.01f)
+		/* Preserve original baked indoor lamps ONLY on indoor surfaces */
+		if (is_indoor && orig_rgb && opts->keep_interior_lamps > 0.01f)
 		{
-			float iw = (1.0f - sky_vis) * lm_clampf(opts->keep_interior_lamps, 0.0f, 1.0f);
+			float iw = lm_clampf(opts->keep_interior_lamps, 0.0f, 1.0f) * (0.45f + 0.55f * (1.0f - sky_vis));
 			rad_r += orig_rgb[0] * iw;
 			rad_g += orig_rgb[1] * iw;
 			rad_b += orig_rgb[2] * iw;
@@ -3789,6 +3930,7 @@ int openforge_lightmap_reset_live(void)
 	}
 
 	openforge_lightmap_restore_dynamic_normals_live();
+	lm_invalidate_object_lighting_cache();
 	return 1;
 }
 

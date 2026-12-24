@@ -55,6 +55,20 @@ struct openforge_prefab
 	struct openforge_prefab_item items[OF_TOOLS_MAX_PREFAB_ITEMS];
 };
 
+enum openforge_array_mode
+{
+	OF_ARRAY_OFF = 0,
+	OF_ARRAY_LINEAR,
+	OF_ARRAY_RADIAL_RING,
+	OF_ARRAY_COUNT
+};
+
+struct openforge_array_transform
+{
+	float x, y, z;
+	float yaw, pitch, roll;
+};
+
 struct openforge_tools_state
 {
 	int sym_mode;
@@ -64,6 +78,12 @@ struct openforge_tools_state
 
 	int32_t selected[OF_TOOLS_MAX_MULTISELECT];
 	int selected_count;
+
+	int surface_align_enabled;
+	int array_mode;
+	int array_count;
+	float array_spacing;
+	int array_face_outward;
 
 	int scatter_conform;
 	int scatter_rand_yaw;
@@ -126,8 +146,19 @@ int openforge_tools_save_prefab_to_file(
 int openforge_tools_load_prefab_file(char const *file_path, struct openforge_prefab *out, char *err_buf, size_t err_sz);
 int openforge_tools_stamp_prefab(int prefab_index, float ox, float oy, float oz, float base_yaw);
 
-/* Terrain-Conform & Procedural Scatter Brush */
+/* Terrain-Conform, Array Duplicate & Procedural Scatter Brush */
 int openforge_tools_conform_to_terrain(float x, float y, float z, float yaw, float *out_z, float *out_pitch, float *out_roll);
+char const *openforge_tools_array_mode_name(int mode);
+int openforge_tools_compute_array_transforms(
+	int mode,
+	int count,
+	float spacing_or_radius,
+	int face_outward,
+	float ox, float oy, float oz,
+	float oyaw, float opitch, float oroll,
+	struct openforge_array_transform *out,
+	int max_out);
+int openforge_tools_execute_array_duplicate(void);
 int openforge_tools_scatter_burst_aim(void);
 
 #ifdef __cplusplus

@@ -3575,6 +3575,7 @@ void network_chat_update(void)
 
 	openforge_debug_set_context(cur_map, (int)g_forge.mode, (int)g_forge.active_modal, openforge_test_mode_from_editor_active());
 	forge_3d_update(dt);
+	openforge_env_tick_live(dt, (g_forge.mode == _forge_mode_3d_monitor && !openforge_test_mode_from_editor_active()) ? 1 : 0);
 	if (g_forge_session_enabled)
 		openforge_autosave_tick(dt);
 	if (openforge_lightmap_rebake_step() == 2)
@@ -4346,6 +4347,7 @@ void menu_tags_unloaded(void)
 	openforge_stock_mission_reset();
 	openforge_mission_level_reset();
 	openforge_events_reset();
+	openforge_events_register_engine_resolver();
 	forge_ai_level_reset();
 	openforge_audio_level_reset();
 	forge_runtime_on_map_unload();

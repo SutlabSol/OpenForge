@@ -1171,13 +1171,17 @@ void p2p_set_hosting_password(const char *password)
 }
 
 void p2p_set_game_listing(const char *name, const char *map, int map_format, const char *gametype,
-	int engine_type, int kind, int open, int in_progress, int has_teams, unsigned int version)
+	int engine_type, int kind, int open, int in_progress, int has_teams, int randomized, int modded,
+	unsigned int version)
 {
 	char new_name[P2P_LISTING_NAME_SIZE + 1];
 	char new_map[P2P_LISTING_MAP_SIZE + 1];
 	char new_gametype[P2P_LISTING_GAMETYPE_SIZE + 1];
 	int flags = (open ? _listing_open : 0) | (in_progress ? _listing_in_progress : 0) |
 		(has_teams ? _listing_has_teams : 0);
+
+	(void)randomized;
+	(void)modded;
 
 	sanitize(new_name, P2P_LISTING_NAME_SIZE, name ? name : lobby.name, P2P_LISTING_NAME_SIZE);
 	sanitize(new_map, P2P_LISTING_MAP_SIZE, map ? map : lobby.map, P2P_LISTING_MAP_SIZE);

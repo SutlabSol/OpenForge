@@ -9,6 +9,7 @@
 #define OPENFORGE_ENV_STUDIO_H
 
 #include "openforge_lightmap.h"
+#include "openforge_day_night.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,6 +28,7 @@ enum openforge_env_tab
 	OPENFORGE_ENV_TAB_FOG,
 	OPENFORGE_ENV_TAB_SUN,
 	OPENFORGE_ENV_TAB_LIGHTING = OPENFORGE_ENV_TAB_SUN,
+	OPENFORGE_ENV_TAB_CYCLE,
 	OPENFORGE_ENV_TAB_LIGHTMAPS,
 	OPENFORGE_ENV_TAB_SOUND,
 	OPENFORGE_ENV_TAB_WEATHER,
@@ -152,6 +154,9 @@ struct openforge_env_state
 	float frost_strength;
 	float frost_tint[3];
 	float frost_upward_bias;
+
+	/* 1-Click Dynamic Day/Night Cycle & Moving Sun */
+	struct openforge_day_night_state day_night;
 };
 
 struct forge_byte_buf;
@@ -164,7 +169,9 @@ void openforge_env_level_reset(void);
 void openforge_env_apply_twilight_preset(void);
 void openforge_env_apply_nightfall_preset(void);
 void openforge_env_apply_winter_blizzard_preset(void);
+void openforge_env_apply_day_night_preset(void);
 void openforge_env_apply_live(void);
+void openforge_env_tick_live(float dt_sec, int in_monitor_mode);
 
 void openforge_env_menu_open(void);
 void openforge_env_menu_open_tab(int tab);
@@ -182,6 +189,14 @@ void openforge_env_on_bake_light_dragging(int idx);
 void openforge_env_on_bake_light_moved(int idx);
 int openforge_env_bake_light_info(int idx, float out_pos[3], float *out_radius, float *out_intensity, int *out_is_spot);
 float openforge_env_bake_light_cone_cos(int idx);
+int openforge_env_get_outdoor_fog_override(float out_rgb[3], float *out_density, float *out_start, float *out_opaque);
+void openforge_env_restore_bake_light_state(int idx, struct openforge_bake_light const *state);
+int openforge_env_delete_bake_light_undoable(int idx);
+void openforge_env_select_bake_light(int idx);
+void openforge_3d_history_record_bake_light(
+	int light_idx,
+	struct openforge_bake_light const *before,
+	struct openforge_bake_light const *after);
 
 /* Persistence (.ofproj lines) */
 void openforge_env_write_ofproj(FILE *f);

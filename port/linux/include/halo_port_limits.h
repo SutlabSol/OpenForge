@@ -50,6 +50,9 @@ machines, 16 players) are 0x226 and 0x434. */
 #define HALO_PORT_NETWORK_GAME_VARIANT_OPTIONS_OFFSET (HALO_PORT_NETWORK_GAME_PLAYERS_END + 0xA)
 #define HALO_PORT_NETWORK_GAME_LOCAL_DATA_OFFSET (HALO_PORT_NETWORK_GAME_PLAYERS_END + 0x36)
 #define HALO_PORT_NETWORK_GAME_SIZE (HALO_PORT_NETWORK_GAME_PLAYERS_END + 0x3A + 64) /* MCC content and metadata SHA-256 */
+/* FaberCore / FaberCE v5.3.0 extended game_variant_options (0x78 bytes vs stock 0x2C, +0x4C) */
+#define HALO_PORT_FABER_NETWORK_GAME_LOCAL_DATA_OFFSET (HALO_PORT_NETWORK_GAME_PLAYERS_END + 0x82)
+#define HALO_PORT_FABER_NETWORK_GAME_SIZE (HALO_PORT_NETWORK_GAME_PLAYERS_END + 0x86 + 64)
 
 /* ---------- system link protocol
 
@@ -121,11 +124,16 @@ the menus show it before joining it (hosts built before then never set it) */
 --server: port/linux/src/server_mode.c): the menus say so (from version 39) */
 #define HALO_PORT_ADVERTISED_DEDICATED_FLAG 0x04
 /* Only hosts setting this flag understand the high bits of the join word.
-A plain version promises no extensions. */
-#define HALO_PORT_ADVERTISED_CAPABILITIES_FLAG 0x08
+A plain version promises no extensions. FaberSuite hosts set 0x80 (since
+modded advertisements with HALO_PORT_MODDED_VERSION_MARK use 0x08/0x10 for
+skulls and skull drops), while stock OpenCE 1.1.0 sets 0x08. */
+#define HALO_PORT_ADVERTISED_CAPABILITIES_FLAG 0x80
+#define HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG 0x08
 /* A host of version 46 can list as 44. Only this flag together with
-capabilities distinguishes it from a version 45 host listing the same way. */
+capabilities distinguishes it from a version 45 host listing the same way.
+Set and read only when !is_modded (0x10 is skull drops on modded ads). */
 #define HALO_PORT_ADVERTISED_PREVIEW_FLAG 0x10
+#define HALO_PORT_MODDED_VERSION_MARK 0xFF00
 #define HALO_PORT_JOIN_UTF8 0x4000
 #define HALO_PORT_CHAT_CAPABILITIES HALO_PORT_JOIN_UTF8
 

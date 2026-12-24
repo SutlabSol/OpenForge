@@ -838,11 +838,7 @@ when it is older and this build plays with it (a host of a build before
 the range takes only its own), else this build's
 (network_game_client_initiate_join_game). Keeps the join word, including
 any features offered, across a Discord retry. */
-#ifdef OPENFORGE_BUILD
-static word network_game_client_join_version = 0;
-#else
-static word network_game_client_join_version = HALO_PORT_NETWORK_VERSION;
-#endif
+static word network_game_client_join_version = 0; /* port: runtime-override safe; falls back at send time */
 /* port: keep the advertisement's dedicated flag for the lobby, including
 joins made without opening the browser. A link retry keeps the same game. */
 static boolean network_game_client_join_dedicated;
@@ -2193,7 +2189,11 @@ boolean network_game_client_initiate_join_game(
 		word advertised = 0;
 		/* port: our own local host has no advertisement. */
 		byte flags = global_network_game_server_get() ?
-			HALO_PORT_ADVERTISED_CAPABILITIES_FLAG | HALO_PORT_ADVERTISED_PREVIEW_FLAG : 0;
+			(HALO_PORT_ADVERTISED_CAPABILITIES_FLAG | HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG |
+			HALO_PORT_ADVERTISED_PREVIEW_FLAG) : 0;
+		boolean is_modded;
+		boolean has_capabilities;
+		boolean has_preview;
 
 		network_game_client_join_dedicated = FALSE;
 		for (game_index = 0; game_index < MAXIMUM_NETWORK_ADVERTISED_GAMES; game_index++)
@@ -2208,19 +2208,25 @@ boolean network_game_client_initiate_join_game(
 			}
 		}
 
+		is_modded = (advertised & HALO_PORT_MODDED_VERSION_MARK) == HALO_PORT_MODDED_VERSION_MARK;
+		has_capabilities = (flags & HALO_PORT_ADVERTISED_CAPABILITIES_FLAG) != 0 ||
+			(!is_modded && (flags & HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG) != 0);
+		has_preview = !is_modded && (flags & HALO_PORT_ADVERTISED_PREVIEW_FLAG) != 0;
+
 		network_game_client_join_version = advertised && advertised < HALO_PORT_NETWORK_VERSION &&
 			HALO_PORT_NETWORK_VERSION_PLAYS(advertised, FALSE) ? advertised : HALO_PORT_NETWORK_VERSION;
 		/* port: both 45 and 46 can advertise 44. A 45 host rejects a
 		newer join word, and a 44 host requires a plain version.
-		For OpenForge isolated versions (> 0xFFFF), send the 16-bit OpenForge token. */
+		For OpenForge isolated versions (> 0xFFFF), send the 16-bit OpenForge token.
+		Only parse 0x08/0x10 as capabilities/preview when !is_modded. */
 		if ((unsigned int)HALO_PORT_NETWORK_VERSION > 0xFFFFu)
 		{
 			network_game_client_join_version = (word)(unsigned int)HALO_PORT_NETWORK_VERSION;
 		}
-		else if (flags & HALO_PORT_ADVERTISED_CAPABILITIES_FLAG)
+		else if (has_capabilities)
 		{
-			network_game_client_join_version = advertised == 46 || (flags & HALO_PORT_ADVERTISED_PREVIEW_FLAG) ?
-				(46 | HALO_PORT_JOIN_FEATURES | HALO_PORT_JOIN_LOBBY) : (45 | HALO_PORT_JOIN_FEATURES);
+			network_game_client_join_version = (word)((advertised == 46 || has_preview) ?
+				(46 | HALO_PORT_JOIN_FEATURES | HALO_PORT_JOIN_LOBBY) : (45 | HALO_PORT_JOIN_FEATURES));
 		}
 	}
 
@@ -3550,19 +3556,28 @@ boolean network_game_client_preview_target(
 	struct network_preview_target *target)
 {
 	short index;
-	byte required = HALO_PORT_ADVERTISED_PREVIEW_FLAG | HALO_PORT_ADVERTISED_IN_PROGRESS_FLAG |
-		HALO_PORT_ADVERTISED_CAPABILITIES_FLAG;
 
 	if (!client || client->state != _network_game_client_state_searching || !client->connection)
 		return FALSE;
 	for (index = 0; index < MAXIMUM_NETWORK_ADVERTISED_GAMES; index++)
 	{
 		struct network_advertised_game *game = &client->available_games[index];
+		boolean is_modded;
+		byte flags;
+		boolean has_capabilities;
+		boolean has_preview;
 
 		if (advertisement != game)
 			continue;
+		is_modded = (network_game_client_advertised_versions[index].version & HALO_PORT_MODDED_VERSION_MARK) ==
+			HALO_PORT_MODDED_VERSION_MARK;
+		flags = network_game_client_advertised_versions[index].flags;
+		has_capabilities = (flags & HALO_PORT_ADVERTISED_CAPABILITIES_FLAG) != 0 ||
+			(!is_modded && (flags & HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG) != 0);
+		has_preview = !is_modded && (flags & HALO_PORT_ADVERTISED_PREVIEW_FLAG) != 0;
 		if (!network_game_client_advertised_game_is_valid(game) ||
-			(network_game_client_advertised_versions[index].flags & required) != required ||
+			(flags & HALO_PORT_ADVERTISED_IN_PROGRESS_FLAG) == 0 ||
+			!has_capabilities || !has_preview ||
 			!network_game_client_advertised_versions[index].address ||
 			game->maximum_player_count < 1 || game->maximum_player_count > HALO_PORT_MAXIMUM_NETWORK_PLAYERS ||
 			game->engine_type < 0 || game->engine_type > game_engine_race)

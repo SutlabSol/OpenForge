@@ -3473,8 +3473,10 @@ int openforge_validate_ce_map_buffer(
 	return openforge_validate_ce_map_buffer_ex(ce_buf, ce_size, label, NULL, 1, err_buf, err_buf_sz);
 }
 
-int openforge_validate_ce_map_file(
+int openforge_validate_ce_map_file_ex(
 	char const *map_path,
+	char const *source_dir,
+	int require_self_contained,
 	char *err_buf,
 	size_t err_buf_sz)
 {
@@ -3515,9 +3517,24 @@ int openforge_validate_ce_map_file(
 		return 0;
 	}
 	fclose(f);
-	ok = openforge_validate_ce_map_buffer(buf, (uint32_t)sz, map_path, err_buf, err_buf_sz);
+	ok = openforge_validate_ce_map_buffer_ex(
+		buf,
+		(uint32_t)sz,
+		map_path,
+		source_dir,
+		require_self_contained,
+		err_buf,
+		err_buf_sz);
 	free(buf);
 	return ok;
+}
+
+int openforge_validate_ce_map_file(
+	char const *map_path,
+	char *err_buf,
+	size_t err_buf_sz)
+{
+	return openforge_validate_ce_map_file_ex(map_path, NULL, 1, err_buf, err_buf_sz);
 }
 
 int openforge_validate_mcc_map_buffer(

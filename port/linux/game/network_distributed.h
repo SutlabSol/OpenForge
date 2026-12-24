@@ -194,11 +194,16 @@ enum
 	_distributed_message_lobby_status = 111,
 	_distributed_message_lobby_reply = 112,
 
-	/* Forge synchronization packets (client->host and host->client), reliably over the stream. */
-	_distributed_message_forge_up = 113,
-	_distributed_message_forge_down = 114,
-
 	NUMBER_OF_DISTRIBUTED_MESSAGES
+};
+
+/* OpenForge Co-Op Forge synchronization packets (client->host and host->client),
+reliably over the stream. Kept outside NUMBER_OF_DISTRIBUTED_MESSAGES and clear of
+OpenCE / FaberCore IDs (94..95, 108..114, 160..163). */
+enum
+{
+	_distributed_message_forge_up = 170,
+	_distributed_message_forge_down = 171,
 };
 
 enum { DISTRIBUTED_FORGE_PAYLOAD_SIZE = 64 };

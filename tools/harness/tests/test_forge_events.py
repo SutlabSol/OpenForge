@@ -135,6 +135,14 @@ def generated(fault=None):
     "ofproj_and_txt_roundtrip",
     "compile_all_8_sp_and_ff",
     "compile_mp_guards_and_cutscene_block",
+    "stock_actor_paths_and_resolver",
+    "custom_tags_copy_and_roundtrip",
+    "phase_b_dropship_and_crew",
+    "phase_b_behaviors_and_difficulty",
+    "phase_b_doors_coop_fades_and_titles",
+    "phase_c_audio_fx_and_helpers",
+    "phase_c_multi_chain_and_roundtrip",
+    "phase_c_mission_recipes",
 ])
 def test_case(case):
     status, output = run(build("forge_events", generated()), case)
@@ -148,6 +156,21 @@ def test_case(case):
     (("/* Guard MP clients (whose ai_living_count is always 0) so only Host waits & fires clear action */\n\t\tev_hsc_printf(a, \"  (if (> (ai_living_count \\\"%s\\\") 0)\\n\", enc_name);",
       "/* Guard broken */\n\t\tev_hsc_printf(a, \"  (if (>= (ai_living_count \\\"%s\\\") 0)\\n\", enc_name);"),
      "compile_mp_guards_and_cutscene_block"),
+    (("snprintf(sq->actor_source_map, sizeof(sq->actor_source_map), \"%s\", actor_source_map ? actor_source_map : \"\");",
+      "snprintf(sq->actor_source_map, sizeof(sq->actor_source_map), \"%s\", \"\");"),
+     "stock_actor_paths_and_resolver"),
+    (("ev_hsc_printf(a, \"  (vehicle_hover %s true)\\n\", ship_name);\n\t\t\tif (ev->ship_seat_mode == OF_EV_SHIP_SEAT_PELICAN_SIDES)",
+      "ev_hsc_printf(a, \"  (sleep 1)\\n\");\n\t\t\tif (ev->ship_seat_mode == OF_EV_SHIP_SEAT_PELICAN_SIDES)"),
+     "phase_b_dropship_and_crew"),
+    (("sq->diff[si].enabled = (diff_scaling != 0);",
+      "sq->diff[si].enabled = 0;"),
+     "phase_b_behaviors_and_difficulty"),
+    (("cc->use_shake[sp] = 1;",
+      "cc->use_shake[sp] = 0;"),
+     "phase_c_audio_fx_and_helpers"),
+    (("targets[1] = ev->chain_extra[0];",
+      "targets[1] = -1;"),
+     "phase_c_multi_chain_and_roundtrip"),
 ])
 def test_negative_control(fault, case):
     status, _ = run(build("forge_events", generated(fault)), case)

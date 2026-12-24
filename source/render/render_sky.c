@@ -88,6 +88,24 @@ static void render_sky_data_error(
 
 static real render_sky_globals[MAXIMUM_SKIES_PER_SCENARIO] = {0.f};
 
+#ifdef OPENFORGE_BUILD
+/* port: editor-only sky animation preview phase override (Monitor mode scrub/fast-forward) */
+static boolean s_of_sky_preview_override = FALSE;
+static short s_of_sky_preview_slot = 0;
+static real s_of_sky_preview_phase = 0.f;
+
+void openforge_render_sky_set_preview_phase(
+	short slot,
+	real phase,
+	boolean override_enabled)
+{
+	s_of_sky_preview_slot = slot;
+	s_of_sky_preview_phase = phase;
+	s_of_sky_preview_override = override_enabled;
+	return;
+}
+#endif
+
 /* ---------- public code */
 
 /* port: Return the dominant exterior light and its authored power separately for untinted shadows. */
@@ -180,9 +198,16 @@ void render_sky(
 						}
 						else if (animation->node_count == model->nodes.count)
 						{
-							real phase = (real)fmod(
-								(double)(render.time_delta_since_tick_sec / sky_animation->period + render_sky_globals[i]),
-								1.0);
+							real phase;
+#ifdef OPENFORGE_BUILD
+							/* port: honor editor-only preview phase override when scrubbing in Monitor mode */
+							if (s_of_sky_preview_override && i == s_of_sky_preview_slot)
+								phase = (real)fmod((double)s_of_sky_preview_phase + 1.0, 1.0);
+							else
+#endif
+								phase = (real)fmod(
+									(double)(render.time_delta_since_tick_sec / sky_animation->period + render_sky_globals[i]),
+									1.0);
 							render_sky_globals[i] = phase;
 							overlay_animation_apply_continuous(
 								animation,

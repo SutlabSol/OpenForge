@@ -1722,7 +1722,7 @@ static void network_game_server_list(
 	/* port: (and its OpenCE gametype's kind: port/linux/game/game_modes.c) */
 	p2p_set_game_listing(name, map_label, map_format, gametype, game->variant.game_engine_index,
 		game_modes_kind(&game->variant, &game->variant_options), open, in_progress,
-		game->variant.universal_variant.teams, network_game_server_advertised_version(server));
+		game->variant.universal_variant.teams, 0, 0, network_game_server_advertised_version(server));
 }
 
 /* port: the bots (port/linux/game/bots.c, the settings' bots.count and

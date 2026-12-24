@@ -10,6 +10,7 @@ telemetry, atomic .tmp -> .bak1..3 swap, companion .ofproj writer, and CLI
 #include "errors.h"
 #include "tag_files/tag_groups.h"
 #include "objects/object_definitions.h"
+#include "devices/device_definitions.h"
 #include "game/game_globals.h"
 #include "objects/damage_resistances.h"
 #include "objects/damage_effect_definitions.h"
@@ -846,6 +847,7 @@ int openforge_baker_load_ofproj_studio_state(char const *proj_path)
 	free(txt);
 	openforge_events_rebind_live_after_load();
 	openforge_3d_apply_pending_locks();
+	openforge_env_apply_live();
 	return 1;
 }
 
@@ -2733,6 +2735,13 @@ int openforge_baker_cli_maybe_run(void)
 				dst_path = argv[i + 2];
 				break;
 			}
+			if (strcmp(argv[i], "--openforge-day-night-test") == 0 && i + 2 < argc)
+			{
+				mode = 13;
+				src_path = argv[i + 1];
+				dst_path = argv[i + 2];
+				break;
+			}
 		}
 		if (!mode || !src_path || !dst_path)
 		{
@@ -3075,6 +3084,11 @@ int openforge_baker_cli_maybe_run(void)
 		es->lights[0].intensity = 1.35f;
 		es->lights[0].radius = 28.0f;
 		es->lights[0].cast_shadows = 1;
+		es->day_night.enabled = 1;
+		es->day_night.mode = OF_DN_MODE_FULL_CYCLE;
+		es->day_night.palette = OF_DN_PALETTE_HALO_RING;
+		es->day_night.cycle_period_sec = 1800.0f; /* 30-min max cycle */
+		es->day_night.start_time_hours = 6.5f;
 
 		/* Verify full .ofproj write -> reset -> parse round-trip */
 		snprintf(tmp_proj, sizeof(tmp_proj), "%s.rt_test.ofproj", dst_path);
@@ -3104,15 +3118,19 @@ int openforge_baker_cli_maybe_run(void)
 			!es->sun_override || fabsf(es->sun_azimuth_deg - 225.0f) > 0.5f ||
 			!es->cloud_override || !es->weather_override || _stricmp(es->weather_tag_path, "levels\\b40\\snow") != 0 ||
 			!es->wind_override || !es->mat_swaps_enabled || !es->mat_swaps[0].active ||
-			!es->frost_override || fabsf(es->frost_strength - 0.38f) > 0.05f || !es->lights[0].active)
+			!es->frost_override || fabsf(es->frost_strength - 0.38f) > 0.05f || !es->lights[0].active ||
+			!es->day_night.enabled || fabsf(es->day_night.cycle_period_sec - 1800.0f) > 0.5f)
 		{
 			fprintf(stderr, "OPENFORGE ENV TEST .OFPROJ ROUND-TRIP FAIL\n");
 			free(edits);
 			exit(1);
 		}
-		printf("  env_ofproj_roundtrip: sky=%d sun=%.0f cloud=%d rain=%d wind=%d mats=%d frost=%d PASS\n",
+		printf("  env_ofproj_roundtrip: sky=%d sun=%.0f cloud=%d rain=%d wind=%d mats=%d frost=%d dn=%d/%.0fs PASS\n",
 			es->sky_override, es->sun_azimuth_deg, es->cloud_override,
-			es->weather_override, es->wind_override, es->mat_swaps_enabled, es->frost_override);
+			es->weather_override, es->wind_override, es->mat_swaps_enabled, es->frost_override,
+			es->day_night.enabled, es->day_night.cycle_period_sec);
+		/* Leave day_night disabled for winter_blizzard_bake below unless explicitly tested */
+		es->day_night.enabled = 0;
 	}
 	else if (mode == 6)
 	{
@@ -3503,6 +3521,61 @@ int openforge_baker_cli_maybe_run(void)
 		}
 		free(src_chk);
 	}
+	else if (mode == 13)
+	{
+		struct openforge_env_state *es = openforge_env_get_mut();
+		char tmp_proj[560];
+		FILE *tf;
+		openforge_env_reset();
+		es = openforge_env_get_mut();
+		es->day_night.enabled = 1;
+		es->day_night.mode = OF_DN_MODE_FULL_CYCLE;
+		es->day_night.palette = OF_DN_PALETTE_HALO_RING;
+		es->day_night.cycle_period_sec = 1800.0f;
+		es->day_night.start_time_hours = 6.5f;
+
+		snprintf(tmp_proj, sizeof(tmp_proj), "%s.dn_rt.ofproj", dst_path);
+		tf = fopen(tmp_proj, "wb");
+		if (!tf)
+		{
+			fprintf(stderr, "OPENFORGE DAY/NIGHT TEST FAIL: cannot open temp .ofproj %s\n", tmp_proj);
+			free(edits);
+			exit(1);
+		}
+		openforge_env_write_ofproj(tf);
+		fclose(tf);
+
+		openforge_env_reset();
+		tf = fopen(tmp_proj, "rb");
+		if (tf)
+		{
+			char lbuf[1024];
+			while (fgets(lbuf, sizeof(lbuf), tf))
+				openforge_env_parse_ofproj_line(lbuf);
+			fclose(tf);
+		}
+		remove(tmp_proj);
+
+		es = openforge_env_get_mut();
+		if (!es->day_night.enabled || fabsf(es->day_night.cycle_period_sec - 1800.0f) > 0.5f)
+		{
+			fprintf(stderr, "OPENFORGE DAY/NIGHT TEST FAIL: .ofproj round-trip en=%d period=%.1f\n",
+				es->day_night.enabled, es->day_night.cycle_period_sec);
+			free(edits);
+			exit(1);
+		}
+
+		es->day_night.enabled = 1;
+		es->day_night.mode = OF_DN_MODE_FULL_CYCLE;
+		es->day_night.palette = OF_DN_PALETTE_HALO_RING;
+		es->day_night.cycle_period_sec = 300.0f;
+		es->day_night.start_time_hours = 6.5f;
+		es->day_night.dynamic_sun_light = 1;
+		es->day_night.screen_mood_tint = OF_DN_MOOD_SUBTLE;
+		es->day_night.sky_extras = OF_DN_EXTRAS_ALL;
+		es->day_night.auto_twilight_lightmap = 0; /* headless CLI bake has no live BSP */
+		printf("  dn_ofproj_roundtrip: en=1 period=1800.0s PASS\n");
+	}
 	else
 	{
 		char const *src_vehi = "vehicles\\warthog\\warthog";
@@ -3626,7 +3699,8 @@ int openforge_baker_cli_maybe_run(void)
 			}
 		}
 		printf("OPENFORGE %s PASS:\n",
-			mode == 12 ? "V160 PROFILE TEST" :
+			mode == 13 ? "DAY/NIGHT TEST" :
+			(mode == 12 ? "V160 PROFILE TEST" :
 			(mode == 11 ? "V151 AUDIT TEST" :
 			(mode == 10 ? "V150 RTV TRIG MAP" :
 			(mode == 9 ? "V140 ENV RESET TEST" :
@@ -3634,7 +3708,7 @@ int openforge_baker_cli_maybe_run(void)
 			(mode == 7 ? "V140 TRIG AI TEST" :
 			(mode == 6 ? "STOCK MISSION TEST" :
 			(mode == 5 ? "PHASE6 TEST" :
-			(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"))))))))));
+			(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST")))))))))));
 		printf("  src=%s\n", src_path);
 		printf("  dst=%s\n", dst_path);
 		printf("  version=%ld file_length=%lu tag_off=0x%lX tag_size=%lu (%.2f MB) tag_count=%ld\n",
@@ -3646,7 +3720,8 @@ int openforge_baker_cli_maybe_run(void)
 			(mode == 1 && !found_variant_tag))
 		{
 			fprintf(stderr, "OPENFORGE %s CONTRACT VIOLATION\n",
-				mode == 12 ? "V160 PROFILE TEST" :
+				mode == 13 ? "DAY/NIGHT TEST" :
+				(mode == 12 ? "V160 PROFILE TEST" :
 				(mode == 11 ? "V151 AUDIT TEST" :
 				(mode == 10 ? "V150 RTV TRIG MAP" :
 				(mode == 9 ? "V140 ENV RESET TEST" :
@@ -3654,7 +3729,7 @@ int openforge_baker_cli_maybe_run(void)
 				(mode == 7 ? "V140 TRIG AI TEST" :
 				(mode == 6 ? "STOCK MISSION TEST" :
 				(mode == 5 ? "PHASE6 TEST" :
-				(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST"))))))))));
+				(mode == 3 ? "MISSION TEST" : (mode == 2 ? "ENV TEST" : "BAKE TEST")))))))))));
 			free(out_bytes);
 			exit(1);
 		}
@@ -4290,6 +4365,45 @@ int openforge_baker_cli_maybe_run(void)
 						free(out_bytes);
 						exit(1);
 					}
+					/* Verify the exact [F6] Test Mode validation path on dst_path */
+					{
+						char val_err[256];
+						char val_src_dir[512];
+						char const *slash = strrchr(src_path, '/');
+						char const *bslash = strrchr(src_path, '\\');
+						char const *sep = (slash && bslash) ? ((slash > bslash) ? slash : bslash) : (slash ? slash : bslash);
+						int val_src_is_xbox = 0;
+						FILE *sf = fopen(src_path, "rb");
+						val_err[0] = '\0';
+						val_src_dir[0] = '\0';
+						if (sf)
+						{
+							uint8_t h8[8];
+							if (fread(h8, 1, sizeof(h8), sf) == sizeof(h8))
+								val_src_is_xbox = (b_r32(h8 + 4u) == CACHE_FILE_VERSION_XBOX) ? 1 : 0;
+							fclose(sf);
+						}
+						if (sep && sep > src_path)
+						{
+							size_t dl = (size_t)(sep - src_path);
+							if (dl >= sizeof(val_src_dir)) dl = sizeof(val_src_dir) - 1u;
+							memcpy(val_src_dir, src_path, dl);
+							val_src_dir[dl] = '\0';
+						}
+						if (!openforge_validate_ce_map_file_ex(
+								dst_path,
+								val_src_dir[0] ? val_src_dir : NULL,
+								val_src_is_xbox,
+								val_err,
+								sizeof(val_err)))
+						{
+							fprintf(stderr, "OPENFORGE V140 ZOMBIES TEST_MODE VALIDATE FAIL: %s\n", val_err);
+							free(out_bytes);
+							exit(1);
+						}
+						printf("  v140_zombies_test_mode_validate: src_is_xbox=%d src_dir='%s' PASS\n",
+							val_src_is_xbox, val_src_dir);
+					}
 				}
 			}
 		}
@@ -4303,7 +4417,7 @@ int openforge_baker_cli_maybe_run(void)
 				!es->outdoor_override && !es->indoor_override && !es->planar_override &&
 				!es->bsp_light_override && !es->bg_sound_override && !es->snde_override &&
 				!es->weather_override && !es->wind_override && !es->mat_swaps_enabled &&
-				!es->frost_override && !es->rebake.active && openforge_lightmap_baked_page_count() == 0 &&
+				!es->frost_override && !es->day_night.enabled && !es->rebake.active && openforge_lightmap_baked_page_count() == 0 &&
 				fabsf(es->sun_azimuth_deg - 45.0f) < 0.01f);
 			printf("  v140_env_reset: clean_ok=%d lm_pages=%d az=%.1f\n",
 				clean_ok, openforge_lightmap_baked_page_count(), es->sun_azimuth_deg);
@@ -4312,6 +4426,403 @@ int openforge_baker_cli_maybe_run(void)
 				fprintf(stderr, "OPENFORGE V140 ENV RESET TEST FAIL\n");
 				free(out_bytes);
 				exit(1);
+			}
+		}
+		if (mode == 13)
+		{
+			static char const *const k_req_tags[12] = {
+				"openforge\\day_night\\sky_cycle",
+				"openforge\\day_night\\sky_cycle_mod2",
+				"openforge\\day_night\\sky_orbit",
+				"openforge\\day_night\\sky_lut",
+				"openforge\\day_night\\sky_gradient",
+				"openforge\\day_night\\sky_stars",
+				"openforge\\day_night\\sky_clouds",
+				"openforge\\day_night\\sun_rig_mod2",
+				"openforge\\day_night\\sun_rig_antr",
+				"openforge\\day_night\\sun_rig_mach",
+				"openforge\\day_night\\sun_light",
+				"openforge\\day_night\\moon_light"
+			};
+			char gc_err[256] = "";
+			int found[12];
+			int32_t tag_ids[12];
+			int k, all_found = 1;
+			uint32_t scnr_handle = b_r32(out_bytes + toff + 0x04u);
+			uint16_t scnr_idx = (uint16_t)(scnr_handle & 0xFFFFu);
+			uint32_t scnr_va = b_r32(out_bytes + toff + 0x28u + (uint32_t)scnr_idx * 32u + 0x14u);
+			uint32_t scnr_foff = toff + (scnr_va - OF_CE_TAG_BASE);
+			int32_t sref_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, sky_references));
+			uint32_t sref_va = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, sky_references) + 4u);
+			uint32_t sref0_idx = 0xFFFFFFFFu;
+			int32_t hs_scripts_cnt = b_rs32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_scripts));
+			uint32_t syn_va = b_r32(out_bytes + scnr_foff + (uint32_t)offsetof(struct scenario, hs_syntax_data) + 0x0Cu);
+			uint32_t syn_foff = (syn_va >= OF_CE_TAG_BASE) ? (toff + (syn_va - OF_CE_TAG_BASE)) : 0u;
+			uint32_t da_sig = (syn_foff && syn_foff + sizeof(struct data_array) <= out_size)
+				? b_r32(out_bytes + syn_foff + (uint32_t)offsetof(struct data_array, signature))
+				: 0u;
+			int mach_ok = 0, schi_ok = 0, light_ok = 0;
+
+			memset(found, 0, sizeof(found));
+			for (k = 0; k < 12; k++) tag_ids[k] = -1;
+
+			if (!openforge_tag_gc_verify_invariants(out_bytes, out_size, (uint32_t)tcnt, NULL, 0, gc_err, sizeof(gc_err)))
+			{
+				fprintf(stderr, "OPENFORGE DAY/NIGHT FULL_CYCLE INVARIANT FAIL: %s\n", gc_err);
+				free(out_bytes);
+				exit(1);
+			}
+			for (i = 0; i < tcnt && toff + 0x28u + (uint32_t)(i + 1) * 32u <= out_size; i++)
+			{
+				uint32_t naddr = b_r32(out_bytes + toff + 0x28u + (uint32_t)i * 32u + 0x10u);
+				if (naddr >= OF_CE_TAG_BASE)
+				{
+					uint32_t noff = toff + (naddr - OF_CE_TAG_BASE);
+					if (noff < out_size)
+					{
+						char const *nm = (char const *)(out_bytes + noff);
+						for (k = 0; k < 12; k++)
+						{
+							if (_stricmp(nm, k_req_tags[k]) == 0)
+							{
+								found[k] = 1;
+								tag_ids[k] = i;
+							}
+						}
+					}
+				}
+			}
+			for (k = 0; k < 12; k++)
+			{
+				if (!found[k])
+				{
+					fprintf(stderr, "OPENFORGE DAY/NIGHT TEST MISSING TAG: %s\n", k_req_tags[k]);
+					all_found = 0;
+				}
+			}
+			if (sref_cnt > 0 && sref_va >= OF_CE_TAG_BASE)
+			{
+				uint32_t r0 = toff + (sref_va - OF_CE_TAG_BASE);
+				if (r0 + 16u <= out_size)
+					sref0_idx = b_r32(out_bytes + r0 + 0x0Cu) & 0xFFFFu;
+			}
+			if (tag_ids[9] >= 0 && tag_ids[7] >= 0 && tag_ids[8] >= 0 && tag_ids[1] >= 0)
+			{
+				uint32_t m_va = b_r32(out_bytes + toff + 0x28u + (uint32_t)tag_ids[9] * 32u + 0x14u);
+				uint32_t mf = (m_va >= OF_CE_TAG_BASE) ? (toff + (m_va - OF_CE_TAG_BASE)) : 0u;
+				if (mf && mf + sizeof(struct machine_definition) <= out_size)
+				{
+					uint32_t m_mod = b_r32(out_bytes + mf + (uint32_t)offsetof(struct machine_definition, object.model) + 0x0Cu) & 0xFFFFu;
+					uint32_t m_antr = b_r32(out_bytes + mf + (uint32_t)offsetof(struct machine_definition, object.animation_graph) + 0x0Cu) & 0xFFFFu;
+					uint16_t m_type = b_r16(out_bytes + mf + (uint32_t)offsetof(struct machine_definition, machine.type));
+					uint32_t att_cnt = b_r32(out_bytes + mf + (uint32_t)offsetof(struct machine_definition, object.attachments));
+					uint32_t fn_cnt = b_r32(out_bytes + mf + (uint32_t)offsetof(struct machine_definition, object.functions));
+					uint16_t fmode0 = b_r16(out_bytes + mf + (uint32_t)offsetof(struct machine_definition, device.function_modes));
+					float m_vel = 0.0f;
+					memcpy(&m_vel, out_bytes + mf + (uint32_t)offsetof(struct machine_definition, device.runtime_maximum_powered_position_velocity), 4u);
+					mach_ok = ((int32_t)m_mod == tag_ids[7] && (int32_t)m_mod != tag_ids[1] &&
+						(int32_t)m_antr == tag_ids[8] && m_type == 2u && m_vel > 0.0f &&
+						att_cnt == 2u && fn_cnt == 2u && fmode0 == 1u);
+				}
+			}
+			if (tag_ids[4] >= 0 && tag_ids[5] >= 0 && tag_ids[6] >= 0)
+			{
+				int s4_ok = 0, s5_ok = 0, s6_ok = 0;
+				uint32_t grp4 = b_r32(out_bytes + toff + 0x28u + (uint32_t)tag_ids[4] * 32u + 0x00u);
+				uint32_t va4 = b_r32(out_bytes + toff + 0x28u + (uint32_t)tag_ids[4] * 32u + 0x14u);
+				uint32_t va5 = b_r32(out_bytes + toff + 0x28u + (uint32_t)tag_ids[5] * 32u + 0x14u);
+				uint32_t va6 = b_r32(out_bytes + toff + 0x28u + (uint32_t)tag_ids[6] * 32u + 0x14u);
+				uint32_t f4 = (va4 >= OF_CE_TAG_BASE) ? (toff + (va4 - OF_CE_TAG_BASE)) : 0u;
+				uint32_t f5 = (va5 >= OF_CE_TAG_BASE) ? (toff + (va5 - OF_CE_TAG_BASE)) : 0u;
+				uint32_t f6 = (va6 >= OF_CE_TAG_BASE) ? (toff + (va6 - OF_CE_TAG_BASE)) : 0u;
+				if (grp4 == 'schi' && f4 && f4 + 0x6Cu <= out_size)
+				{
+					uint32_t mc = b_r32(out_bytes + f4 + 0x54u);
+					uint32_t mv = b_r32(out_bytes + f4 + 0x58u);
+					uint32_t mf = (mv >= OF_CE_TAG_BASE) ? (toff + (mv - OF_CE_TAG_BASE)) : 0u;
+					if (mc == 1u && (out_bytes[f4 + 0x29u] & 0x04u) && mf && mf + 0xDCu <= out_size &&
+						(b_r16(out_bytes + mf + 0x00u) & 0x08u))
+						s4_ok = 1;
+				}
+				if (f5 && f5 + 0x6Cu <= out_size)
+				{
+					uint32_t mc = b_r32(out_bytes + f5 + 0x54u);
+					uint32_t mv = b_r32(out_bytes + f5 + 0x58u);
+					uint32_t mf = (mv >= OF_CE_TAG_BASE) ? (toff + (mv - OF_CE_TAG_BASE)) : 0u;
+					float u1s = -1.0f, v1s = -1.0f;
+					if (mc == 2u && mf && mf + 0x1DCu <= out_size)
+					{
+						memcpy(&u1s, out_bytes + mf + 0xDCu + 0x54u, 4u);
+						memcpy(&v1s, out_bytes + mf + 0xDCu + 0x58u, 4u);
+					}
+					if (mc == 2u && (out_bytes[f5 + 0x29u] & 0x04u) && mf && mf + 0x1DCu <= out_size &&
+						b_r16(out_bytes + mf + 0x2Cu) == 2u && b_r16(out_bytes + mf + 0x2Eu) == 2u &&
+						u1s == 0.0f && v1s == 0.0f && (b_r16(out_bytes + mf + 0xDCu + 0x00u) & 0x000Cu) == 0x0008u)
+						s5_ok = 1;
+				}
+				if (f6 && f6 + 0x6Cu <= out_size)
+				{
+					uint32_t mc = b_r32(out_bytes + f6 + 0x54u);
+					uint32_t mv = b_r32(out_bytes + f6 + 0x58u);
+					uint32_t mf = (mv >= OF_CE_TAG_BASE) ? (toff + (mv - OF_CE_TAG_BASE)) : 0u;
+					float u1s = -1.0f, v1s = -1.0f;
+					if (mc == 2u && mf && mf + 0x1DCu <= out_size)
+					{
+						memcpy(&u1s, out_bytes + mf + 0xDCu + 0x54u, 4u);
+						memcpy(&v1s, out_bytes + mf + 0xDCu + 0x58u, 4u);
+					}
+					if (mc == 2u && (out_bytes[f6 + 0x29u] & 0x04u) && mf && mf + 0x1DCu <= out_size &&
+						b_r16(out_bytes + mf + 0x2Cu) == 2u && b_r16(out_bytes + mf + 0x2Eu) == 2u &&
+						u1s == 0.0f && v1s == 0.0f && (b_r16(out_bytes + mf + 0xDCu + 0x00u) & 0x000Cu) == 0x0008u)
+						s6_ok = 1;
+				}
+				schi_ok = (s4_ok && s5_ok && s6_ok);
+			}
+			if (tag_ids[10] >= 0 && tag_ids[11] >= 0)
+			{
+				int li, lok = 1;
+				for (li = 10; li <= 11; li++)
+				{
+					uint32_t lva = b_r32(out_bytes + toff + 0x28u + (uint32_t)tag_ids[li] * 32u + 0x14u);
+					uint32_t lf = (lva >= OF_CE_TAG_BASE) ? (toff + (lva - OF_CE_TAG_BASE)) : 0u;
+					float lr = 0.0f, gy = 0.0f, gr = 0.0f, gp = 0.0f;
+					if (!lf || lf + 0x160u > out_size) { lok = 0; break; }
+					memcpy(&lr, out_bytes + lf + 0x04u, 4u);
+					memcpy(&gy, out_bytes + lf + 0x90u, 4u);
+					memcpy(&gr, out_bytes + lf + 0x98u, 4u);
+					memcpy(&gp, out_bytes + lf + 0xA0u, 4u);
+					if (!(lr >= 260.0f && lr < 1000.0f && gy == 1.0f && gr == 1.0f && gp == 1.0f))
+						lok = 0;
+				}
+				light_ok = lok;
+			}
+			{
+				/* Verify baked sun_rig_mach Z lies strictly inside BSP [min_z, max_z] and orbit antr crosses overhead */
+				int rig_z_ok = 0, orbit_ok = 0;
+				uint32_t bsp_blk = scnr_foff + (uint32_t)offsetof(struct scenario, structure_bsp_references);
+				int32_t bsp_cnt = (bsp_blk + 8u <= out_size) ? b_rs32(out_bytes + bsp_blk) : 0;
+				uint32_t bsp_va = (bsp_blk + 8u <= out_size) ? b_r32(out_bytes + bsp_blk + 4u) : 0u;
+				float bsp_z0 = -9999.0f, bsp_z1 = 9999.0f;
+				if (bsp_cnt > 0 && bsp_va >= OF_CE_TAG_BASE)
+				{
+					uint32_t beo = toff + (bsp_va - OF_CE_TAG_BASE);
+					if (beo + 12u <= out_size)
+					{
+						uint32_t bf = b_r32(out_bytes + beo + 0x00u);
+						uint32_t bs = b_r32(out_bytes + beo + 0x04u);
+						uint32_t bva = b_r32(out_bytes + beo + 0x08u);
+						if (bf + 4u <= out_size && bs >= sizeof(struct structure_bsp))
+						{
+							uint32_t rva = b_r32(out_bytes + bf);
+							if (rva >= bva && bf + (rva - bva) + sizeof(struct structure_bsp) <= out_size)
+							{
+								uint32_t wb = bf + (rva - bva) + (uint32_t)offsetof(struct structure_bsp, world_bounds);
+								memcpy(&bsp_z0, out_bytes + wb + 0x10u, 4u);
+								memcpy(&bsp_z1, out_bytes + wb + 0x14u, 4u);
+							}
+						}
+					}
+				}
+				{
+					uint32_t m_blk = scnr_foff + (uint32_t)offsetof(struct scenario, machines);
+					int32_t mc = (m_blk + 8u <= out_size) ? b_rs32(out_bytes + m_blk) : 0;
+					uint32_t mva = (m_blk + 8u <= out_size) ? b_r32(out_bytes + m_blk + 4u) : 0u;
+					if (mc > 0 && mva >= OF_CE_TAG_BASE)
+					{
+						uint32_t mp = toff + (mva - OF_CE_TAG_BASE) + (uint32_t)(mc - 1) * 64u;
+						float rz = 0.0f;
+						if (mp + 64u <= out_size)
+						{
+							memcpy(&rz, out_bytes + mp + 0x10u, 4u);
+							if (rz >= bsp_z0 && rz <= bsp_z1)
+								rig_z_ok = 1;
+						}
+					}
+				}
+				if (tag_ids[2] >= 0)
+				{
+					uint32_t ava = b_r32(out_bytes + toff + 0x28u + (uint32_t)tag_ids[2] * 32u + 0x14u);
+					uint32_t af = (ava >= OF_CE_TAG_BASE) ? (toff + (ava - OF_CE_TAG_BASE)) : 0u;
+					if (af && af + 0x80u <= out_size)
+					{
+						uint32_t anim_va = b_r32(out_bytes + af + 0x78u);
+						uint32_t anim_f = (anim_va >= OF_CE_TAG_BASE) ? (toff + (anim_va - OF_CE_TAG_BASE)) : 0u;
+						if (anim_f && anim_f + 0xB4u <= out_size)
+						{
+							uint32_t fd_va = b_r32(out_bytes + anim_f + 0xACu);
+							uint32_t fd_f = (fd_va >= OF_CE_TAG_BASE) ? (toff + (fd_va - OF_CE_TAG_BASE)) : 0u;
+							if (fd_f && fd_f + 64u * OF_DN_ANIM_FRAME_SIZE <= out_size)
+							{
+								/* Frame 15 ~= 6.5 + 15/64*24 = 12.125h (near noon) */
+								uint8_t const *qp = out_bytes + fd_f + 15u * OF_DN_ANIM_FRAME_SIZE;
+								float qx = (float)(int16_t)b_r16(qp + 0u) / 32767.0f;
+								float qy = (float)(int16_t)b_r16(qp + 2u) / 32767.0f;
+								float qz = (float)(int16_t)b_r16(qp + 4u) / 32767.0f;
+								float qw = (float)(int16_t)b_r16(qp + 6u) / 32767.0f;
+								float sc = 2.0f / (qx*qx + qy*qy + qz*qz + qw*qw);
+								float fz = qx * (sc * qz) + qw * (sc * qy);
+								/* Frame 47 ~= 00.125h (near midnight) */
+								uint8_t const *qp2 = out_bytes + fd_f + 47u * OF_DN_ANIM_FRAME_SIZE;
+								float qx2 = (float)(int16_t)b_r16(qp2 + 0u) / 32767.0f;
+								float qy2 = (float)(int16_t)b_r16(qp2 + 2u) / 32767.0f;
+								float qz2 = (float)(int16_t)b_r16(qp2 + 4u) / 32767.0f;
+								float qw2 = (float)(int16_t)b_r16(qp2 + 6u) / 32767.0f;
+								float sc2 = 2.0f / (qx2*qx2 + qy2*qy2 + qz2*qz2 + qw2*qw2);
+								float fz2 = qx2 * (sc2 * qz2) + qw2 * (sc2 * qy2);
+								if (fz > 0.80f && fz2 < -0.80f)
+									orbit_ok = 1;
+							}
+						}
+					}
+				}
+				printf("  dn_full_cycle: tags=12/%d sky_ref_ok=%d mach_ok=%d schi_ok=%d light_ok=%d rig_z_ok=%d orbit_ok=%d scripts=%ld syn=0x%08lX invariants=10/10\n",
+					all_found ? 12 : 0, (int32_t)sref0_idx == tag_ids[0] ? 1 : 0,
+					mach_ok, schi_ok, light_ok, rig_z_ok, orbit_ok, (long)hs_scripts_cnt, (unsigned long)da_sig);
+				if (!all_found || (int32_t)sref0_idx != tag_ids[0] || !mach_ok || !schi_ok || !light_ok ||
+					!rig_z_ok || !orbit_ok || hs_scripts_cnt < 2 || da_sig != 'd@t@')
+				{
+					fprintf(stderr, "OPENFORGE DAY/NIGHT FULL_CYCLE CHECK FAIL\n");
+					free(out_bytes);
+					exit(1);
+				}
+			}
+
+			/* Second in-process bake: OF_DN_MODE_MOVING_SUN_KEEP_SKY */
+			{
+				uint8_t *base_b = NULL, *ks_b = NULL;
+				uint32_t base_sz = 0u, ks_sz = 0u;
+				char orig_sky_name[256] = "";
+				char ks_dst[560], ks_proj[560], ks_err[256] = "", ks_gc[256] = "";
+				struct forge_scenario_edit_state *edits2;
+				struct openforge_env_state *es2;
+				int ks_has_sky_cycle = 0, ks_has_rig_mod = 0, ks_has_rig_antr = 0, ks_has_rig_mach = 0, ks_has_rig_light = 0;
+				char ks_sky_name[256] = "";
+				int32_t ks_tcnt = 0;
+				uint32_t ks_toff = 0u;
+
+				if (of_read_entire_file(src_path, &base_b, &base_sz) && base_sz >= 0x800u)
+				{
+					uint32_t bt = b_r32(base_b + 0x10u);
+					uint32_t bh = (bt + 0x28u <= base_sz) ? b_r32(base_b + bt + 0x04u) : 0xFFFFFFFFu;
+					uint32_t bi = bt + 0x28u + (bh & 0xFFFFu) * 32u;
+					uint32_t bsv = (bi + 32u <= base_sz) ? b_r32(base_b + bi + 0x14u) : 0u;
+					if (bsv >= OF_CE_TAG_BASE)
+					{
+						uint32_t bf = bt + (bsv - OF_CE_TAG_BASE);
+						int32_t bc = (bf + sizeof(struct scenario) <= base_sz) ? b_rs32(base_b + bf + (uint32_t)offsetof(struct scenario, sky_references)) : 0;
+						uint32_t brv = (bf + sizeof(struct scenario) <= base_sz) ? b_r32(base_b + bf + (uint32_t)offsetof(struct scenario, sky_references) + 4u) : 0u;
+						if (bc > 0 && brv >= OF_CE_TAG_BASE)
+						{
+							uint32_t sh = b_r32(base_b + bt + (brv - OF_CE_TAG_BASE) + 0x0Cu);
+							uint32_t snv = b_r32(base_b + bt + 0x28u + (sh & 0xFFFFu) * 32u + 0x10u);
+							if (snv >= OF_CE_TAG_BASE)
+								snprintf(orig_sky_name, sizeof(orig_sky_name), "%s", (char const *)(base_b + bt + (snv - OF_CE_TAG_BASE)));
+						}
+					}
+					free(base_b);
+				}
+
+				snprintf(ks_dst, sizeof(ks_dst), "%s.keepsky.map", dst_path);
+				snprintf(ks_proj, sizeof(ks_proj), "%s.keepsky.ofproj", dst_path);
+				openforge_env_reset();
+				es2 = openforge_env_get_mut();
+				es2->day_night.enabled = 1;
+				es2->day_night.mode = OF_DN_MODE_MOVING_SUN_KEEP_SKY;
+				es2->day_night.palette = OF_DN_PALETTE_HALO_RING;
+				es2->day_night.cycle_period_sec = 300.0f;
+				es2->day_night.start_time_hours = 6.5f;
+				es2->day_night.dynamic_sun_light = 1;
+				edits2 = (struct forge_scenario_edit_state *)calloc(1, sizeof(*edits2));
+				if (!edits2 || !openforge_baker_bake_file(src_path, edits2, "dn_ks", ks_dst, 1, ks_err, sizeof(ks_err)))
+				{
+					fprintf(stderr, "OPENFORGE DAY/NIGHT KEEP_SKY BAKE FAIL: %s\n", ks_err);
+					free(edits2);
+					remove(ks_dst);
+					remove(ks_proj);
+					free(out_bytes);
+					exit(1);
+				}
+				free(edits2);
+				if (!of_read_entire_file(ks_dst, &ks_b, &ks_sz) || ks_sz < 0x800u)
+				{
+					fprintf(stderr, "OPENFORGE DAY/NIGHT KEEP_SKY READ FAIL\n");
+					free(ks_b);
+					remove(ks_dst);
+					remove(ks_proj);
+					free(out_bytes);
+					exit(1);
+				}
+				ks_toff = b_r32(ks_b + 0x10u);
+				ks_tcnt = (ks_toff + 0x28u <= ks_sz) ? b_rs32(ks_b + ks_toff + 0x0Cu) : 0;
+				if (!openforge_tag_gc_verify_invariants(ks_b, ks_sz, (uint32_t)ks_tcnt, NULL, 0, ks_gc, sizeof(ks_gc)))
+				{
+					fprintf(stderr, "OPENFORGE DAY/NIGHT KEEP_SKY INVARIANT FAIL: %s\n", ks_gc);
+					free(ks_b);
+					remove(ks_dst);
+					remove(ks_proj);
+					free(out_bytes);
+					exit(1);
+				}
+				for (i = 0; i < ks_tcnt && ks_toff + 0x28u + (uint32_t)(i + 1) * 32u <= ks_sz; i++)
+				{
+					uint32_t naddr = b_r32(ks_b + ks_toff + 0x28u + (uint32_t)i * 32u + 0x10u);
+					if (naddr >= OF_CE_TAG_BASE)
+					{
+						char const *nm = (char const *)(ks_b + ks_toff + (naddr - OF_CE_TAG_BASE));
+						if (_stricmp(nm, "openforge\\day_night\\sky_cycle") == 0) ks_has_sky_cycle = 1;
+						if (_stricmp(nm, "openforge\\day_night\\sky_keep_mod2") == 0) ks_has_rig_mod = 1;
+						if (_stricmp(nm, "openforge\\day_night\\sky_keep_antr") == 0) ks_has_rig_antr = 1;
+						if (_stricmp(nm, "openforge\\day_night\\sun_rig_mach") == 0) ks_has_rig_mach = 1;
+						if (_stricmp(nm, "openforge\\day_night\\moon_light") == 0) ks_has_rig_light = 1;
+					}
+				}
+				{
+					uint32_t kh = b_r32(ks_b + ks_toff + 0x04u);
+					uint32_t ksv = b_r32(ks_b + ks_toff + 0x28u + (kh & 0xFFFFu) * 32u + 0x14u);
+					int ks_mkr_ok = 0;
+					if (ksv >= OF_CE_TAG_BASE)
+					{
+						uint32_t kf = ks_toff + (ksv - OF_CE_TAG_BASE);
+						int32_t kc = b_rs32(ks_b + kf + (uint32_t)offsetof(struct scenario, sky_references));
+						uint32_t krv = b_r32(ks_b + kf + (uint32_t)offsetof(struct scenario, sky_references) + 4u);
+						if (kc > 0 && krv >= OF_CE_TAG_BASE)
+						{
+							uint32_t sh = b_r32(ks_b + ks_toff + (krv - OF_CE_TAG_BASE) + 0x0Cu);
+							uint32_t sio = ks_toff + 0x28u + (sh & 0xFFFFu) * 32u;
+							uint32_t snv = b_r32(ks_b + sio + 0x10u);
+							uint32_t sdv = b_r32(ks_b + sio + 0x14u);
+							if (snv >= OF_CE_TAG_BASE)
+								snprintf(ks_sky_name, sizeof(ks_sky_name), "%s", (char const *)(ks_b + ks_toff + (snv - OF_CE_TAG_BASE)));
+							if (sdv >= OF_CE_TAG_BASE)
+							{
+								uint32_t sdf = ks_toff + (sdv - OF_CE_TAG_BASE);
+								int32_t slc = b_rs32(ks_b + sdf + 0xC4u);
+								uint32_t slv = b_r32(ks_b + sdf + 0xC8u);
+								if (slc > 0 && slv >= OF_CE_TAG_BASE)
+								{
+									char const *mn = (char const *)(ks_b + ks_toff + (slv - OF_CE_TAG_BASE) + 0x10u);
+									if (_stricmp(mn, "sun_orbit_mkr") == 0) ks_mkr_ok = 1;
+								}
+							}
+						}
+					}
+					free(ks_b);
+					remove(ks_dst);
+					remove(ks_proj);
+					printf("  dn_keep_sky: no_sky_cycle=%d sky_cloned=%d mkr_ok=%d rig=%d%d%d%d invariants=10/10\n",
+						ks_has_sky_cycle ? 0 : 1,
+						(_stricmp(ks_sky_name, "openforge\\day_night\\sky_keep_orbit") == 0) ? 1 : 0,
+						ks_mkr_ok,
+						ks_has_rig_mod, ks_has_rig_antr, ks_has_rig_mach, ks_has_rig_light);
+					if (ks_has_sky_cycle || _stricmp(ks_sky_name, "openforge\\day_night\\sky_keep_orbit") != 0 || !ks_mkr_ok ||
+						!ks_has_rig_mod || !ks_has_rig_antr || !ks_has_rig_mach || !ks_has_rig_light)
+					{
+						fprintf(stderr, "OPENFORGE DAY/NIGHT KEEP_SKY CHECK FAIL (orig='%s' got='%s' mkr=%d)\n",
+							orig_sky_name, ks_sky_name, ks_mkr_ok);
+						free(out_bytes);
+						exit(1);
+					}
+				}
 			}
 		}
 	}

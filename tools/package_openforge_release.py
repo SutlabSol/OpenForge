@@ -56,7 +56,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.31.1"
+    return "1.37.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -74,6 +74,80 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.37.0:\n"
+        "- Day/Night Dynamic Outdoor Fog & Atmosphere Sync: added openforge_dn_sample_fog() to smoothly match outdoor distance fog color, density, start, and opaque distances across dawn/noon/dusk/midnight for all 5 sky palettes in both Monitor live preview and baked vanilla CE v609 skies (while honoring explicit [F7] > FOG overrides)\n"
+        "- Bake Lights Undo/Redo & 3D Axis-Lock Gizmo: wired [F7] Bake Lights (place, drag, move-to-camera, delete) into Ctrl+Z/Ctrl+Y undo history, added ESC drag cancellation, [Del] while holding a light, RGB 3D gizmo rendering, [1/2/3]/[0] axis-locked dragging, and HUD axis badge\n"
+        "- Outliner ([O]) Direct Actions: enabled direct [V] edit (opens matching light/event/group member), [Del] undoable delete (including orphaned events & grouped weld-group deletion), and [L] lock/unlock toggles for Weld Groups right inside the Outliner\n"
+        "- Event Studio ([V]) 3D Chain Arcs, Warning Beacons & Inline Auto-Import: upgraded event chains & door links to elevated parabolic 3D arrows, added red warning rings/crosses on unlinked door switches and amber diamonds on events with missing tags, and added an inline '! AUTO-IMPORT MISSING TAGS' row directly inside [V]\n"
+        "- [F6] Test Mode Seamless Environment & Lightmap Restore: stashed GPU-rebaked lightmap pages in memory across [F6] Test Mode round-trips (falling back cleanly to rebake if geometry changed) and called openforge_env_apply_live() automatically after .ofproj studio loads\n"
+        "- faber_social.c Warning Cleanup: removed remaining unused drawer-only symbols (s_online_total, s_online_players, s_online_player_count, s_requests, s_request_count, soc_border_box, red) and braced real_argb_color initializers so faber_social.c builds cleanly under -Wall -Wextra without touching FaberOnline [Alt+F1] overlay behavior\n\n"
+        "New in v1.36.5:\n"
+        "- Day/Night Live Preview & Lighting Polish: restored sbsp->default_lighting and invalidated cached object render states when switching to SKY ONLY or exiting preview, refreshed scenery lighting live whenever sun/moon intensity shifts (>4%), and anchored preview orbit ray clamping at mid-sky height so dawn/dusk lights sweep widely even under domed skyboxes\n"
+        "- Lightmap Grading & Environment Studio Fixes: invalidated cached scenery lighting on all GPU lightmap flushes (including Color Grading/Exposure/Gamma edits without rebaking), fixed spotlight inner-cone wireframe color (red -> blue/cyan), aligned [F7] > LIGHTMAPS reset-to-stock row indices (adding CYCLE orbit azimuth/tilt defaults), fixed a -Wformat-security warning on light color presets, auto-synced base lightmaps when toggling Day/Night LIGHTING STYLE, and marked autosave dirty on Environment Studio edits\n"
+        "- Preflight & Cleanup: updated [U] Preflight Day/Night check to report active lighting style and warn when Dark/Twilight base lightmaps have not been rebaked yet; removed dead #if 0 side SOCIAL drawer code from faber_social.c (keeping FaberOnline [Alt+F1] overlay, corner nameplate, chat, and heartbeats untouched)\n\n"
+        "New in v1.36.4:\n"
+        "- Day/Night Cycle v2.1 Fixes — True Great-Circle Sun/Moon Orbit: fixed the quaternion axis math in openforge_dn_build_orbit_antr_frames() and dn_build_rig_antr_frames() using Halo CE's exact conjugate basis matrix (with frame-to-frame SLERP sign continuity) so the sun rises East, crosses overhead, and sets West instead of circling on one side\n"
+        "- Fixed Blank Yellow Sky & Invisible Discs: switched openforge_rt_create_a8r8g8b8_bitmap_tag() to hardware-swizzled POT textures (no _bitmap_linear_bit pixel-UV downscaling) and set schi map1 U-wrap with u_scale=v_scale=0.0 so the sky gradient, stars, clouds, sun, and moon render properly\n"
+        "- Fixed Orbit Gizmo Red Circle & Visibility: switched the orbit arc & moon diamond from color_id 1 (red) to color_id 2 (blue/cyan) and gated the gizmo to only show while [F7] > CYCLE is open\n"
+        "- Restored Dynamic Sun/Moon Lighting & Scenery Darkness: clamped preview lights and baked sun_rig_mach strictly INSIDE valid BSP clusters so Halo attaches them to real clusters, synced sbsp->default_lighting during live preview, restricted keep_interior_lamps to indoor surfaces only (fixing glowing halos under outdoor scenery), and invalidated cached object render states after lightmap rebakes\n"
+        "- Split Sun Orbit Controls & Removed Side Social Tab: split [F7] > CYCLE row 7 into dedicated SUN ORBIT COMPASS (azimuth) and SUN ORBIT TILT rows (14 rows total), and removed the built-in vertical side SOCIAL tab & drawer (leaving FaberOnline's [Alt+F1] overlay, corner nameplate, and heartbeats untouched)\n\n"
+        "New in v1.36.3:\n"
+        "- Day/Night Cycle v2 — Fixed Transitional Sky & Visible Sun/Moon/Stars/Clouds: replaced the broken soso sky dome with an unlit two_sided V-clamped 'schi' shader (eliminating the blank yellow sky), set two_sided flags and inward winding on all sky layers so the Sun disc, Moon disc, Stars, and Clouds render cleanly, remapped the horizon LUT to v=0.50, and kept vertex UVs in [0,1] for lossless vertex compression\n"
+        "- Real Moving Stock Sky Sun & Moon (KEEP MAP SKY + SUN): clones the map's active 'sky ' + 'mod2' + 'antr' to orbit the actual stock sun lens flare via an animated 'sun_orbit_mkr' node (plus an optional cratered Moon billboard on the opposite side) in both Monitor preview and baked CE v609 maps\n"
+        "- Dark Base + Far-Reaching Orbiting Sun & Moon Dynamic Lighting: added the [F7] CYCLE 'LIGHTING STYLE' selector (DARK BASE + SUN/MOON, TWILIGHT BALANCED, SKY ONLY), fixed baked 'ligh' gel.yaw/roll/pitch_period divide-by-zero NaNs, upgraded to wide-reach omni Sun (+X) and dimmer Moon (-X) lights (radius 260..820, < 1000 for Modern Shadows), and added synchronized A-out/B-out power cross-fades so neither light bleeds up from underground\n\n"
+        "New in v1.36.2:\n"
+        "- [F6] Test Mode CE v609 Validation Fix: added openforge_validate_ce_map_file_ex() so launching Test Mode on Custom Edition maps (e.g., custom_maps/bloodgulch.map) validates against sibling resource maps (bitmaps/sounds/loc) instead of failing with 'map still requires external resource maps (0xE)'\n"
+        "- Tag Cache Auto-Import for Zombies Survival & Firefight: starter kit placement now automatically loads cached_tags and imports required AI (actv), station (ctrl/mach/scen), and weapon tags live into the session, [F6] Test Mode ensures the Tag Cache is loaded before baking, stale donor paths fall back cleanly to the Tag Cache, and encounter squads fall back to of_bake_find_or_import_tag() so squads never bake with actor_variant = -1\n"
+        "- Mission & Zombies Preflight Audit: raised OF_PREFLIGHT_MAX_CHECKS to 32 and extended [U] Preflight to audit active Mission Studio encounters and Zombies stations with 1-click [ENTER] Auto-Import from the Tag Cache\n\n"
+        "New in v1.36.1:\n"
+        "- FaberOnline v5.4.0 Sync: bundled FaberOnlineLite.dll v5.4.0 (690,688 bytes, SHA-256 032b289b0e50d40f9092d8cb401b9292845e0e8e0def1b795d58d014ab5d20e2; ABI v1 frozen, yields [Alt+F1] cleanly when HALO_FABERONLINE_HOST_OVERLAY=1 is set)\n"
+        "- Unified Main-Menu Corner Nameplate: replaced the taller 2-line corner pill with the canonical slim single-line 236x34 horizontal MCC banner shared with FaberCE (6px corner margin, full-bleed nameplate art, readability scrim, 1px accent trim, 24x24 emblem, 20x20 MCC Rank Shield, and centered \"[CLAN] Gamertag\" text)\n"
+        "- Faster Full-Length Social Heartbeats: raised faber_social.c jaddr buffer to 240 (e_jaddr 320), added map_name/gametype fields while hosting, and reset s_last_hb_ms on hosting transitions so Co-op Forge sessions appear/clear on halostats.cc within ~1 second\n\n"
+        "New in v1.36.0:\n"
+        "- 1-Click Dynamic Day/Night Cycle & Moving Sun ([F7] CYCLE tab): vanilla Halo CE v609 / OpenCE compatible self-contained sky dome, orbiting sun/moon rig, 60s–30m cycle lengths, 5 atmosphere palettes, and live Monitor Mode preview\n\n"
+        "New in v1.35.3:\n"
+        "- Tooling Bug Sweep & Polish: aligned openforge_pack.py inspect-project with real openforge_baker.c .ofproj prefixes (base=, map=, DEFAULT_EDIT|, OF_EVENT|, BAKE_LIGHT| vs global ENV_LIGHT|, TAG_REASSIGN_START|) and added real scnr largest-BSP size accounting + strict tag table bounds checking in validate-map\n"
+        "- Missing-Tag Audit & Grab Hygiene: extended Outliner and [U] Preflight missing-tag audits (with 1-click Auto-Import) to cover Item/Vehicle events (item_tag_path / item_group_tag) and cleared any actively held object before opening [V] Properties from the Outliner\n"
+        "- Legacy Autosave Recovery Polish: scanned legacy autosave fallback files for object/event/variant counts, clamped recovery scroll on [DEL] purge, and updated empty-backup modal messaging\n\n"
+        "New in v1.35.2:\n"
+        "- FaberSuite v5.3.2 Creator-Tool Parity: aligned OpenForge Social Drawer Guide shortcut to Profile (instead of Leaderboards) and updated the Remote Profile modal under OPENFORGE_BUILD to display Creator Studio metrics (Workshop, Co-Build Lobbies, .ofpack File Share, Studio Time) instead of competitive XP/medals/ranked wins\n"
+        "- Bundled FaberOnlineLite.dll v5.3.2 (681,984 bytes, SHA-256 aa963e33384a5a5f05efc4e83ff2d0f8499156b5264e92ff06b096fd2c5881c3; FABER_LITE_ABI_VERSION remains 1U, no loader changes)\n\n"
+        "New in v1.35.1:\n"
+        "- Bug Sweep & Polish: fixed Backspace exiting Outliner [F] search and F key leaking into the search box, fixed [V] Properties grab leak & added Light jump-to-Lighting, cleared stale status lines across Outliner/[U] navigation, fixed Preflight cursor clamping & post-import status path overwrite, added full audit detail in the amber status bar\n"
+        "- Autosave Hardening: added strict cross-map dirty-lock guard & legacy 3-slot fallback, guarded autosave tick/recovery off in Test Mode, deduplicated restored objects, added level-reset cleanup & scrollbar support for 10-slot recovery at all resolutions, and fixed compiler warnings under -Wall -Wextra\n"
+        "- Array Duplicate & UI Clearance: guarded Array Duplicate & preview off on Event markers, marked autosave dirty after Scatter/Array spawns, and expanded UI clearance self-tests covering the 6-tab Outliner, 4-tab Studio modal, and 0-tab Recovery modal across 640x480..3840x2160\n\n"
+        "New in v1.35.0:\n"
+        "- Object Outliner & Tags [O]: upgraded to a 6-tab left-docked studio panel (ALL, PROPS, EVENTS, LIGHTS, INJECTED, GROUPS) with live [F] substring search, [S] sort (DISTANCE/NAME/SIZE/TYPE), STOCK vs INJECTED tag-size badges, .ofpack provenance, [P] orphan tag GC pruning, [ENTER] camera jump, [V] properties, [L] lock, and [DEL] delete\n"
+        "- Self-Contained .map Preflight & 1-Click Auto-Import ([U] Tab 4): scrollable selectable audit rows checking injected packs/variants/lightmap pages, CE v609/MCC budget, dangling event chains, unlinked doors, and missing AI/dropship tags with [ENTER] Auto-Import from Tag Vault or [ENTER] Camera Jump\n"
+        "- Precision Placement, Axis Lock Gizmo & Array Duplicate: extracted openforge_gizmo.c (WORLD/LOCAL X/Y/Z axis cycle), added [Shift+N] Surface Normal Align, and added Linear & Radial Ring Array Duplicate with live cyan wireframe ghost previews and single-undo compound spawns ([U] Tab 2 TOOLS)\n"
+        "- Rolling 5-Slot .ofproj Autosave & Crash Recovery Modal: extracted openforge_autosave.c with forge.autosave_* config settings, dirty-generation gating, atomic temp-then-rename backups per sanitized map folder, injected tag manifest metadata, and upgraded Recovery modal ([ENTER] restore, [DEL] purge, [ESC] skip)\n"
+        "- Developer, CI & Release Tooling: added tools/openforge_bump.py (SemVer sync), tools/openforge_sync_check.py (objcopy/Netcode v46/FaberCore/DLL audit), package_openforge_release.py --verify gate, openforge_pack.py inspect-project & validate-map commands, expanded GitHub Actions CI, and test_openforge_tooling.py harness coverage\n\n"
+        "New in v1.34.3:\n"
+        "- OpenCE 1.1.0b Post-Merge Polish: extended PC menu glyph focus highlight to Co-Op Forge (`coop_forge_list`) and synced Social nameplate tooltip text\n"
+        "- Overlay & Modal Controller Shortcut Isolation: blocked `pc_menu_controller_button` and underlying menu button events while Faber Guide, Faber Social drawer/chat/profile modal, or OpenForge modals are open, routing B/Back cleanly to dismiss Social overlays\n"
+        "- AMD Modern Soft Shadows Opt-In Override: added `display.modern_shadows_allow_amd_soft` (`HALO_MODERN_SHADOWS_ALLOW_AMD_SOFT`, default `false`) so AMD users can opt in to Modern Soft shadows without removing upstream's safe RX 7600 fallback\n\n"
+        "New in v1.34.2:\n"
+        "- Synced Engine Base to OpenCE 1.1.0a / 1.1.0b Hotfixes (`7cacd085`, 33 commits ahead of `f723d523`): controller shortcuts & device-aware menu/postgame prompts (#924, #935), active-camouflage fade for Modern shadows (#923), temporary AMD GPU clamping to Classic & Modern Hard shadows (#934), expanded MCC encounter squad/platoon capacity (#929), MCC BSP tangent frame reconstruction (#930), MCC Settings stale-edit fix (#926), MCC co-op hit-report damage flag 15 / kick-jump fix (#932), Android touch chat clearance & D-pad fixes (#922), and Android musl download mirror verification (#936)\n"
+        "- Preserved OpenForge Edit Map tabs, F9/F6 Launchpad gating, Phase A/B/C Script Builder, Netcode v46 / FaberSuite v5.3.0 wire compatibility (0x80/0x08/0x10 !is_modded gating, Forge IDs 170/171, 0x4F460008, 12-arg p2p_set_game_listing, FaberCore extended settings receive), and bundled FaberOnlineLite.dll v5.3.0\n\n"
+        "New in v1.34.1:\n"
+        "- OpenCE 1.1.0 / FaberSuite v5.3.0 Netcode v46 Sync: advertised both FaberCore (0x80) and stock OpenCE (0x08) capabilities plus preview (0x10) with strict !is_modded gating on 0x08/0x10, updated p2p_set_game_listing to the 12-argument signature, added compile-time starting grenade offset checks (0x27/0x28), and accepted FaberCore v5.3.0 extended network_game settings records on clients\n"
+        "- Co-Op Forge Distributed ID Relocation: moved Forge sync packets from 113/114 to 170/171 (outside NUMBER_OF_DISTRIBUTED_MESSAGES and clear of 94..95, 108..114, and 160..163) and bumped isolated Co-Op Forge protocol version to 0x4F460008\n"
+        "- Bundled FaberOnlineLite.dll v5.3.0 (ABI v1 unchanged)\n\n"
+        "New in v1.34.0:\n"
+        "- Audio / Dialogue / FX & Camera Shake Event Type (`AUDIO / FX`): added dedicated guided controls for looping music (`sound_looping_start`/`set_alternate`/`stop`), impulse SFX (`sound_impulse_start`), Light/Medium/Heavy camera shakes (`player_effect_*`), explosive/particle FX bursts (`effect_new`), and scripted AI dialogue (`ai_conversation` with automatic cross-map `'snd!'`/`'lsnd'`/`'effe'` baking)\n"
+        "- Multi-Action Fan-Out Chains & Shared Static Helpers: expanded event chaining up to 3 concurrent wake targets (`CHAIN TARGET 1/2/3`), unified mission startup into a single master `of_ev_boot` director, and extracted deduplicated `(script static void of_h_...)` helpers to slash HaloScript node usage\n"
+        "- 3D Directional Link Arrows, 1-Click Mission Recipes & `[F8]` Test-Mode Event Debugger: added barbed 3D chain/door/teleport/waypoint arrows in the Forge viewport, 4 one-click multi-event recipes (`PELICAN + WARTHOG`, `HOLDOUT DEFENSE`, `SWITCH BREACH`, `BOSS ARENA`), and a live `[F8]` Test-Mode overlay showing HaloScript thread states, AI living counts, and trigger volume occupancy\n\n"
+        "New in v1.33.0:\n"
+        "- Campaign Dropship Choreography & Vehicle Drops: added live flight duration checks (`recording_time`), `vehicle_hover`, seat-clear synchronization (`vehicle_test_seat_list`), Pelican & Spirit side-by-side seat unloads (`p-riderl`/`p-riderr`, `cd-passengerl`/`cd-passengerr`), player lockouts (`unit_set_enterable_by_player`), and Pelican `VEHICLE DROP` (`unit_enter_vehicle` + `cargo` unload)\n"
+        "- Crewed Vehicle AI & 4-Tier Difficulty Scaling: added `ai_vehicle_encounter` + `vehicle_load_magic` crewed vehicles (Warthog, Ghost, Banshee, Scorpion, Turret, or custom `'vehi'`), and per-difficulty Easy/Normal/Heroic/Legendary squad scaling (`game_difficulty_get_real`) with Major/Commander upgrades\n"
+        "- Expanded AI Behaviors, Power-Locked Doors, Co-op Safety, Fades & Chapter Titles: added `ALLY FOLLOW`, `AMBUSH` (`ai_braindead`), `FACTION FIGHT`, `RETREAT`/`MIGRATE NEXT`, and `ERASE AI`; added interactive `'ctrl'` switches & power-locked doors (`device_set_power`, `device_get_position`), `REQUIRE ALL` co-op triggers (`volume_test_objects_all`) & `CO-OP GATHER` (`volume_teleport_players_not_inside`), `fade_out`/`fade_in` + `player_enable_input`, and native `'ustr'` + `cutscene_chapter_titles` cards with inline [V] title editing\n"
+        "- Bundled FaberOnlineLite.dll v5.2.6 (ABI v1 unchanged)\n\n"
+        "New in v1.32.0:\n"
+        "- Script Builder AI & Tag Picker ([V] Event Menu): replaced broken stock actor paths with verified retail Halo 1 paths, added dynamic cross-source resolution ([IN MAP] -> OpenForge/tags -> .ofpack -> installed maps), added a unified small-font [V] Tag Picker with source filters & 1-click Live Session Import, and wired custom AI/dropship/item cross-map baking into .ofproj & vanilla OpenCE scenarios\n"
+        "- Bundled FaberOnlineLite.dll v5.2.5 (ABI v1 unchanged)\n\n"
+        "New in v1.31.2:\n"
+        "- Built-In Overlay Launchpad Gating: when launched by FaberOnline with HALO_EXTERNAL_LAUNCHPAD=1 and HALO_FABERLIVE_OVERLAY unset, F9 now opens the built-in Guide Blade cleanly while F6 on the Main Menu returns to FaberOnline (preserving in-game F6 Test Mode)\n"
+        "- Cosmetics File Metadata Sync & FaberOnlineLite v5.2.4: preserved HALO_FABER_COSMETICS_FILE clan tag fallback and country metadata alongside FaberOnlineLite.dll sign-in/cosmetics, and updated bundled FaberOnlineLite.dll to v5.2.4 (ABI v1 unchanged)\n\n"
         "New in v1.31.1:\n"
         "- Bake Light Grab Controls & Scroll Fix: fixed mouse wheel scroll capture while holding a Bake Light, added [Scroll] hold distance, [Shift+Scroll] radius, [Shift+Q/E] intensity without Monitor vertical flight interference, [Ctrl+Scroll] spotlight cone angle, [V] aim direction, and live pill-bar readouts\n"
         "- Live Light Drag Preview: moving or adjusting a held Spotlight or Point Light now triggers throttled silent fast-preview GPU dirty-page lightmap rebakes in real time and commits a final clean dirty-region rebake on placement\n"
@@ -472,14 +546,70 @@ def build_standalone_zip(out_zip: Path) -> None:
         print(f"Verified standalone OpenForge archive ({len(names)} files): {out_zip}")
 
 
+def verify_release_prereqs(check_exe: bool = True) -> None:
+    import hashlib
+    import subprocess
+    import sys
+
+    ver = read_version()
+    for tool_name in ("openforge_bump.py", "openforge_sync_check.py"):
+        args = [sys.executable, str(ROOT / "tools" / tool_name)]
+        if tool_name == "openforge_bump.py":
+            args.append("--check")
+        proc = subprocess.run(args, cwd=ROOT, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"{tool_name} failed:\n{(proc.stdout + proc.stderr).strip()}")
+        if proc.stdout.strip():
+            print(proc.stdout.strip())
+
+    if check_exe:
+        exe_path, markers = _resolve_core_inputs()
+        exe_bytes = exe_path.read_bytes()
+        ascii_ver = ver.encode("ascii")
+        utf16_ver = ver.encode("utf-16-le")
+        if ascii_ver not in exe_bytes and utf16_ver not in exe_bytes:
+            raise RuntimeError(f"Release binary {exe_path} does not contain embedded version '{ver}'")
+        print(f"[PASS] Embedded version '{ver}' verified inside {exe_path.name}")
+
+        sdl_dll = BUILD_WIN / "SDL3.dll"
+        if not sdl_dll.is_file():
+            raise FileNotFoundError(f"Missing required runtime DLL: {sdl_dll}")
+        faber_lite_dll = _resolve_faber_lite_dll()
+        sdk_dll = ROOT / "port/faberlite_sdk/bin/x86/FaberOnlineLite.dll"
+        if sdk_dll.is_file() and faber_lite_dll.resolve() != sdk_dll.resolve():
+            h1 = hashlib.sha256(faber_lite_dll.read_bytes()).hexdigest().upper()
+            h2 = hashlib.sha256(sdk_dll.read_bytes()).hexdigest().upper()
+            if h1 != h2:
+                raise RuntimeError(f"FaberOnlineLite.dll SHA-256 mismatch: {faber_lite_dll}={h1[:12]} vs {sdk_dll}={h2[:12]}")
+        _resolve_runtime_file("brokers.txt", ROOT / "port/assets/network/brokers.txt")
+        _resolve_runtime_file("masters.txt", ROOT / "port/assets/network/masters.txt")
+        for doc_name in ("README.md", "LICENSE", "AUTHORS.md", "CREDITS.md"):
+            doc_path = ROOT / doc_name
+            if not doc_path.is_file():
+                raise FileNotFoundError(f"Missing required repository document: {doc_path}")
+        print(f"[PASS] Release runtime manifest inputs verified (markers={markers.name}, dll={faber_lite_dll.name})")
+
+    ls_proc = subprocess.run(["git", "ls-files", "OVERSEER"], cwd=ROOT, capture_output=True, text=True)
+    if ls_proc.returncode == 0 and ls_proc.stdout.strip():
+        raise RuntimeError(f"OVERSEER/ files tracked in git: {ls_proc.stdout.strip()}")
+    print("[PASS] Pre-release verification passed.")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Package OpenForge Windows release ZIP archives")
     ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--verify", action="store_true", help="Run pre-release version/sync/manifest verification gate")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--standalone", action="store_true", help="Build only the standalone Windows ZIP")
     mode.add_argument("--both", action="store_true", help="Build both the side-by-side add-on and standalone Windows ZIPs")
     args = ap.parse_args()
     ver = read_version()
+
+    if args.verify and not (args.both or args.standalone or args.out is not None):
+        verify_release_prereqs(check_exe=True)
+        return
+    if args.verify:
+        verify_release_prereqs(check_exe=True)
 
     if args.both:
         if args.out is not None:

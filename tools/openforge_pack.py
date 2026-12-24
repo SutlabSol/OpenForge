@@ -916,6 +916,238 @@ def generate_catalog_from_ofpacks(ofpacks_dir: Path, out_catalog_json: Path) -> 
     return catalog
 
 
+def inspect_ofproj_file(proj_path: Path, packs_dir: Path | None = None) -> dict:
+    """Parse an OpenForge .ofproj file and summarize objects, events, lights, variants, tags & GC ops."""
+    if not proj_path.is_file():
+        raise FileNotFoundError(f"Missing .ofproj file: {proj_path}")
+    raw = proj_path.read_text(encoding="utf-8", errors="replace")
+    summary: dict = {
+        "file": str(proj_path),
+        "base_map": "",
+        "output_map": "",
+        "autosave_meta": None,
+        "placed_objects": 0,
+        "default_edits": 0,
+        "locked_objects": 0,
+        "events": 0,
+        "lights": 0,
+        "variants": 0,
+        "ai_spawns": 0,
+        "ai_actors": 0,
+        "day_night_cycle": False,
+        "day_night_period_sec": 0.0,
+        "tag_gc_ops": 0,
+        "tag_protects": 0,
+        "bookmarks": 0,
+        "pack_refs": [],
+        "missing_refs": [],
+    }
+    pack_refs: set[str] = set()
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("AUTOSAVE_META|"):
+            parts = s.split("|")
+            if len(parts) >= 6:
+                try:
+                    summary["autosave_meta"] = {
+                        "timestamp_utc": int(parts[1]),
+                        "object_count": int(parts[2]),
+                        "event_count": int(parts[3]),
+                        "injected_tag_count": int(parts[4]),
+                        "map_name": parts[5],
+                    }
+                except ValueError:
+                    pass
+        elif s.startswith("BASE_MAP|") or s.startswith("BASE_MAP="):
+            summary["base_map"] = s[9:].strip()
+        elif s.startswith("base="):
+            summary["base_map"] = s[5:].strip()
+        elif s.startswith("OUTPUT_MAP|") or s.startswith("OUTPUT_MAP="):
+            summary["output_map"] = s[11:].strip()
+        elif s.startswith("map="):
+            summary["output_map"] = s[4:].strip()
+        elif s.startswith("OBJECT|"):
+            summary["placed_objects"] += 1
+        elif s.startswith("DEFAULT_EDIT|"):
+            summary["default_edits"] += 1
+        elif s.startswith("OBJECT_LOCKED|"):
+            summary["locked_objects"] += 1
+        elif s.startswith("EVENT|") or s.startswith("OF_EVENT|") or s.startswith("MISSION_EVENT|"):
+            summary["events"] += 1
+        elif s.startswith("BAKE_LIGHT|") or s.startswith("LIGHT|"):
+            summary["lights"] += 1
+        elif s.startswith("VARIANT|"):
+            summary["variants"] += 1
+        elif s.startswith("AI_SPAWN|"):
+            summary["ai_spawns"] += 1
+        elif s.startswith("AI_ACTOR|"):
+            summary["ai_actors"] += 1
+        elif s.startswith("ENV_DAYNIGHT|"):
+            parts = s.split("|")
+            if len(parts) >= 5:
+                try:
+                    summary["day_night_cycle"] = int(parts[1]) != 0
+                    summary["day_night_period_sec"] = float(parts[4])
+                except ValueError:
+                    pass
+        elif (
+            s.startswith("TAG_GC|")
+            or s.startswith("TAG_OP|")
+            or s.startswith("TAG_DELETE|")
+            or s.startswith("TAG_SWAP|")
+            or s.startswith("TAG_REASSIGN_START|")
+        ):
+            summary["tag_gc_ops"] += 1
+        elif s.startswith("TAG_PROTECT|"):
+            summary["tag_protects"] += 1
+        elif s.startswith("CAM_BOOKMARK|"):
+            summary["bookmarks"] += 1
+        elif s.startswith("PACK_REF|") or s.startswith("OFPACK|"):
+            ref = s.split("|", 1)[1].strip()
+            if ref:
+                pack_refs.add(ref)
+
+    summary["pack_refs"] = sorted(pack_refs)
+    if packs_dir is not None and pack_refs:
+        for ref in summary["pack_refs"]:
+            if not (packs_dir / ref).is_file() and not Path(ref).is_file():
+                summary["missing_refs"].append(ref)
+    return summary
+
+
+def validate_map_self_contained(map_path: Path) -> dict:
+    """Validate a Halo 1 .map file (Xbox v5, CE v609, PC v7, MCC v13) for vanilla OpenCE self-containment."""
+    checks: list[dict] = []
+    if not map_path.is_file():
+        raise FileNotFoundError(f"Missing .map file: {map_path}")
+
+    file_size = map_path.stat().st_size
+    if file_size < 0x800:
+        return {
+            "file": str(map_path),
+            "valid": False,
+            "file_size": file_size,
+            "checks": [{"status": "FAIL", "label": "HEADER", "detail": f"File too small ({file_size} bytes < 2048)"}],
+            "largest_tags": [],
+        }
+
+    with map_path.open("rb") as fp:
+        hdr = fp.read(0x800)
+
+    head_magic = hdr[0x00:0x04]
+    ver = struct.unpack_from("<I", hdr, 0x04)[0]
+    hdr_size = struct.unpack_from("<I", hdr, 0x08)[0]
+    tag_off = struct.unpack_from("<I", hdr, 0x10)[0]
+    tag_sz = struct.unpack_from("<I", hdr, 0x14)[0]
+    raw_name = hdr[0x20:0x40]
+    map_name = raw_name.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+    hdr_crc = struct.unpack_from("<I", hdr, 0x64)[0]
+    flg1 = struct.unpack_from("<I", hdr, 0x1FC)[0]
+    foot_magic = hdr[0x7FC:0x800]
+
+    def add_check(status: str, label: str, detail: str) -> None:
+        checks.append({"status": status, "label": label, "detail": detail})
+
+    if head_magic != b"daeh" or foot_magic != b"toof":
+        add_check("FAIL", "MAGIC", f"Invalid header/footer magic ({head_magic!r}/{foot_magic!r})")
+    else:
+        add_check("PASS", "MAGIC", f"Valid daeh/toof header (v{ver}, '{map_name}')")
+
+    if ver not in (5, 7, 13, 609):
+        add_check("WARN", "VERSION", f"Unexpected cache version {ver}")
+
+    if flg1 != 0:
+        add_check("FAIL", "FLG1 TRAILER", f"Non-zero FLG1 trailer (0x{flg1:08X}) — not vanilla OpenCE clean")
+    else:
+        add_check("PASS", "FLG1 TRAILER", "Zero FLG1 trailer (vanilla OpenCE compatible)")
+
+    if hdr_size != file_size:
+        add_check("WARN", "FILE SIZE", f"Header size {hdr_size} != disk size {file_size}")
+    else:
+        add_check("PASS", "FILE SIZE", f"Exact match ({file_size} bytes)")
+
+    tag_budget_limit = 64 * 1024 * 1024 if ver == 13 else 23 * 1024 * 1024
+    largest_tags: list[dict] = []
+    ext_count = 0
+    tag_count = 0
+    max_bsp = 0
+
+    try:
+        r = HaloMapReader(map_path)
+        tag_count = r.tag_count
+        ext_count = sum(1 for t in r.tags if t["external"] != 0)
+        if ext_count > 0 and ver == 609:
+            add_check("WARN", "EXTERNAL REFS", f"{ext_count} tag(s) flagged external (resource map dependent)")
+        else:
+            add_check("PASS", "EXTERNAL REFS", f"{ext_count} external-flagged tags")
+
+        if not r.is_compressed and (tag_off + tag_sz > file_size or tag_sz > len(r.tag_buf)):
+            add_check("FAIL", "TAG TABLE", "Tag table exceeds file bounds")
+        else:
+            add_check("PASS", "TAG TABLE", f"{tag_count} tags, {tag_sz} B tag data")
+
+        # Compute largest BSP size from scnr block (+0x5A4 count, +0x5A8 VA, 32-byte entries, size at +4)
+        scnr_tag = next((t for t in r.tags if t["group"] == "scnr" and t["data_va"] >= r.magic_base), None)
+        if scnr_tag is not None:
+            sf = scnr_tag["data_va"] - r.magic_base
+            if sf + 0x5AC <= len(r.tag_buf):
+                bsp_cnt, bsp_va = struct.unpack_from("<II", r.tag_buf, sf + 0x5A4)
+                if 0 < bsp_cnt <= 32 and bsp_va >= r.magic_base:
+                    bf = bsp_va - r.magic_base
+                    for bi in range(bsp_cnt):
+                        eo = bf + bi * 32
+                        if eo + 8 <= len(r.tag_buf):
+                            bsp_sz = struct.unpack_from("<I", r.tag_buf, eo + 4)[0]
+                            if bsp_sz > max_bsp:
+                                max_bsp = bsp_sz
+
+        sized = []
+        for t in r.tags:
+            bounds = r.tag_slice_bounds.get(t["index"])
+            sz = (bounds[1] - bounds[0]) if bounds else 0
+            sized.append((sz, t["group"], t["tag_path"], t["external"]))
+        sized.sort(reverse=True)
+        for sz, grp, path, ext in sized[:10]:
+            largest_tags.append({"group": grp, "tag_path": path, "bytes": sz, "external": ext})
+
+        total_used = tag_sz + max_bsp
+        if total_used > tag_budget_limit:
+            add_check("FAIL", "CACHE BUDGET", f"{total_used / (1024 * 1024):.2f} MB > {tag_budget_limit / (1024 * 1024):.1f} MB limit")
+        elif total_used > tag_budget_limit * 0.85:
+            add_check("WARN", "CACHE BUDGET", f"{total_used / (1024 * 1024):.2f} / {tag_budget_limit / (1024 * 1024):.1f} MB (>85%)")
+        else:
+            add_check("PASS", "CACHE BUDGET", f"{total_used / (1024 * 1024):.2f} / {tag_budget_limit / (1024 * 1024):.1f} MB")
+    except Exception as exc:
+        add_check("FAIL", "TAG PARSE", str(exc))
+
+    # Optional quick CRC check on uncompressed CE v609 maps <= 128 MB
+    if ver == 609 and file_size <= 128 * 1024 * 1024 and hdr_crc != 0 and tag_off < file_size and tag_off + tag_sz <= file_size:
+        with map_path.open("rb") as fp:
+            fp.seek(tag_off)
+            calc_crc = zlib.crc32(fp.read(tag_sz)) & 0xFFFFFFFF
+        if calc_crc == hdr_crc:
+            add_check("PASS", "CRC32", f"0x{hdr_crc:08X} (tag data CRC match)")
+        else:
+            add_check("WARN", "CRC32", f"header=0x{hdr_crc:08X} tag_data_crc=0x{calc_crc:08X}")
+
+    valid = all(c["status"] != "FAIL" for c in checks)
+    return {
+        "file": str(map_path),
+        "map_name": map_name,
+        "version": ver,
+        "file_size": file_size,
+        "tag_count": tag_count,
+        "external_tag_count": ext_count,
+        "largest_bsp_bytes": max_bsp,
+        "flg1_trailer": flg1,
+        "valid": valid,
+        "checks": checks,
+        "largest_tags": largest_tags,
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="OpenForge .ofpack Asset Pack Compiler, Map Extractor & Validator")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -923,6 +1155,15 @@ def main() -> None:
     p_insp = sub.add_parser("inspect-map", help="Inspect tags inside an Xbox, CE, PC, or MCC .map file")
     p_insp.add_argument("map_file", type=Path)
     p_insp.add_argument("--json", action="store_true")
+
+    p_iproj = sub.add_parser("inspect-project", help="Inspect an OpenForge .ofproj project or autosave snapshot")
+    p_iproj.add_argument("proj_file", type=Path)
+    p_iproj.add_argument("--packs-dir", type=Path, default=None)
+    p_iproj.add_argument("--json", action="store_true")
+
+    p_vmap = sub.add_parser("validate-map", help="Validate a .map for vanilla OpenCE self-containment & budget")
+    p_vmap.add_argument("map_file", type=Path)
+    p_vmap.add_argument("--json", action="store_true")
 
     p_comp = sub.add_parser("compile-map", help="Compile selected/all tags from a .map into Zstd-19 .ofpack")
     p_comp.add_argument("map_file", type=Path)
@@ -986,6 +1227,38 @@ def main() -> None:
                 print(f"  [{t['group']}] {t['tag_path']}")
             if len(idx) > 40:
                 print(f"  ... ({len(idx) - 40} more)")
+    elif args.cmd == "inspect-project":
+        res = inspect_ofproj_file(args.proj_file, packs_dir=args.packs_dir)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"Project: {res['file']}")
+            print(f"  base={res['base_map'] or '(none)'} output={res['output_map'] or '(none)'}")
+            print(f"  objects={res['placed_objects']} locked={res['locked_objects']} events={res['events']} "
+                  f"lights={res['lights']} variants={res['variants']} ai_spawns={res['ai_spawns']} ai_actors={res['ai_actors']}")
+            print(f"  tag_gc_ops={res['tag_gc_ops']} tag_protects={res['tag_protects']} "
+                  f"pack_refs={len(res['pack_refs'])} missing_refs={len(res['missing_refs'])}")
+            if res["autosave_meta"]:
+                m = res["autosave_meta"]
+                print(f"  autosave_meta: ts={m['timestamp_utc']} objs={m['object_count']} "
+                      f"events={m['event_count']} injected={m['injected_tag_count']} map={m['map_name']}")
+            for miss in res["missing_refs"]:
+                print(f"  [MISSING] {miss}")
+    elif args.cmd == "validate-map":
+        res = validate_map_self_contained(args.map_file)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"Map Validation: {res['file']} [{'VALID' if res['valid'] else 'INVALID'}]")
+            for c in res["checks"]:
+                print(f"  [{c['status']}] {c['label']}: {c['detail']}")
+            if res["largest_tags"]:
+                print("  Top largest tags:")
+                for t in res["largest_tags"][:5]:
+                    ext_s = " [EXT]" if t["external"] else ""
+                    print(f"    {t['bytes']:>8} B  [{t['group']}] {t['tag_path']}{ext_s}")
+        if not res["valid"]:
+            raise SystemExit(1)
     elif args.cmd == "compile-map":
         sel = []
         for spec in args.tags:

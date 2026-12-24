@@ -8734,6 +8734,34 @@ static boolean widget_takes_events_of_controller(
 	return FALSE;
 }
 
+/* port: true while Faber Social drawer, chat, or remote inspect modal is open */
+static boolean ui_widget_port_social_overlay_active(void)
+{
+	struct faber_remote_profile const *rp = faber_social_get_cached_profile();
+	boolean rp_open = (rp && (rp->loaded || rp->loading)) ? TRUE : FALSE;
+
+	return (faber_social_is_drawer_open() || faber_social_is_chat_open() || rp_open) ? TRUE : FALSE;
+}
+
+/* port: true while Faber Guide or an OpenForge main-menu modal owns controller input */
+static boolean ui_widget_port_modal_overlay_active(void)
+{
+	if (faber_guide_is_open())
+		return TRUE;
+#ifdef OPENFORGE_BUILD
+	{
+		extern int openforge_packs_active(void);
+		extern int openforge_profiles_active(void);
+		extern int openforge_credits_active(void);
+		extern int openforge_tag_browser_active(void);
+		if (openforge_packs_active() || openforge_profiles_active() ||
+			openforge_credits_active() || openforge_tag_browser_active())
+			return TRUE;
+	}
+#endif
+	return FALSE;
+}
+
 static void widget_instance_process_one_event_recursive(
 	struct widget_instance *widget,
 	struct ui_widget_definition *definition,
@@ -8744,6 +8772,24 @@ static void widget_instance_process_one_event_recursive(
 	boolean widget_deleted = FALSE;
 	boolean event_for_this_widget = widget_takes_events_of_controller(widget, event->controller_index);
 	long audio_feedback = _ui_audio_feedback_none;
+
+	/* port: prevent controller shortcuts and underlying menu widgets from receiving presses behind overlays/modals */
+	if (event->type == _event_type_button)
+	{
+		if (ui_widget_port_modal_overlay_active())
+			return;
+		if (ui_widget_port_social_overlay_active())
+		{
+			if (!widget->parent && event->data.button.value == 1 &&
+				(event->data.button.index == _widget_event_b_button ||
+				event->data.button.index == _widget_event_back_button))
+			{
+				if (faber_social_handle_back())
+					ui_play_audio_feedback_sound(_ui_audio_feedback_back);
+			}
+			return;
+		}
+	}
 
 	/* port: a controller shortcut owns the press before the focused child can act on it */
 	if (event_for_this_widget && !widget->parent && event->type == _event_type_button &&

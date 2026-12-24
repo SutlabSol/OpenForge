@@ -9547,7 +9547,7 @@ static void forge_prespawn_parse_buffer(char const *text_buf)
 	int clear_stock = 0;
 	int in_forge_state = 0;
 	char const *cur = text_buf;
-	char line[512];
+	char line[1024];
 	int i;
 
 	if (!text_buf)
@@ -10102,7 +10102,7 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 	int object_seq_count = 0;
 	int default_seq_count = 0;
 	char const *cur = text_buf;
-	char line[512];
+	char line[1024];
 	int in_forge_state = 0;
 	/* (the next OBJECT line's vehicle is set to ALWAYS SPAWN; its scenery's
 	SCALE, 0 for none) */
@@ -10189,7 +10189,10 @@ static void parse_forge_state_text_buffer(char const *text_buf, char const *leaf
 		{
 			forge_ai_routes_load_line(line);
 		}
-		else if (in_forge_state && (strncmp(line, "EVENT|", 6) == 0 || strncmp(line, "EVCH|", 5) == 0))
+		else if (in_forge_state &&
+			(strncmp(line, "EVENT|", 6) == 0 || strncmp(line, "EVCH|", 5) == 0 ||
+			 strncmp(line, "EVB|", 4) == 0 ||
+			 strncmp(line, "EVTAG|", 6) == 0 || strncmp(line, "EVCHTAG|", 8) == 0))
 		{
 			if (!events_reset_for_txt)
 			{
@@ -16720,4 +16723,143 @@ int forge_snap_points_read_stock_bounds(uint32_t group_tag, char const *tag_path
 	forge_snap_points_bounds_set(s_stock_bounds_min, s_stock_bounds_max);
 	return 1;
 }
+
+/* ---------- openforge runtime helpers for procedural tags (openforge_day_night.c) */
+
+extern void xgpu_texture_cache_invalidate_address(void const *address);
+
+void *openforge_rt_session_calloc(size_t size)
+{
+	return forge_session_calloc(size);
+}
+
+void *openforge_rt_phys_alloc(size_t size)
+{
+	return forge_phys_alloc(size);
+}
+
+long openforge_rt_create_a8r8g8b8_bitmap_tag(
+	char const *tag_path,
+	int width,
+	int height,
+	uint32_t const *argb_pixels,
+	struct bitmap_data **out_bmp)
+{
+	struct bitmap_group *bgrp;
+	struct bitmap_group_sequence *seq;
+	struct bitmap_data *bmp;
+	uint32_t pixel_bytes;
+	uint8_t *pix_mem;
+	D3DBaseTexture *tex;
+	long handle;
+	int is_pot;
+
+	if (out_bmp)
+		*out_bmp = NULL;
+	if (!tag_path || !tag_path[0] || width <= 0 || height <= 0 || !argb_pixels)
+		return NONE;
+
+	bgrp = (struct bitmap_group *)forge_session_calloc(sizeof(struct bitmap_group));
+	seq = (struct bitmap_group_sequence *)forge_session_calloc(sizeof(struct bitmap_group_sequence));
+	bmp = (struct bitmap_data *)forge_session_calloc(sizeof(struct bitmap_data));
+	if (!bgrp || !seq || !bmp)
+		return NONE;
+
+	is_pot = ((width & (width - 1)) == 0 && (height & (height - 1)) == 0) ? 1 : 0;
+	pixel_bytes = (uint32_t)(width * height * 4);
+	pix_mem = (uint8_t *)forge_phys_alloc(pixel_bytes);
+	tex = (D3DBaseTexture *)forge_session_calloc(sizeof(D3DBaseTexture));
+	if (!pix_mem || !tex)
+		return NONE;
+	if (is_pot)
+		rasterizer_xbox_bitmap_swizzle2d_long(pix_mem, argb_pixels, (short)width, (short)height);
+	else
+		memcpy(pix_mem, argb_pixels, pixel_bytes);
+
+	bgrp->type = 0; /* _bitmap_type_2d */
+	bgrp->format = 0; /* 32-bit color */
+	bgrp->usage = 0;
+	bgrp->import_width = (short)width;
+	bgrp->import_height = (short)height;
+	bgrp->sequences.count = 1;
+	bgrp->sequences.address = seq;
+	bgrp->bitmaps.count = 1;
+	bgrp->bitmaps.address = bmp;
+
+	snprintf(seq->name, sizeof(seq->name), "default");
+	seq->first_bitmap_index = 0;
+	seq->bitmap_count = 1;
+
+	bmp->signature = 'bitm';
+	bmp->width = (short)width;
+	bmp->height = (short)height;
+	bmp->depth = 1;
+	bmp->type = 0; /* _bitmap_type_2d */
+	bmp->format = 11; /* _bitmap_format_a8r8g8b8 */
+	bmp->flags = is_pot ? 0x0001u : 0x0010u; /* swizzled POT vs linear fallback */
+	bmp->mipmap_count = 0;
+	bmp->pixels_offset = 0;
+	bmp->pixels_size = (long)pixel_bytes;
+	bmp->cache_block_index = NONE;
+	bmp->base_address = pix_mem;
+
+	tex->Data = 0;
+	tex->Lock = 0;
+	tex->Common = D3DCOMMON_TYPE_TEXTURE | 1;
+	if (is_pot)
+	{
+		tex->Format =
+			(floor_log2(bmp->height) << D3DFORMAT_VSIZE_SHIFT) |
+			(floor_log2(bmp->width) << D3DFORMAT_USIZE_SHIFT) |
+			(bitmap_format_to_d3d_format(bmp->format, bmp->flags) << D3DFORMAT_FORMAT_SHIFT) |
+			(2 << D3DFORMAT_DIMENSION_SHIFT) |
+			(1 << D3DFORMAT_MIPMAP_SHIFT) |
+			D3DFORMAT_BORDERSOURCE_COLOR |
+			D3DFORMAT_DMACHANNEL_A;
+		tex->Size = 0;
+	}
+	else
+	{
+		tex->Format =
+			(bitmap_format_to_d3d_linear_format(bmp->format, bmp->flags) << D3DFORMAT_FORMAT_SHIFT) |
+			(1 << D3DFORMAT_MIPMAP_SHIFT) |
+			(2 << D3DFORMAT_DIMENSION_SHIFT) |
+			D3DFORMAT_BORDERSOURCE_COLOR |
+			D3DFORMAT_DMACHANNEL_A;
+		tex->Size =
+			(((bitmap_mipmap_get_row_pitch(bmp, 0) + D3DTEXTURE_PITCH_ALIGNMENT - 1) / D3DTEXTURE_PITCH_ALIGNMENT - 1)
+				<< D3DSIZE_PITCH_SHIFT) |
+			((bmp->height - 1) << D3DSIZE_HEIGHT_SHIFT) |
+			(bmp->width - 1);
+	}
+	IDirect3DBaseTexture8_Register(tex, bmp->base_address);
+	forge_track_d3d_texture(tex);
+	bmp->hardware_format = tex;
+
+	handle = forge_append_runtime_tag_instance('bitm', NONE, NONE, tag_path, bgrp);
+	bmp->tag_index = handle;
+	if (out_bmp)
+		*out_bmp = bmp;
+	return handle;
+}
+
+void openforge_rt_update_bitmap_pixels(
+	struct bitmap_data *bmp,
+	uint32_t const *argb_pixels,
+	int width,
+	int height)
+{
+	uint32_t pixel_bytes;
+	if (!bmp || !bmp->base_address || !argb_pixels)
+		return;
+	if (bmp->width != (short)width || bmp->height != (short)height)
+		return;
+	pixel_bytes = (uint32_t)(width * height * 4);
+	if (!(bmp->flags & 0x0010u))
+		rasterizer_xbox_bitmap_swizzle2d_long(bmp->base_address, argb_pixels, (short)width, (short)height);
+	else
+		memcpy(bmp->base_address, argb_pixels, pixel_bytes);
+	xgpu_texture_cache_invalidate_address(bmp->base_address);
+}
+
 

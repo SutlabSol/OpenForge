@@ -8177,7 +8177,8 @@ boolean menu_functions_glyph_text(struct widget_instance *widget, rectangle2d co
 	if (!parent || !parent->name)
 		return FALSE;
 	if (parent->focused_child == widget && (!strcmp(parent->name, "profile_edit_select_list") ||
-		!strcmp(parent->name, "multiplayer_type_select_list")) && pc_menu_tag(widget->definition_tag_index))
+		!strcmp(parent->name, "multiplayer_type_select_list") ||
+		!strcmp(parent->name, "coop_forge_list")) && pc_menu_tag(widget->definition_tag_index))
 	{
 		menu_draw_selected_text(bounds, widget->parameters.text_box.text, 1.0f, 0, 0);
 		return TRUE;

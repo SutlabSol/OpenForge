@@ -29,6 +29,10 @@ extern unsigned long tag_get_group_tag(long tag_index);
 #include "openforge_tag_browser.h"
 #include "openforge_tag_preview.h"
 #include "openforge_profiles.h"
+#include "openforge_events.h"
+#include "openforge_stock_index.h"
+#include "openforge_env_studio.h"
+#include "openforge_lightmap.h"
 #include "openforge_test_mode.h"
 
 #include <math.h>
@@ -94,6 +98,7 @@ static struct
 	int restore_pending;
 	int restore_bsp_issued;
 	int prev_f6_down;
+	int prev_f8_down;
 	struct forge_scenario_edit_state *saved_edits;
 	char saved_save_map_name[64];
 	int saved_has_saved_map_once;
@@ -119,6 +124,7 @@ static void clear_saved_editor_snapshot(void)
 	s_test_state.saved_mode = 0;
 	s_test_state.saved_bsp_section = 0;
 	s_test_state.restore_bsp_issued = 0;
+	openforge_lightmap_clear_test_stash();
 }
 
 static void capture_editor_snapshot(char const *src_map_path)
@@ -153,6 +159,7 @@ static void capture_editor_snapshot(char const *src_map_path)
 		src_map_path ? src_map_path : "",
 		s_test_state.editor_map,
 		&g_forge.edit_state);
+	openforge_lightmap_stash_for_test_mode();
 }
 
 static long find_matching_default_scenario_object(struct forge_default_object_edit const *de)
@@ -307,6 +314,16 @@ static void restore_editor_snapshot(void)
 
 	if (s_test_state.restore_ofproj_path[0])
 		openforge_baker_load_ofproj_studio_state(s_test_state.restore_ofproj_path);
+	{
+		struct openforge_env_state const *env = openforge_env_get();
+		if (env)
+		{
+			int lm_restored = openforge_lightmap_restore_from_test_mode(&env->grade, &env->rebake);
+			if (!lm_restored && env->rebake.active)
+				openforge_lightmap_rebake_begin(&env->rebake, env->lights, OPENFORGE_MAX_BAKE_LIGHTS, &env->grade);
+		}
+		openforge_env_apply_live();
+	}
 
 	snprintf(g_forge.save_map_name, sizeof(g_forge.save_map_name), "%s", s_test_state.saved_save_map_name);
 	g_forge.save_map_name_len = (int)strlen(g_forge.save_map_name);
@@ -328,6 +345,8 @@ int openforge_test_mode_from_editor_active(void)
 
 void openforge_test_mode_reset_on_main_menu(void)
 {
+	if (openforge_events_debug_is_open())
+		openforge_events_debug_toggle();
 	s_test_state.from_editor = 0;
 	s_test_state.is_mcc = 0;
 	s_test_state.restore_pending = 0;
@@ -338,11 +357,13 @@ void openforge_test_mode_reset_on_main_menu(void)
 int openforge_test_mode_enter_from_channel(int channel_id)
 {
 	char base_path[512];
+	char src_dir[512];
 	char custom_dir[512];
 	char test_map_path[512];
 	char err_buf[256];
 	char const *cur_map;
 	char const *mcc_lvl;
+	int base_is_xbox = 0;
 	int bake_ok = 0;
 
 	if (forge_is_main_menu_active())
@@ -426,13 +447,43 @@ int openforge_test_mode_enter_from_channel(int channel_id)
 	}
 	{
 		FILE *chk = fopen(base_path, "rb");
+		uint8_t hdr8[8];
+		char const *slash;
+		char const *bslash;
+		char const *sep;
 		if (!chk)
 		{
 			forge_set_status("TEST BAKE ERROR: Missing %s", base_path);
 			s_test_state.from_editor = 0;
 			return 0;
 		}
+		if (fread(hdr8, 1, sizeof(hdr8), chk) == sizeof(hdr8))
+		{
+			uint32_t base_ver = (uint32_t)hdr8[4]
+				| ((uint32_t)hdr8[5] << 8)
+				| ((uint32_t)hdr8[6] << 16)
+				| ((uint32_t)hdr8[7] << 24);
+			base_is_xbox = (base_ver == 5u) ? 1 : 0;
+		}
 		fclose(chk);
+		src_dir[0] = '\0';
+		slash = strrchr(base_path, '/');
+		bslash = strrchr(base_path, '\\');
+		sep = (slash && bslash) ? ((slash > bslash) ? slash : bslash) : (slash ? slash : bslash);
+		if (sep && sep > base_path)
+		{
+			size_t dlen = (size_t)(sep - base_path);
+			if (dlen >= sizeof(src_dir))
+				dlen = sizeof(src_dir) - 1u;
+			memcpy(src_dir, base_path, dlen);
+			src_dir[dlen] = '\0';
+		}
+	}
+
+	if (!openforge_stock_index_ready())
+	{
+		if (!openforge_stock_index_load_cached_only())
+			openforge_stock_index_scan(0);
 	}
 
 	capture_editor_snapshot(base_path);
@@ -477,7 +528,12 @@ int openforge_test_mode_enter_from_channel(int channel_id)
 		s_test_state.from_editor = 0;
 		return 0;
 	}
-	if (!openforge_validate_ce_map_file(test_map_path, err_buf, sizeof(err_buf)))
+	if (!openforge_validate_ce_map_file_ex(
+			test_map_path,
+			src_dir[0] ? src_dir : NULL,
+			base_is_xbox,
+			err_buf,
+			sizeof(err_buf)))
 	{
 		openforge_debug_log("TEST_MODE", "Validation FAILED: %s", err_buf[0] ? err_buf : "invalid map");
 		openforge_debug_set_stage("idle");
@@ -607,6 +663,17 @@ void openforge_test_mode_tick(void)
 		{
 			openforge_test_mode_toggle();
 		}
+	}
+	if (openforge_test_mode_from_editor_active())
+	{
+		int cur_f8 = (GetAsyncKeyState(0x77) & 0x8000) != 0; /* VK_F8 */
+		if (cur_f8 && !s_test_state.prev_f8_down)
+			openforge_events_debug_toggle();
+		s_test_state.prev_f8_down = cur_f8;
+	}
+	else
+	{
+		s_test_state.prev_f8_down = 0;
 	}
 	s_test_state.prev_f6_down = cur_f6;
 }

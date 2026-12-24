@@ -126,7 +126,7 @@
 		<string text="Sync campaign, firefight, and multiplayer stats\nto your halostats.cc career profile."/>
 		<string text="Enable global, clan, and friend chat on the main\nmenu and inside the in-game chat feed."/>
 		<string text="Show the Chat button, Social tab, and nameplate\non the main menu. OFF hides them while running."/>
-		<string text="Show your player nameplate card on the main menu.\nOFF hides the nameplate and tucks the FABER logo up."/>
+		<string text="Show your player nameplate card on the main menu.\nOFF hides the nameplate and tucks the logo up."/>
 		<string text="Which corner of the main menu displays your\nplayer nameplate card."/>
 		<string text="Share your current map and activity status with\nonline friends and clanmates."/>
 		<string text="Filter profanity in incoming social chat\nmessages."/>

@@ -560,6 +560,21 @@ boolean shader_type_is_valid_for_modifier(
 	return result;
 }
 
+#ifdef OPENFORGE_BUILD
+/* port: editor-only preview time override for long-period sky-cycle LUT animations */
+static boolean s_of_shader_preview_override = FALSE;
+static real s_of_shader_preview_time_sec = 0.0f;
+
+void openforge_shader_set_preview_time_override(
+	boolean enabled,
+	real time_sec)
+{
+	s_of_shader_preview_override = enabled;
+	s_of_shader_preview_time_sec = time_sec;
+	return;
+}
+#endif
+
 void shader_texture_animation_evaluate(
 	struct shader_texture_animation const *texture_animation,
 	struct render_animation const *render_animation,
@@ -582,6 +597,7 @@ void shader_texture_animation_evaluate(
 	real cosine_value;
 	real sine_value;
 	real const *values;
+	real u_time_value = time_value;
 
 	match_assert(
 		"c:\\halo\\SOURCE\\shaders\\shaders.c",
@@ -617,6 +633,11 @@ void shader_texture_animation_evaluate(
 		1.0f : texture_animation->v_period;
 	r_period = texture_animation->r_period == 0.0f ?
 		1.0f : texture_animation->r_period;
+#ifdef OPENFORGE_BUILD
+	/* port: editor-only preview time override for long-period sky-cycle LUT animations */
+	if (s_of_shader_preview_override && u_period >= 55.0f)
+		u_time_value = s_of_shader_preview_time_sec;
+#endif
 
 	if (render_animation)
 	{
@@ -655,7 +676,7 @@ void shader_texture_animation_evaluate(
 
 	u_input = periodic_function_evaluate(
 		texture_animation->u_function,
-		(texture_animation->u_phase + time_value) / u_period) *
+		(texture_animation->u_phase + u_time_value) / u_period) *
 		texture_animation->u_scale * u_input;
 	v_input = periodic_function_evaluate(
 		texture_animation->v_function,

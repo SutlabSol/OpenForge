@@ -2596,8 +2596,9 @@ void platform_pump_events(void)
 					else if (event.key.scancode == SDL_SCANCODE_F9)
 					{
 						const char *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
+						const char *overlay = getenv("HALO_FABERLIVE_OVERLAY");
 
-						if (!ext_lp || strcmp(ext_lp, "1") != 0)
+						if (!(ext_lp && strcmp(ext_lp, "1") == 0 && overlay && strcmp(overlay, "1") == 0))
 							guide_keys_pressed |= PLATFORM_UI_ED_KEY_F9;
 					}
 				}
@@ -2637,10 +2638,13 @@ void platform_pump_events(void)
 				platform_window_set_fullscreen(!platform_window_fullscreen());
 			}
 #endif
-			/* (F9 returns to FaberOnline only when it launched the game with
-			HALO_EXTERNAL_LAUNCHPAD=1; F6 stays Forge's Test Mode) */
+			/* (When launched by FaberOnline with HALO_EXTERNAL_LAUNCHPAD=1:
+			F9 returns to FaberOnline only while HALO_FABERLIVE_OVERLAY=1 is active;
+			with built-in overlays active (HALO_FABERLIVE_OVERLAY unset), F9 toggles
+			the built-in Guide Blade and F6 returns to FaberOnline from the main menu
+			while in-game F6 stays Forge's Test Mode) */
 			if (event.key.down && !event.key.repeat &&
-				event.key.scancode == SDL_SCANCODE_F9 &&
+				(event.key.scancode == SDL_SCANCODE_F9 || event.key.scancode == SDL_SCANCODE_F6) &&
 				!halo_server_mode())
 			{
 #if defined(OPENFORGE_BUILD) && defined(_WIN32)
@@ -2651,10 +2655,15 @@ void platform_pump_events(void)
 				int allow_launchpad_exit = 1;
 #endif
 				const char *ext_lp = getenv("HALO_EXTERNAL_LAUNCHPAD");
-				if (allow_launchpad_exit && ext_lp && strcmp(ext_lp, "1") == 0)
+				const char *overlay = getenv("HALO_FABERLIVE_OVERLAY");
+				int ext_lp_on = (ext_lp && strcmp(ext_lp, "1") == 0) ? 1 : 0;
+				int overlay_on = (overlay && strcmp(overlay, "1") == 0) ? 1 : 0;
+				int wants_return = (event.key.scancode == SDL_SCANCODE_F9) ? overlay_on : !overlay_on;
+				if (allow_launchpad_exit && ext_lp_on && wants_return)
 				{
 					pthread_mutex_unlock(&input_lock);
-					platform_log("F9: returning to FaberOnline");
+					platform_log("%s: returning to FaberOnline",
+						event.key.scancode == SDL_SCANCODE_F9 ? "F9" : "F6");
 					exit(EXIT_SUCCESS);
 				}
 			}

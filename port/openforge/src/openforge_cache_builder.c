@@ -7526,6 +7526,7 @@ int32_t openforge_cb_import_donor_tag_ex(
 	uint32_t tag_data_offset;
 	uint32_t orig_vtx_size = 0u, orig_idx_size = 0u, orig_model_off = 0u, orig_model_size = 0u;
 	int32_t baked_idx;
+	int have_donor = 0;
 
 	if (!out || !out->data || !io_tag_data_offset || !tag_path || !tag_path[0])
 		return -1;
@@ -7542,8 +7543,16 @@ int32_t openforge_cb_import_donor_tag_ex(
 	pobj.vault_tag_idx = -1;
 	pobj.baked_tag_idx = -1;
 	if (donor_map_path_or_null && donor_map_path_or_null[0])
-		snprintf(pobj.xbox_map_path, sizeof(pobj.xbox_map_path), "%s", donor_map_path_or_null);
-	else if (!cb_find_xbox_donor_map_for_tag(group_tag, tag_path, pobj.xbox_map_path, sizeof(pobj.xbox_map_path)))
+	{
+		FILE *chk = fopen(donor_map_path_or_null, "rb");
+		if (chk)
+		{
+			fclose(chk);
+			snprintf(pobj.xbox_map_path, sizeof(pobj.xbox_map_path), "%s", donor_map_path_or_null);
+			have_donor = 1;
+		}
+	}
+	if (!have_donor && !cb_find_xbox_donor_map_for_tag(group_tag, tag_path, pobj.xbox_map_path, sizeof(pobj.xbox_map_path)))
 	{
 		baked_idx = openforge_blam_bake_into_ce(out, io_tag_data_offset, scnr_off, group_tag, tag_path);
 		if (baked_idx >= 0 && flush_raw_now)

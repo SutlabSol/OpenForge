@@ -9,6 +9,8 @@
 #include "math/real_math.h"
 #include "physics/collisions.h"
 #include "openforge_engine.h"
+#include "openforge_events.h"
+#include "openforge_autosave.h"
 #include "openforge_tools.h"
 
 #include <ctype.h>
@@ -52,6 +54,11 @@ static void tools_ensure_init(void)
 	memset(&s_tools, 0, sizeof(s_tools));
 	s_tools.sym_mode = OF_SYM_OFF;
 	s_tools.sym_flip_teams = 1;
+	s_tools.surface_align_enabled = 0;
+	s_tools.array_mode = OF_ARRAY_OFF;
+	s_tools.array_count = 6;
+	s_tools.array_spacing = 6.0f;
+	s_tools.array_face_outward = 1;
 	s_tools.scatter_conform = 1;
 	s_tools.scatter_rand_yaw = 1;
 	s_tools.scatter_radius = 8.0f;
@@ -831,6 +838,149 @@ int openforge_tools_scatter_burst_aim(void)
 		}
 	}
 	openforge_3d_history_end_group();
+	if (placed > 0)
+		openforge_autosave_mark_dirty();
 	forge_set_status("Scattered %d x '%s' (r=%.1f)", placed, tag_path, s_tools.scatter_radius);
 	return placed;
+}
+
+/* ---------- Array Duplicate (Linear & Radial Ring) */
+
+static char const *const s_array_mode_names[OF_ARRAY_COUNT] = {
+	"OFF", "LINEAR", "RADIAL RING"
+};
+
+char const *openforge_tools_array_mode_name(int mode)
+{
+	if (mode < 0 || mode >= OF_ARRAY_COUNT)
+		return "OFF";
+	return s_array_mode_names[mode];
+}
+
+int openforge_tools_compute_array_transforms(
+	int mode,
+	int count,
+	float spacing_or_radius,
+	int face_outward,
+	float ox, float oy, float oz,
+	float oyaw, float opitch, float oroll,
+	struct openforge_array_transform *out,
+	int max_out)
+{
+	int i, n;
+	float pi2 = 6.283185307f;
+	if (!out || max_out <= 0 || mode == OF_ARRAY_OFF)
+		return 0;
+	if (count < 1) count = 1;
+	if (count > 32) count = 32;
+	if (spacing_or_radius < 0.25f) spacing_or_radius = 0.25f;
+	n = (count < max_out) ? count : max_out;
+
+	if (mode == OF_ARRAY_LINEAR)
+	{
+		float fx = cosf(oyaw);
+		float fy = sinf(oyaw);
+		for (i = 0; i < n; i++)
+		{
+			float dist = spacing_or_radius * (float)(i + 1);
+			out[i].x = ox + fx * dist;
+			out[i].y = oy + fy * dist;
+			out[i].z = oz;
+			out[i].yaw = oyaw;
+			out[i].pitch = opitch;
+			out[i].roll = oroll;
+		}
+		return n;
+	}
+	else if (mode == OF_ARRAY_RADIAL_RING)
+	{
+		for (i = 0; i < n; i++)
+		{
+			float theta = oyaw + pi2 * ((float)i / (float)n);
+			out[i].x = ox + cosf(theta) * spacing_or_radius;
+			out[i].y = oy + sinf(theta) * spacing_or_radius;
+			out[i].z = oz;
+			out[i].yaw = face_outward ? theta : oyaw;
+			out[i].pitch = opitch;
+			out[i].roll = oroll;
+		}
+		return n;
+	}
+	return 0;
+}
+
+int openforge_tools_execute_array_duplicate(void)
+{
+	int32_t src_idx;
+	struct forge_live_instance const *src;
+	struct openforge_array_transform xforms[32];
+	int n, i, spawned = 0;
+	uint32_t group_tag;
+	char tag_path[256];
+	uint8_t scid;
+	int16_t team;
+	float scale;
+
+	tools_ensure_init();
+	if (s_tools.array_mode == OF_ARRAY_OFF)
+	{
+		forge_set_status("Array Duplicate is OFF — pick LINEAR or RADIAL RING");
+		return 0;
+	}
+	src_idx = (g_forge.grabbed_live_index >= 0) ? g_forge.grabbed_live_index : g_forge.hovered_live_index;
+	if (src_idx < 0 || src_idx >= g_forge.live_instance_count || !g_forge.live_instances[src_idx].active)
+	{
+		forge_set_status("Array Duplicate: point at or hold an object first");
+		return 0;
+	}
+	src = &g_forge.live_instances[src_idx];
+	if (src->group_tag == FORGE_GROUP_EVENT || src->group_tag == FORGE_GROUP_EVENT_CHILD)
+	{
+		forge_set_status("Array Duplicate: use [C] Copy for Event markers");
+		return 0;
+	}
+	n = openforge_tools_compute_array_transforms(
+		s_tools.array_mode, s_tools.array_count, s_tools.array_spacing, s_tools.array_face_outward,
+		src->x, src->y, src->z, src->yaw, src->pitch, src->roll, xforms, 32);
+	if (n <= 0)
+		return 0;
+	if (g_forge.live_instance_count + n >= FORGE_MAX_LIVE_INSTANCES - 16)
+	{
+		forge_set_status("Array aborted: near object budget limit");
+		return 0;
+	}
+
+	group_tag = src->group_tag;
+	snprintf(tag_path, sizeof(tag_path), "%s", src->tag_path);
+	scid = src->source_cache_id;
+	team = src->team_designator;
+	scale = src->scale;
+
+	openforge_3d_history_begin_group();
+	for (i = 0; i < n; i++)
+	{
+		float wx = xforms[i].x;
+		float wy = xforms[i].y;
+		float wz = xforms[i].z;
+		float wp = xforms[i].pitch;
+		float wr = xforms[i].roll;
+		int32_t ni;
+		if (s_tools.surface_align_enabled)
+			openforge_tools_conform_to_terrain(wx, wy, wz, xforms[i].yaw, &wz, &wp, &wr);
+		g_forge_next_spawn_scale = scale;
+		s_mirror_spawning = 1;
+		ni = forge_3d_spawn_object_at(group_tag, tag_path, scid, wx, wy, wz, xforms[i].yaw, wp, wr, team, 1);
+		s_mirror_spawning = 0;
+		g_forge_next_spawn_scale = 0.0f;
+		if (ni >= 0)
+		{
+			openforge_3d_history_note_placed(ni);
+			spawned++;
+		}
+	}
+	openforge_3d_history_end_group();
+	if (spawned > 0)
+		openforge_autosave_mark_dirty();
+	forge_set_status("Array spawned %d x %s (%s)", spawned, tag_path, openforge_tools_array_mode_name(s_tools.array_mode));
+	return spawned;
 }

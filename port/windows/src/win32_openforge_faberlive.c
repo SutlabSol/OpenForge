@@ -818,6 +818,10 @@ int openforge_faberlive_get_profile(struct openforge_faberlive_profile *out)
 		}
 		of_copy_str(out->gamertag, sizeof(out->gamertag), prof.gamertag);
 		of_copy_str(out->clan_tag, sizeof(out->clan_tag), prof.clan_tag);
+		if (!out->clan_tag[0] && file_prof.clan_tag[0])
+			of_copy_str(out->clan_tag, sizeof(out->clan_tag), file_prof.clan_tag);
+		if (file_prof.country[0])
+			of_copy_str(out->country, sizeof(out->country), file_prof.country);
 		return 1;
 	}
 

@@ -146,7 +146,8 @@ enum
 one as it was): the game's server calls it as they change (calling it with
 the same again costs little) */
 void p2p_set_game_listing(const char *name, const char *map, int map_format, const char *gametype,
-	int engine_type, int kind, int open, int in_progress, int has_teams, unsigned int version);
+	int engine_type, int kind, int open, int in_progress, int has_teams, int randomized, int modded,
+	unsigned int version);
 /* the server browser: while on, the public games are gathered (asked for
 when turned on, and by p2p_lobby_refresh) */
 void p2p_lobby_browse(int on);

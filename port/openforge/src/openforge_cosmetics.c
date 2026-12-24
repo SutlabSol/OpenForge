@@ -9,6 +9,7 @@
 
 #include "cseries.h"
 #include "openforge_cosmetics.h"
+#include "faber_social.h"
 
 #ifdef HALO_WINDOWS
 #include "openforge_faberlive.h"
@@ -38,6 +39,7 @@
 #include <string.h>
 
 extern long hud_get_font_index(void);
+extern pixel32 ui_theme_accent_color(void);
 extern unsigned long system_milliseconds(void);
 extern boolean rasterizer_bitmap_new(struct bitmap_data *bitmap);
 extern void draw_quad(rectangle2d *rectangle, pixel32 color);
@@ -1012,65 +1014,52 @@ static void of_draw_nameplate_card(
 void openforge_main_menu_faberlive_draw(short vp_w, short vp_h, long font_index)
 {
 #ifdef HALO_WINDOWS
-	float aspect = 4.0f;
-	short card_w, card_h;
+	short card_w = 236;
+	short card_h = 34;
 	short x0, y0, x1, y1;
 	int corner;
+	struct firefight_emblem_info emb;
+	pixel32 accent;
+	pixel32 border_col;
+	short scrim_mid1, scrim_mid2;
+	char clan_tag[16];
+	char name_line[80];
+	char const *gt;
 
-	(void)font_index;
-	if (!openforge_main_menu_faberlive_pill_visible() || vp_w <= 200 || vp_h <= 100)
+	if (!openforge_main_menu_faberlive_pill_visible() || vp_w <= 64 || vp_h <= 48)
 		return;
 
 	openforge_cosmetics_sync();
-	if (s_np_valid && s_np_w > 0 && s_np_h > 0)
-	{
-		aspect = (float)s_np_w / (float)s_np_h;
-		if (aspect < 3.0f)
-			aspect = 3.0f;
-		if (aspect > 4.5f)
-			aspect = 4.5f;
-	}
-
-	card_h = (vp_w < 700) ? 50 : 54;
-	card_w = (short)((float)card_h * aspect + 0.5f);
-	if (card_w > vp_w - 28)
-	{
-		card_w = (short)(vp_w - 28);
-		card_h = (short)((float)card_w / aspect + 0.5f);
-		if (card_h < 28)
-			card_h = 28;
-		card_w = (short)((float)card_h * aspect + 0.5f);
-		if (card_w > vp_w - 28)
-			card_w = (short)(vp_w - 28);
-	}
+	if (card_w > vp_w - 12)
+		card_w = (short)(vp_w - 12);
 
 	corner = of_nameplate_corner(s_prof.nameplate_corner);
-	if (corner == 1)
+	if (corner == 1) /* top_left */
 	{
-		x0 = 12;
+		x0 = 6;
 		x1 = (short)(x0 + card_w);
-		y0 = 8;
+		y0 = 6;
 		y1 = (short)(y0 + card_h);
 	}
-	else if (corner == 2)
+	else if (corner == 2) /* bottom_left */
 	{
-		x0 = 12;
+		x0 = 6;
 		x1 = (short)(x0 + card_w);
-		y1 = (short)(vp_h - 10);
+		y1 = (short)(vp_h - 6);
 		y0 = (short)(y1 - card_h);
 	}
-	else if (corner == 3)
+	else if (corner == 3) /* bottom_right */
 	{
-		x1 = (short)(vp_w - 12);
+		x1 = (short)(vp_w - 6);
 		x0 = (short)(x1 - card_w);
-		y1 = (short)(vp_h - 30);
+		y1 = (short)(vp_h - 6);
 		y0 = (short)(y1 - card_h);
 	}
-	else
+	else /* top_right (default) */
 	{
-		x1 = (short)(vp_w - 12);
+		x1 = (short)(vp_w - 6);
 		x0 = (short)(x1 - card_w);
-		y0 = 8;
+		y0 = 6;
 		y1 = (short)(y0 + card_h);
 	}
 
@@ -1081,8 +1070,44 @@ void openforge_main_menu_faberlive_draw(short vp_w, short vp_h, long font_index)
 	s_pill_vp_w = vp_w;
 	s_pill_vp_h = vp_h;
 
-	of_draw_nameplate_card(x0, y0, x1, y1, 1.0f, s_pill_hovered,
-		s_prof.signed_in ? "[Alt+F1] FABERONLINE" : "[Alt+F1] SIGN IN / OFFLINE");
+	firefight_stats_get_emblem(NONE, &emb);
+	accent = ui_theme_accent_color();
+	if ((accent & 0x00FFFFFFu) == 0u)
+		accent = 0xFF3FD0FFu;
+	border_col = s_pill_hovered
+		? 0xFF7CE2FFu
+		: ((accent & 0x00FFFFFFu) | 0xCC000000u);
+
+	/* 1. Full-bleed horizontal MCC nameplate banner */
+	firefight_draw_mcc_nameplate(x0, y0, x1, y1, emb.nameplate, accent, 1.0f);
+
+	/* 2. Subtle dark readability scrim (preserves hero art on right) */
+	scrim_mid1 = (short)(x0 + (card_w * 64) / 100);
+	scrim_mid2 = (short)(x0 + (card_w * 82) / 100);
+	of_draw_rect(x0, y0, scrim_mid1, y1, 0x66060D18u);
+	of_draw_rect(scrim_mid1, y0, scrim_mid2, y1, 0x2A060D18u);
+
+	/* 3. Crisp 1px outer trim matching accent/HUD theme */
+	of_draw_border(x0, y0, x1, y1, 1, border_col);
+
+	/* 4. Emblem (24x24) at (x0 + 6, y0 + 5) */
+	firefight_draw_player_emblem((short)(x0 + 6), (short)(y0 + 5), 24, &emb, 1.0f);
+
+	/* 5. MCC Rank Shield (20x20) at (x0 + 34, y0 + 7) */
+	firefight_draw_mcc_rank_shield((short)(x0 + 34), (short)(y0 + 7), 20, accent, 1.0f);
+
+	/* 6. Single-line bold white text at (x0 + 60 .. x1 - 8), vertically centered */
+	clan_tag[0] = '\0';
+	firefight_stats_get_clan_tag(NONE, clan_tag, sizeof(clan_tag));
+	if (!clan_tag[0] && s_prof.clan_tag[0])
+		snprintf(clan_tag, sizeof(clan_tag), "%s", s_prof.clan_tag);
+	gt = (s_prof.gamertag[0]) ? s_prof.gamertag : "LOCAL PLAYER";
+	if (clan_tag[0])
+		snprintf(name_line, sizeof(name_line), "[%s] %s", clan_tag, gt);
+	else
+		snprintf(name_line, sizeof(name_line), "%s", gt);
+
+	of_draw_scaled_str(font_index, (short)(x0 + 60), y0, (short)(x1 - 8), y1, 0.78f, 0, name_line, 0xFFF5FAFFu, 1);
 #else
 	(void)vp_w;
 	(void)vp_h;

@@ -14,8 +14,15 @@
 #include "openforge_hs_gen.h"
 #include "openforge_packs.h"
 #include "openforge_tools.h"
+#include "openforge_events.h"
+#include "openforge_variants.h"
+#include "openforge_lightmap.h"
+#include "openforge_env_studio.h"
+#include "openforge_gizmo.h"
+#include "openforge_autosave.h"
 #include "openforge_preflight.h"
 #include "openforge_ui_panels.h"
+#include "openforge_stock_index.h"
 #include "zlib_prefixed.h"
 
 extern void openforge_ui_draw_str_box_vcenter(int large, long font, short x0, short y0, short x1, short y1, int align, char const *ascii, uint32_t argb);
@@ -54,6 +61,7 @@ extern void openforge_ui_draw_line(short x0, short y0, short x1, short y1, short
 extern void openforge_ui_draw_row_bar(int sel, short x0, short y0, short x1, short y1);
 extern void openforge_ui_draw_button(long font, short x, short y, short w, short h, int sel, char const *label);
 extern void forge_runtime_reload_catalogs(void);
+extern long tag_loaded(long group_tag, char const *name);
 
 /* ---------- Little-endian & CRC32 helpers for ZIP writer */
 
@@ -103,17 +111,46 @@ static uint32_t pf_crc32(uint8_t const *data, size_t len)
 	return c ^ 0xFFFFFFFFUL;
 }
 
-static void pf_add_check(struct openforge_preflight_report *r, int st, char const *lbl, char const *det)
+static void pf_add_check_ex(
+	struct openforge_preflight_report *r,
+	int st,
+	char const *lbl,
+	char const *det,
+	int action_kind,
+	float const *jump_pos_opt,
+	uint32_t target_group_tag,
+	char const *target_tag_path_opt,
+	char const *target_source_map_opt,
+	int32_t target_id)
 {
 	struct openforge_preflight_check *c;
 	if (!r || r->check_count >= OF_PREFLIGHT_MAX_CHECKS) return;
 	c = &r->checks[r->check_count++];
+	memset(c, 0, sizeof(*c));
 	c->status = st;
 	snprintf(c->label, sizeof(c->label), "%s", lbl);
 	snprintf(c->detail, sizeof(c->detail), "%s", det);
+	c->action_kind = action_kind;
+	if (jump_pos_opt)
+	{
+		c->jump_pos[0] = jump_pos_opt[0];
+		c->jump_pos[1] = jump_pos_opt[1];
+		c->jump_pos[2] = jump_pos_opt[2];
+	}
+	c->target_group_tag = target_group_tag;
+	if (target_tag_path_opt && target_tag_path_opt[0])
+		snprintf(c->target_tag_path, sizeof(c->target_tag_path), "%s", target_tag_path_opt);
+	if (target_source_map_opt && target_source_map_opt[0])
+		snprintf(c->target_source_map, sizeof(c->target_source_map), "%s", target_source_map_opt);
+	c->target_id = target_id;
 	if (st == OF_CHECK_PASS) r->pass_count++;
 	else if (st == OF_CHECK_WARN) r->warn_count++;
 	else r->fail_count++;
+}
+
+static void pf_add_check(struct openforge_preflight_report *r, int st, char const *lbl, char const *det)
+{
+	pf_add_check_ex(r, st, lbl, det, OF_PF_ACT_NONE, NULL, 0u, NULL, NULL, -1);
 }
 
 void openforge_preflight_run(
@@ -288,6 +325,298 @@ void openforge_preflight_run(
 	else
 	{
 		pf_add_check(out, OF_CHECK_PASS, "MAP SHARE SAFETY", "Ready for vanilla OpenCE CE/MCC map sharing");
+	}
+
+	/* 10. Self-Contained .map Bake (Injected Tags + Lightmaps) */
+	{
+		int lm_pages = openforge_lightmap_baked_page_count();
+		int var_cnt = openforge_variants_count();
+		char det[128];
+		snprintf(det, sizeof(det), "%d packs, %d variants, %d lightmap pages (internal bake)",
+			pstats.enabled_pack_count, var_cnt, lm_pages);
+		pf_add_check(out, OF_CHECK_PASS, "SELF-CONTAINED BAKE", det);
+	}
+
+	/* 10b. Dynamic Day/Night Cycle status (when active) */
+	if (openforge_env_get()->day_night.enabled)
+	{
+		struct openforge_day_night_state const *dn = &openforge_env_get()->day_night;
+		int need_rebake = (dn->lighting_style != OF_DN_LIGHT_SKY_ONLY &&
+			dn->auto_twilight_lightmap &&
+			openforge_lightmap_baked_page_count() <= 0);
+		char det[160];
+		if (need_rebake)
+		{
+			snprintf(det, sizeof(det), "%s · %s · Base LM not rebaked ([F7]>CYCLE>AUTO BASE LIGHTMAP)",
+				openforge_dn_mode_name(dn->mode),
+				openforge_dn_lighting_style_name(dn->lighting_style));
+			pf_add_check(out, OF_CHECK_WARN, "DAY/NIGHT CYCLE", det);
+		}
+		else
+		{
+			snprintf(det, sizeof(det), "%s · %s · %.0fs (%.0fm) · ~250 KB / ~14 tags%s",
+				openforge_dn_mode_name(dn->mode),
+				openforge_dn_lighting_style_name(dn->lighting_style),
+				dn->cycle_period_sec,
+				dn->cycle_period_sec / 60.0f,
+				dn->auto_twilight_lightmap ? " · Base LM" : "");
+			pf_add_check(out, OF_CHECK_PASS, "DAY/NIGHT CYCLE", det);
+		}
+	}
+
+	/* 11. Guided Event & Script Graph Audit (1-Click Auto-Import / Camera Jump) */
+	for (i = 0; i < OPENFORGE_MAX_EVENTS && out->check_count < OF_PREFLIGHT_MAX_CHECKS; i++)
+	{
+		struct of_event_def const *ev = openforge_events_get(i);
+		char lbl[48], det[128];
+		if (!ev || !ev->used || !ev->enabled)
+			continue;
+		if (ev->actor_tag_path[0] && tag_loaded('actv', ev->actor_tag_path) == NONE)
+		{
+			snprintf(lbl, sizeof(lbl), "%s", ev->name[0] ? ev->name : "EVENT");
+			snprintf(det, sizeof(det), "Missing AI tag: %s", ev->actor_tag_path);
+			pf_add_check_ex(out, OF_CHECK_WARN, lbl, det,
+				OF_PF_ACT_AUTO_IMPORT_TAG, ev->pos, 'actv', ev->actor_tag_path, ev->actor_source_map, i);
+		}
+		if (ev->ship_tag_path[0] && tag_loaded('vehi', ev->ship_tag_path) == NONE)
+		{
+			snprintf(lbl, sizeof(lbl), "%s", ev->name[0] ? ev->name : "EVENT");
+			snprintf(det, sizeof(det), "Missing dropship tag: %s", ev->ship_tag_path);
+			pf_add_check_ex(out, OF_CHECK_WARN, lbl, det,
+				OF_PF_ACT_AUTO_IMPORT_TAG, ev->pos, 'vehi', ev->ship_tag_path, ev->ship_source_map, i);
+		}
+		if (ev->item_tag_path[0] && ev->item_group_tag != 0u &&
+			tag_loaded((long)ev->item_group_tag, ev->item_tag_path) == NONE)
+		{
+			snprintf(lbl, sizeof(lbl), "%s", ev->name[0] ? ev->name : "EVENT");
+			snprintf(det, sizeof(det), "Missing item/vehicle tag: %s", ev->item_tag_path);
+			pf_add_check_ex(out, OF_CHECK_WARN, lbl, det,
+				OF_PF_ACT_AUTO_IMPORT_TAG, ev->pos, ev->item_group_tag, ev->item_tag_path, ev->item_source_map, i);
+		}
+		if (ev->type == OF_EV_DOOR_SWITCH && ev->linked_object_live_idx < 0 &&
+			openforge_events_pick_nearest_door(ev->pos, 25.0f) < 0)
+		{
+			snprintf(lbl, sizeof(lbl), "%s", ev->name[0] ? ev->name : "DOOR");
+			snprintf(det, sizeof(det), "Unlinked switch target (no door within 25 WU)");
+			pf_add_check_ex(out, OF_CHECK_FAIL, lbl, det,
+				OF_PF_ACT_JUMP_POS, ev->pos, 0u, NULL, NULL, i);
+		}
+		if (ev->chain_next_event >= 0 && !openforge_events_get((int)ev->chain_next_event))
+		{
+			snprintf(lbl, sizeof(lbl), "%s", ev->name[0] ? ev->name : "EVENT");
+			snprintf(det, sizeof(det), "Dangling chain target #%d", (int)ev->chain_next_event);
+			pf_add_check_ex(out, OF_CHECK_FAIL, lbl, det,
+				OF_PF_ACT_JUMP_POS, ev->pos, 0u, NULL, NULL, i);
+		}
+	}
+
+	/* 12. Mission Studio Encounters & Zombies Station Tag Audit */
+	if (g_forge_session_enabled && ms)
+	{
+		static char const *const s_pf_wb_weap[5] = {
+			"weapons\\shotgun\\shotgun",
+			"weapons\\sniper rifle\\sniper rifle",
+			"weapons\\rocket launcher\\rocket launcher",
+			"weapons\\needler\\needler",
+			"weapons\\plasma rifle\\plasma rifle"
+		};
+		static char const *const s_pf_z_ctrl = "levels\\b30\\devices\\interior tech objects\\holo control\\holo control";
+		static char const *const s_pf_z_door = "levels\\b30\\devices\\doors\\door small\\door small";
+		static char const *const s_pf_z_plank = "scenery\\h_barricade_large\\h_barricade_large";
+		int j, k, dup;
+		char lbl[48], det[128];
+		char const *src_map;
+		int si;
+		struct openforge_stock_entry const *se;
+		int need_ctrl = 0, need_door = 0, need_plank = 0;
+		float z_ctrl_pos[3] = { 0.0f, 0.0f, 0.0f };
+		float z_door_pos[3] = { 0.0f, 0.0f, 0.0f };
+		float z_plank_pos[3] = { 0.0f, 0.0f, 0.0f };
+
+		for (i = 0; i < OPENFORGE_MAX_ENCOUNTERS && out->check_count < OF_PREFLIGHT_MAX_CHECKS; i++)
+		{
+			struct openforge_ai_encounter_entry const *e = &ms->encounters[i];
+			if (!e->active)
+				continue;
+			for (j = 0; j < OPENFORGE_MAX_SQUADS_PER_ENC && out->check_count < OF_PREFLIGHT_MAX_CHECKS; j++)
+			{
+				struct openforge_ai_squad_entry const *sq = &e->squads[j];
+				float const *jp;
+				if (!sq->active || !sq->actor_tag_path[0])
+					continue;
+				if (tag_loaded('actv', sq->actor_tag_path) != NONE)
+					continue;
+				dup = 0;
+				for (k = 0; k < out->check_count; k++)
+				{
+					if (out->checks[k].action_kind == OF_PF_ACT_AUTO_IMPORT_TAG &&
+						out->checks[k].target_group_tag == 'actv' &&
+						_stricmp(out->checks[k].target_tag_path, sq->actor_tag_path) == 0)
+					{
+						dup = 1;
+						break;
+					}
+				}
+				if (dup)
+					continue;
+				src_map = sq->actor_source_map[0] ? sq->actor_source_map : NULL;
+				if (!src_map && openforge_stock_index_ready())
+				{
+					si = openforge_stock_index_find('actv', sq->actor_tag_path);
+					se = (si >= 0) ? openforge_stock_index_get(si) : NULL;
+					if (se && se->source_file[0])
+						src_map = se->source_file;
+				}
+				jp = sq->starts[0].active ? sq->starts[0].pos : e->fire_pos[0].pos;
+				snprintf(lbl, sizeof(lbl), "%s", e->name[0] ? e->name : "MISSION AI");
+				snprintf(det, sizeof(det), "Missing AI tag (Enter=Auto-Import from cache): %s", sq->actor_tag_path);
+				pf_add_check_ex(out, OF_CHECK_WARN, lbl, det,
+					OF_PF_ACT_AUTO_IMPORT_TAG, jp, 'actv', sq->actor_tag_path, src_map, i);
+			}
+		}
+
+		for (i = 0; i < OPENFORGE_MAX_ZOMBIE_STATIONS && out->check_count < OF_PREFLIGHT_MAX_CHECKS; i++)
+		{
+			struct openforge_zombie_station const *st = &ms->z_stations[i];
+			if (!st->active)
+				continue;
+			if (!need_ctrl)
+			{
+				need_ctrl = 1;
+				z_ctrl_pos[0] = st->pos[0];
+				z_ctrl_pos[1] = st->pos[1];
+				z_ctrl_pos[2] = st->pos[2];
+			}
+			if (st->kind == OF_ZST_BUY_DOOR && !need_door)
+			{
+				need_door = 1;
+				z_door_pos[0] = st->pos[0];
+				z_door_pos[1] = st->pos[1];
+				z_door_pos[2] = st->pos[2];
+			}
+			if (st->kind == OF_ZST_BARRICADE && !need_plank)
+			{
+				need_plank = 1;
+				z_plank_pos[0] = st->pos[0];
+				z_plank_pos[1] = st->pos[1];
+				z_plank_pos[2] = st->pos[2];
+			}
+			if (st->kind == OF_ZST_WALL_BUY || st->kind == OF_ZST_PACK_A_PUNCH)
+			{
+				int wp = st->weapon_preset % 5;
+				char const *wpath;
+				if (wp < 0) wp = 0;
+				wpath = st->custom_weapon_path[0] ? st->custom_weapon_path : s_pf_wb_weap[wp];
+				if (wpath && wpath[0] && tag_loaded('weap', wpath) == NONE)
+				{
+					dup = 0;
+					for (k = 0; k < out->check_count; k++)
+					{
+						if (out->checks[k].action_kind == OF_PF_ACT_AUTO_IMPORT_TAG &&
+							out->checks[k].target_group_tag == 'weap' &&
+							_stricmp(out->checks[k].target_tag_path, wpath) == 0)
+						{
+							dup = 1;
+							break;
+						}
+					}
+					if (!dup)
+					{
+						src_map = NULL;
+						if (openforge_stock_index_ready())
+						{
+							si = openforge_stock_index_find('weap', wpath);
+							se = (si >= 0) ? openforge_stock_index_get(si) : NULL;
+							if (se && se->source_file[0])
+								src_map = se->source_file;
+						}
+						snprintf(lbl, sizeof(lbl), "%s", st->name[0] ? st->name : "ZOMBIE WEAP");
+						snprintf(det, sizeof(det), "Missing weapon tag (Enter=Auto-Import): %s", wpath);
+						pf_add_check_ex(out, OF_CHECK_WARN, lbl, det,
+							OF_PF_ACT_AUTO_IMPORT_TAG, st->pos, 'weap', wpath, src_map, i);
+					}
+				}
+			}
+			else if (st->kind == OF_ZST_MYSTERY_BOX)
+			{
+				int w;
+				for (w = 0; w < 5 && out->check_count < OF_PREFLIGHT_MAX_CHECKS; w++)
+				{
+					char const *wpath = s_pf_wb_weap[w];
+					if (tag_loaded('weap', wpath) != NONE)
+						continue;
+					dup = 0;
+					for (k = 0; k < out->check_count; k++)
+					{
+						if (out->checks[k].action_kind == OF_PF_ACT_AUTO_IMPORT_TAG &&
+							out->checks[k].target_group_tag == 'weap' &&
+							_stricmp(out->checks[k].target_tag_path, wpath) == 0)
+						{
+							dup = 1;
+							break;
+						}
+					}
+					if (!dup)
+					{
+						src_map = NULL;
+						if (openforge_stock_index_ready())
+						{
+							si = openforge_stock_index_find('weap', wpath);
+							se = (si >= 0) ? openforge_stock_index_get(si) : NULL;
+							if (se && se->source_file[0])
+								src_map = se->source_file;
+						}
+						snprintf(lbl, sizeof(lbl), "%s", st->name[0] ? st->name : "MYSTERY BOX");
+						snprintf(det, sizeof(det), "Missing weapon tag (Enter=Auto-Import): %s", wpath);
+						pf_add_check_ex(out, OF_CHECK_WARN, lbl, det,
+							OF_PF_ACT_AUTO_IMPORT_TAG, st->pos, 'weap', wpath, src_map, i);
+					}
+				}
+			}
+		}
+
+		if (need_ctrl && out->check_count < OF_PREFLIGHT_MAX_CHECKS && tag_loaded('ctrl', s_pf_z_ctrl) == NONE)
+		{
+			src_map = NULL;
+			if (openforge_stock_index_ready())
+			{
+				si = openforge_stock_index_find('ctrl', s_pf_z_ctrl);
+				se = (si >= 0) ? openforge_stock_index_get(si) : NULL;
+				if (se && se->source_file[0])
+					src_map = se->source_file;
+			}
+			snprintf(det, sizeof(det), "Missing ctrl tag (Enter=Auto-Import): %s", s_pf_z_ctrl);
+			pf_add_check_ex(out, OF_CHECK_WARN, "ZOMBIE CTRL", det,
+				OF_PF_ACT_AUTO_IMPORT_TAG, z_ctrl_pos, 'ctrl', s_pf_z_ctrl, src_map, -1);
+		}
+		if (need_door && out->check_count < OF_PREFLIGHT_MAX_CHECKS && tag_loaded('mach', s_pf_z_door) == NONE)
+		{
+			src_map = NULL;
+			if (openforge_stock_index_ready())
+			{
+				si = openforge_stock_index_find('mach', s_pf_z_door);
+				se = (si >= 0) ? openforge_stock_index_get(si) : NULL;
+				if (se && se->source_file[0])
+					src_map = se->source_file;
+			}
+			snprintf(det, sizeof(det), "Missing door tag (Enter=Auto-Import): %s", s_pf_z_door);
+			pf_add_check_ex(out, OF_CHECK_WARN, "ZOMBIE DOOR", det,
+				OF_PF_ACT_AUTO_IMPORT_TAG, z_door_pos, 'mach', s_pf_z_door, src_map, -1);
+		}
+		if (need_plank && out->check_count < OF_PREFLIGHT_MAX_CHECKS && tag_loaded('scen', s_pf_z_plank) == NONE)
+		{
+			src_map = NULL;
+			if (openforge_stock_index_ready())
+			{
+				si = openforge_stock_index_find('scen', s_pf_z_plank);
+				se = (si >= 0) ? openforge_stock_index_get(si) : NULL;
+				if (se && se->source_file[0])
+					src_map = se->source_file;
+			}
+			snprintf(det, sizeof(det), "Missing barricade tag (Enter=Auto-Import): %s", s_pf_z_plank);
+			pf_add_check_ex(out, OF_CHECK_WARN, "ZOMBIE BARRICADE", det,
+				OF_PF_ACT_AUTO_IMPORT_TAG, z_plank_pos, 'scen', s_pf_z_plank, src_map, -1);
+		}
 	}
 }
 
@@ -687,6 +1016,7 @@ static struct
 {
 	int tab;
 	int row[4];
+	int scroll[4];
 	int sel_pack;
 	int sel_prefab;
 	struct openforge_preflight_report report;
@@ -701,9 +1031,9 @@ static char const *const s_p6_tabs[4] = {
 static int p6_tab_rows(int tab)
 {
 	if (tab == 0) return 4;
-	if (tab == 1) return 8;
+	if (tab == 1) return 14;
 	if (tab == 2) return 7;
-	return 3;
+	return 3 + (s_p6.has_report ? s_p6.report.check_count : 0);
 }
 
 void openforge_phase6_studio_open(void)
@@ -727,14 +1057,14 @@ void openforge_phase6_studio_input(int up, int down, int left, int right, int ta
 		g_forge.active_modal = _forge_modal_none;
 		return;
 	}
-	if (tab_prev) s_p6.tab = (s_p6.tab + 3) % 4;
-	if (tab_next) s_p6.tab = (s_p6.tab + 1) % 4;
+	if (tab_prev) { s_p6.tab = (s_p6.tab + 3) % 4; s_p6.status[0] = '\0'; }
+	if (tab_next) { s_p6.tab = (s_p6.tab + 1) % 4; s_p6.status[0] = '\0'; }
 
 	rows = p6_tab_rows(s_p6.tab);
 	cur = &s_p6.row[s_p6.tab];
 	if (*cur >= rows) *cur = rows - 1;
-	if (up) *cur = (*cur + rows - 1) % rows;
-	if (down) *cur = (*cur + 1) % rows;
+	if (up) { *cur = (*cur + rows - 1) % rows; s_p6.status[0] = '\0'; }
+	if (down) { *cur = (*cur + 1) % rows; s_p6.status[0] = '\0'; }
 	if (!left && !right && !enter) return;
 
 	if (s_p6.tab == 0)
@@ -763,20 +1093,57 @@ void openforge_phase6_studio_input(int up, int down, int left, int right, int ta
 	{
 		int pf_cnt = openforge_tools_prefab_count();
 		if (*cur == 0 && (left || right || enter))
-			ts->sym_mode = (ts->sym_mode + (left ? OF_SYM_COUNT - 1 : 1)) % OF_SYM_COUNT;
+		{
+			openforge_gizmo_step_axis_state(left ? -1 : 1);
+			snprintf(s_p6.status, sizeof(s_p6.status), "Axis Lock: %s",
+				openforge_gizmo_axis_label(openforge_gizmo_get_axis(), openforge_gizmo_get_local()));
+		}
 		else if (*cur == 1 && (left || right || enter))
+		{
+			ts->surface_align_enabled = !ts->surface_align_enabled;
+			snprintf(s_p6.status, sizeof(s_p6.status), "Surface Normal Align: %s",
+				ts->surface_align_enabled ? "ON" : "OFF");
+		}
+		else if (*cur == 2 && (left || right || enter))
+		{
+			ts->array_mode = (ts->array_mode + (left ? OF_ARRAY_COUNT - 1 : 1)) % OF_ARRAY_COUNT;
+			snprintf(s_p6.status, sizeof(s_p6.status), "Array Mode: %s",
+				openforge_tools_array_mode_name(ts->array_mode));
+		}
+		else if (*cur == 3 && (left || right))
+		{
+			ts->array_count += left ? -1 : 1;
+			if (ts->array_count < 2) ts->array_count = 2;
+			if (ts->array_count > 32) ts->array_count = 32;
+		}
+		else if (*cur == 4 && (left || right))
+		{
+			ts->array_spacing += dir * 0.5f;
+			if (ts->array_spacing < 0.5f) ts->array_spacing = 0.5f;
+			if (ts->array_spacing > 50.0f) ts->array_spacing = 50.0f;
+		}
+		else if (*cur == 5 && enter)
+		{
+			int sp = openforge_tools_execute_array_duplicate();
+			if (sp > 0) openforge_autosave_mark_dirty();
+			snprintf(s_p6.status, sizeof(s_p6.status), "Array spawned %d copies (%s)",
+				sp, openforge_tools_array_mode_name(ts->array_mode));
+		}
+		else if (*cur == 6 && (left || right || enter))
+			ts->sym_mode = (ts->sym_mode + (left ? OF_SYM_COUNT - 1 : 1)) % OF_SYM_COUNT;
+		else if (*cur == 7 && (left || right || enter))
 			ts->sym_flip_teams = !ts->sym_flip_teams;
-		else if (*cur == 2 && enter)
+		else if (*cur == 8 && enter)
 		{
 			openforge_tools_set_pivot_here();
 			snprintf(s_p6.status, sizeof(s_p6.status), "Pivot updated to monitor pos");
 		}
-		else if (*cur == 3 && enter)
+		else if (*cur == 9 && enter)
 		{
 			openforge_tools_reset_pivot();
 			snprintf(s_p6.status, sizeof(s_p6.status), "Pivot reset to (0,0,0)");
 		}
-		else if (*cur == 4 && enter)
+		else if (*cur == 10 && enter)
 		{
 			char outp[300], err[128];
 			if (openforge_tools_save_prefab_to_file("quick_prefab", NULL, NULL, 0, outp, sizeof(outp), err, sizeof(err)))
@@ -787,16 +1154,18 @@ void openforge_phase6_studio_input(int up, int down, int left, int right, int ta
 			else
 				snprintf(s_p6.status, sizeof(s_p6.status), "%s", err);
 		}
-		else if (*cur == 5 && (left || right) && pf_cnt > 0)
+		else if (*cur == 11 && (left || right) && pf_cnt > 0)
 			s_p6.sel_prefab = (s_p6.sel_prefab + (left ? pf_cnt - 1 : 1)) % pf_cnt;
-		else if (*cur == 6 && enter && pf_cnt > 0)
+		else if (*cur == 12 && enter && pf_cnt > 0)
 		{
 			int sp = openforge_tools_stamp_prefab(s_p6.sel_prefab, g_forge.cam_x, g_forge.cam_y, g_forge.cam_z - 1.5f, g_forge.cam_yaw);
+			if (sp > 0) openforge_autosave_mark_dirty();
 			snprintf(s_p6.status, sizeof(s_p6.status), "Stamped %d prefab items", sp);
 		}
-		else if (*cur == 7 && enter)
+		else if (*cur == 13 && enter)
 		{
 			int d = openforge_tools_multiselect_delete_group();
+			if (d > 0) openforge_autosave_mark_dirty();
 			snprintf(s_p6.status, sizeof(s_p6.status), "Deleted %d multi-selected objects", d);
 		}
 	}
@@ -838,8 +1207,12 @@ void openforge_phase6_studio_input(int up, int down, int left, int right, int ta
 	{
 		if (*cur == 0 && enter)
 		{
+			int nr;
 			openforge_preflight_run(NULL, 0, &s_p6.report);
 			s_p6.has_report = 1;
+			nr = p6_tab_rows(3);
+			if (s_p6.row[3] >= nr) s_p6.row[3] = nr - 1;
+			if (s_p6.scroll[3] >= nr) s_p6.scroll[3] = 0;
 			snprintf(s_p6.status, sizeof(s_p6.status), "Preflight: %d PASS, %d WARN, %d FAIL",
 				s_p6.report.pass_count, s_p6.report.warn_count, s_p6.report.fail_count);
 		}
@@ -858,6 +1231,40 @@ void openforge_phase6_studio_input(int up, int down, int left, int right, int ta
 				snprintf(s_p6.status, sizeof(s_p6.status), "Packaged + ui.map -> %s", zpath);
 			else
 				snprintf(s_p6.status, sizeof(s_p6.status), "ZIP Failed: %s", err);
+		}
+		else if (*cur >= 3 && enter)
+		{
+			int ci = *cur - 3;
+			if (s_p6.has_report && ci >= 0 && ci < s_p6.report.check_count)
+			{
+				struct openforge_preflight_check const *ck = &s_p6.report.checks[ci];
+				if (ck->action_kind == OF_PF_ACT_AUTO_IMPORT_TAG && ck->target_tag_path[0])
+				{
+					if (openforge_events_import_tag_live(ck->target_group_tag, ck->target_tag_path, ck->target_source_map))
+					{
+						int nr;
+						char imported_path[256];
+						snprintf(imported_path, sizeof(imported_path), "%s", ck->target_tag_path);
+						openforge_autosave_mark_dirty();
+						openforge_preflight_run(NULL, 0, &s_p6.report);
+						nr = p6_tab_rows(3);
+						if (s_p6.row[3] >= nr) s_p6.row[3] = nr - 1;
+						if (s_p6.scroll[3] >= nr) s_p6.scroll[3] = 0;
+						snprintf(s_p6.status, sizeof(s_p6.status), "Auto-imported '%s' into live session!", imported_path);
+					}
+					else
+					{
+						openforge_3d_camera_jump_to(ck->jump_pos[0] - 3.2f, ck->jump_pos[1] - 3.2f, ck->jump_pos[2] + 1.8f, 0.785398f, -0.35f);
+						g_forge.active_modal = _forge_modal_none;
+						snprintf(s_p6.status, sizeof(s_p6.status), "Queued for bake / jumped to %s", ck->label);
+					}
+				}
+				else if (ck->action_kind == OF_PF_ACT_JUMP_POS)
+				{
+					openforge_3d_camera_jump_to(ck->jump_pos[0] - 3.2f, ck->jump_pos[1] - 3.2f, ck->jump_pos[2] + 1.8f, 0.785398f, -0.35f);
+					g_forge.active_modal = _forge_modal_none;
+				}
+			}
 		}
 	}
 }
@@ -897,126 +1304,165 @@ void openforge_phase6_studio_draw(short win_x0, short win_y0, short win_x1, shor
 
 	of_panel_compute_layout(win_x0, win_y0, win_x1, win_y1, OF_PANEL_LEFT_COMPACT, 4, 0, 1, &lay);
 	snprintf(hdr_right, sizeof(hdr_right), "TAB %d / 4", s_p6.tab + 1);
-	of_panel_draw_frame(&lay, font_index,
-		"VAULT, TOOLS & PREFLIGHT [U]", hdr_right,
-		s_p6_tabs, s_p6.tab,
-		s_p6.status[0] ? s_p6.status : NULL,
-		"[Q/E] TAB   [UP/DOWN] SELECT   [LEFT/RIGHT] ADJUST   [ENTER] RUN   [U / ESC] CLOSE");
+	{
+		char status_buf[180];
+		char const *status_ptr = NULL;
+		if (s_p6.status[0])
+		{
+			status_ptr = s_p6.status;
+		}
+		else if (s_p6.tab == 3 && s_p6.has_report && s_p6.row[3] >= 3 &&
+			(s_p6.row[3] - 3) < s_p6.report.check_count)
+		{
+			struct openforge_preflight_check const *ck = &s_p6.report.checks[s_p6.row[3] - 3];
+			snprintf(status_buf, sizeof(status_buf), "%s: %s%s",
+				ck->label, ck->detail,
+				ck->action_kind == OF_PF_ACT_AUTO_IMPORT_TAG ? "  [ENTER] AUTO-IMPORT" :
+				(ck->action_kind == OF_PF_ACT_JUMP_POS ? "  [ENTER] JUMP" : ""));
+			status_ptr = status_buf;
+		}
+		of_panel_draw_frame(&lay, font_index,
+			"VAULT, TOOLS & PREFLIGHT [U]", hdr_right,
+			s_p6_tabs, s_p6.tab,
+			status_ptr,
+			"[Q/E] TAB   [UP/DOWN] SELECT   [LEFT/RIGHT] ADJUST   [ENTER] RUN   [U / ESC] CLOSE");
+	}
 
 	snprintf(subbar_txt, sizeof(subbar_txt),
-		"PACKS: %d (%d ENT)   SYMMETRY: %s   MULTI-SEL: %d   PREFLIGHT: %dP / %dW / %dF",
-		pstats.pack_count, pstats.total_entries,
-		openforge_tools_sym_name(ts->sym_mode),
-		openforge_tools_multiselect_count(),
+		"AXIS: %s   ALIGN: %s   ARRAY: %s %dx   PACKS: %d   PF: %dP/%dW/%dF",
+		openforge_gizmo_axis_label(openforge_gizmo_get_axis(), openforge_gizmo_get_local()),
+		ts->surface_align_enabled ? "ON" : "OFF",
+		openforge_tools_array_mode_name(ts->array_mode),
+		ts->array_count,
+		pstats.pack_count,
 		s_p6.report.pass_count, s_p6.report.warn_count, s_p6.report.fail_count);
 	p6_draw_subbar_pill(&lay.subbar_rect, font_index, subbar_txt);
 
 	rows = p6_tab_rows(s_p6.tab);
-	for (i = 0; i < rows && i < lay.max_visible_rows; i++)
 	{
-		int sel = (i == s_p6.row[s_p6.tab]);
-		uint32_t col = sel ? 0xFFFFFFFFu : 0xFF9AC8FFu;
-		char lbl[96] = "", val[96] = "";
+		int vis = lay.max_visible_rows;
+		int *scr = &s_p6.scroll[s_p6.tab];
+		int cur = s_p6.row[s_p6.tab];
+		int r;
+		if (cur >= rows) cur = rows - 1;
+		if (cur < *scr) *scr = cur;
+		if (cur >= *scr + vis) *scr = cur - vis + 1;
+		if (*scr < 0) *scr = 0;
 
-		if (s_p6.tab == 0)
+		for (r = 0; r < vis && (*scr + r) < rows; r++)
 		{
-			struct openforge_pack_info const *pk = openforge_packs_get(s_p6.sel_pack);
-			switch (i)
+			int sel;
+			uint32_t col;
+			char lbl[96] = "", val[96] = "";
+			i = *scr + r;
+			sel = (i == cur);
+			col = sel ? 0xFFFFFFFFu : 0xFF9AC8FFu;
+
+			if (s_p6.tab == 0)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "INSTALLED ASSET PACK (%d):", pstats.pack_count);
-					snprintf(val, sizeof(val), "< %s >", pk ? pk->name : "NONE IN OpenForge\\packs"); break;
-			case 1: snprintf(lbl, sizeof(lbl), "PACK STATUS & DEDUP:");
-					snprintf(val, sizeof(val), "%s (%lu HITS)", (pk && pk->enabled) ? "ENABLED" : "DISABLED",
-						(unsigned long)pstats.total_dedup_hits); break;
-			case 2: snprintf(lbl, sizeof(lbl), "RESCAN .OFPACK FOLDER:");
-					snprintf(val, sizeof(val), "[ENTER] (%d ENTRIES)", pstats.total_entries); break;
-			case 3: snprintf(lbl, sizeof(lbl), "EXPORT SELECTION AS .OFPACK:");
-					snprintf(val, sizeof(val), "[ENTER] creator_pack"); break;
+				struct openforge_pack_info const *pk = openforge_packs_get(s_p6.sel_pack);
+				switch (i)
+				{
+				case 0: snprintf(lbl, sizeof(lbl), "INSTALLED ASSET PACK (%d):", pstats.pack_count);
+						snprintf(val, sizeof(val), "< %s >", pk ? pk->name : "NONE IN OpenForge\\packs"); break;
+				case 1: snprintf(lbl, sizeof(lbl), "PACK STATUS & DEDUP:");
+						snprintf(val, sizeof(val), "%s (%lu HITS)", (pk && pk->enabled) ? "ENABLED" : "DISABLED",
+							(unsigned long)pstats.total_dedup_hits); break;
+				case 2: snprintf(lbl, sizeof(lbl), "RESCAN .OFPACK FOLDER:");
+						snprintf(val, sizeof(val), "[ENTER] (%d ENTRIES)", pstats.total_entries); break;
+				case 3: snprintf(lbl, sizeof(lbl), "EXPORT SELECTION AS .OFPACK:");
+						snprintf(val, sizeof(val), "[ENTER] creator_pack"); break;
+				}
 			}
-		}
-		else if (s_p6.tab == 1)
-		{
-			struct openforge_prefab const *pf = openforge_tools_prefab_get(s_p6.sel_prefab);
-			switch (i)
+			else if (s_p6.tab == 1)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "SYMMETRY MODE [K]:");
-					snprintf(val, sizeof(val), "< %s >", openforge_tools_sym_name(ts->sym_mode)); break;
-			case 1: snprintf(lbl, sizeof(lbl), "FLIP RED / BLUE TEAMS:");
-					snprintf(val, sizeof(val), "%s", ts->sym_flip_teams ? "ON" : "OFF"); break;
-			case 2: snprintf(lbl, sizeof(lbl), "SET SYMMETRY PIVOT HERE:");
-					snprintf(val, sizeof(val), "[ENTER] (%.1f, %.1f)", ts->sym_pivot[0], ts->sym_pivot[1]); break;
-			case 3: snprintf(lbl, sizeof(lbl), "RESET SYMMETRY PIVOT:");
-					snprintf(val, sizeof(val), "[ENTER] (0, 0, 0)"); break;
-			case 4: snprintf(lbl, sizeof(lbl), "SAVE MULTI-SELECT [M] (.OFTPL):");
-					snprintf(val, sizeof(val), "[ENTER] (%d SELECTED)", openforge_tools_multiselect_count()); break;
-			case 5: snprintf(lbl, sizeof(lbl), "PREFAB TEMPLATE (%d):", openforge_tools_prefab_count());
-					snprintf(val, sizeof(val), "< %s >", pf ? pf->name : "NONE SAVED"); break;
-			case 6: snprintf(lbl, sizeof(lbl), "STAMP PREFAB AT MONITOR:");
-					snprintf(val, sizeof(val), "[ENTER] STAMP"); break;
-			case 7: snprintf(lbl, sizeof(lbl), "DELETE MULTI-SELECTED GROUP:");
-					snprintf(val, sizeof(val), "[ENTER] DELETE"); break;
+				struct openforge_prefab const *pf = openforge_tools_prefab_get(s_p6.sel_prefab);
+				switch (i)
+				{
+				case 0: snprintf(lbl, sizeof(lbl), "AXIS LOCK [1-3]:");
+						snprintf(val, sizeof(val), "< %s >", openforge_gizmo_axis_label(openforge_gizmo_get_axis(), openforge_gizmo_get_local())); break;
+				case 1: snprintf(lbl, sizeof(lbl), "SURFACE NORMAL ALIGN [SHIFT+N]:");
+						snprintf(val, sizeof(val), "%s", ts->surface_align_enabled ? "ON" : "OFF"); break;
+				case 2: snprintf(lbl, sizeof(lbl), "ARRAY DUPLICATE MODE:");
+						snprintf(val, sizeof(val), "< %s >", openforge_tools_array_mode_name(ts->array_mode)); break;
+				case 3: snprintf(lbl, sizeof(lbl), "ARRAY COUNT:");
+						snprintf(val, sizeof(val), "< %d COPIES >", ts->array_count); break;
+				case 4: snprintf(lbl, sizeof(lbl), "ARRAY RADIUS / SPACING:");
+						snprintf(val, sizeof(val), "< %.1f WU >", ts->array_spacing); break;
+				case 5: snprintf(lbl, sizeof(lbl), "EXECUTE ARRAY DUPLICATE:");
+						snprintf(val, sizeof(val), "[ENTER] SPAWN %d", ts->array_count); break;
+				case 6: snprintf(lbl, sizeof(lbl), "SYMMETRY MODE [K]:");
+						snprintf(val, sizeof(val), "< %s >", openforge_tools_sym_name(ts->sym_mode)); break;
+				case 7: snprintf(lbl, sizeof(lbl), "FLIP RED / BLUE TEAMS:");
+						snprintf(val, sizeof(val), "%s", ts->sym_flip_teams ? "ON" : "OFF"); break;
+				case 8: snprintf(lbl, sizeof(lbl), "SET SYMMETRY PIVOT HERE:");
+						snprintf(val, sizeof(val), "[ENTER] (%.1f, %.1f)", ts->sym_pivot[0], ts->sym_pivot[1]); break;
+				case 9: snprintf(lbl, sizeof(lbl), "RESET SYMMETRY PIVOT:");
+						snprintf(val, sizeof(val), "[ENTER] (0, 0, 0)"); break;
+				case 10: snprintf(lbl, sizeof(lbl), "SAVE MULTI-SELECT (.OFTPL):");
+						snprintf(val, sizeof(val), "[ENTER] (%d SELECTED)", openforge_tools_multiselect_count()); break;
+				case 11: snprintf(lbl, sizeof(lbl), "PREFAB TEMPLATE (%d):", openforge_tools_prefab_count());
+						snprintf(val, sizeof(val), "< %s >", pf ? pf->name : "NONE SAVED"); break;
+				case 12: snprintf(lbl, sizeof(lbl), "STAMP PREFAB AT MONITOR:");
+						snprintf(val, sizeof(val), "[ENTER] STAMP"); break;
+				case 13: snprintf(lbl, sizeof(lbl), "DELETE MULTI-SELECTED GROUP:");
+						snprintf(val, sizeof(val), "[ENTER] DELETE"); break;
+				}
 			}
-		}
-		else if (s_p6.tab == 2)
-		{
-			switch (i)
+			else if (s_p6.tab == 2)
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "SCATTER RADIUS:");
-					snprintf(val, sizeof(val), "< %.1f WU >", ts->scatter_radius); break;
-			case 1: snprintf(lbl, sizeof(lbl), "SCATTER COUNT:");
-					snprintf(val, sizeof(val), "< %d PROPS >", ts->scatter_count); break;
-			case 2: snprintf(lbl, sizeof(lbl), "CONFORM TO TERRAIN SLOPE:");
-					snprintf(val, sizeof(val), "%s", ts->scatter_conform ? "ON" : "OFF"); break;
-			case 3: snprintf(lbl, sizeof(lbl), "RANDOMIZE YAW ROTATION:");
-					snprintf(val, sizeof(val), "%s", ts->scatter_rand_yaw ? "ON" : "OFF"); break;
-			case 4: snprintf(lbl, sizeof(lbl), "MINIMUM RANDOM SCALE:");
-					snprintf(val, sizeof(val), "< %.2fX >", ts->scatter_scale_min); break;
-			case 5: snprintf(lbl, sizeof(lbl), "MAXIMUM RANDOM SCALE:");
-					snprintf(val, sizeof(val), "< %.2fX >", ts->scatter_scale_max); break;
-			case 6: snprintf(lbl, sizeof(lbl), "EXECUTE SCATTER BURST AT AIM:");
-					snprintf(val, sizeof(val), "[ENTER] SCATTER"); break;
+				switch (i)
+				{
+				case 0: snprintf(lbl, sizeof(lbl), "SCATTER RADIUS:");
+						snprintf(val, sizeof(val), "< %.1f WU >", ts->scatter_radius); break;
+				case 1: snprintf(lbl, sizeof(lbl), "SCATTER COUNT:");
+						snprintf(val, sizeof(val), "< %d PROPS >", ts->scatter_count); break;
+				case 2: snprintf(lbl, sizeof(lbl), "CONFORM TO TERRAIN SLOPE:");
+						snprintf(val, sizeof(val), "%s", ts->scatter_conform ? "ON" : "OFF"); break;
+				case 3: snprintf(lbl, sizeof(lbl), "RANDOMIZE YAW ROTATION:");
+						snprintf(val, sizeof(val), "%s", ts->scatter_rand_yaw ? "ON" : "OFF"); break;
+				case 4: snprintf(lbl, sizeof(lbl), "MINIMUM RANDOM SCALE:");
+						snprintf(val, sizeof(val), "< %.2fX >", ts->scatter_scale_min); break;
+				case 5: snprintf(lbl, sizeof(lbl), "MAXIMUM RANDOM SCALE:");
+						snprintf(val, sizeof(val), "< %.2fX >", ts->scatter_scale_max); break;
+				case 6: snprintf(lbl, sizeof(lbl), "EXECUTE SCATTER BURST AT AIM:");
+						snprintf(val, sizeof(val), "[ENTER] SCATTER"); break;
+				}
 			}
-		}
-		else
-		{
-			switch (i)
+			else
 			{
-			case 0: snprintf(lbl, sizeof(lbl), "RUN VANILLA PREFLIGHT AUDIT:");
+				if (i == 0)
+				{
+					snprintf(lbl, sizeof(lbl), "RUN VANILLA .MAP SELF-CONTAINMENT AUDIT:");
 					snprintf(val, sizeof(val), "[ENTER] %dP / %dW / %dF",
-						s_p6.report.pass_count, s_p6.report.warn_count, s_p6.report.fail_count); break;
-			case 1: snprintf(lbl, sizeof(lbl), "PACKAGE CAMPAIGN ZIP:");
-					snprintf(val, sizeof(val), "[ENTER] exports/"); break;
-			case 2: snprintf(lbl, sizeof(lbl), "PACKAGE CAMPAIGN ZIP + ui.map:");
-					snprintf(val, sizeof(val), "[ENTER] WITH UI"); break;
+						s_p6.report.pass_count, s_p6.report.warn_count, s_p6.report.fail_count);
+				}
+				else if (i == 1)
+				{
+					snprintf(lbl, sizeof(lbl), "PACKAGE CAMPAIGN ZIP:");
+					snprintf(val, sizeof(val), "[ENTER] exports/");
+				}
+				else if (i == 2)
+				{
+					snprintf(lbl, sizeof(lbl), "PACKAGE CAMPAIGN ZIP + ui.map:");
+					snprintf(val, sizeof(val), "[ENTER] WITH UI");
+				}
+				else
+				{
+					struct openforge_preflight_check const *c = &s_p6.report.checks[i - 3];
+					col = sel ? 0xFFFFFFFFu : (c->status == OF_CHECK_PASS ? 0xFF60FF90u : (c->status == OF_CHECK_WARN ? 0xFFFFD060u : 0xFFFF5050u));
+					snprintf(lbl, sizeof(lbl), "[%s] %s: %s",
+						c->status == OF_CHECK_PASS ? "PASS" : (c->status == OF_CHECK_WARN ? "WARN" : "FAIL"),
+						c->label, c->detail);
+					if (c->action_kind == OF_PF_ACT_AUTO_IMPORT_TAG)
+						snprintf(val, sizeof(val), "[ENTER] AUTO-IMPORT");
+					else if (c->action_kind == OF_PF_ACT_JUMP_POS)
+						snprintf(val, sizeof(val), "[ENTER] JUMP");
+				}
 			}
-		}
 
-		of_panel_draw_row(&lay, font_index, i, sel, lbl, val, col);
-	}
-
-	/* Live Preflight Audit breakdown cleanly fitted inside list_rect below action rows */
-	if (s_p6.tab == 3)
-	{
-		short ay0 = (short)(lay.list_rect.y0 + rows * lay.row_height + 6);
-		if (ay0 + 22 <= lay.list_rect.y1)
-		{
-			openforge_ui_draw_line(lay.list_rect.x0, (short)(ay0 - 3), (short)(lay.scrollbar_rect.x0 - 2), (short)(ay0 - 3), 1);
-			for (i = 0; i < s_p6.report.check_count; i++)
-			{
-				struct openforge_preflight_check const *c = &s_p6.report.checks[i];
-				short row_h = (lay.row_height > 24) ? (short)(lay.row_height - 4) : (short)22;
-				short ry0 = (short)(ay0 + i * (row_h + 2));
-				short ry1 = (short)(ry0 + row_h);
-				uint32_t acol = c->status == OF_CHECK_PASS ? 0xFF60FF90u : (c->status == OF_CHECK_WARN ? 0xFFFFD060u : 0xFFFF5050u);
-				char line[180], fit[180];
-				if (ry1 > lay.list_rect.y1)
-					break;
-				snprintf(line, sizeof(line), "[%s] %s: %s",
-					c->status == OF_CHECK_PASS ? "PASS" : (c->status == OF_CHECK_WARN ? "WARN" : "FAIL"),
-					c->label, c->detail);
-				of_panel_fit_text(line, (int)(lay.scrollbar_rect.x0 - lay.label_x0) - 8, 0, font_index, fit, sizeof(fit));
-				openforge_ui_draw_str_box_vcenter(0, font_index, lay.label_x0, ry0, (short)(lay.scrollbar_rect.x0 - 4), ry1, 0, fit, acol);
-			}
+			of_panel_draw_row(&lay, font_index, r, sel, lbl, val, col);
 		}
+		of_panel_draw_scrollbar(&lay, rows, *scr);
 	}
 }

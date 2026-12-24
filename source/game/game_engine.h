@@ -316,6 +316,11 @@ struct game_variant_options
 };
 
 typedef char verify_game_variant_options_size[sizeof(struct game_variant_options) == 0x2C ? 1 : -1];
+/* port: OpenCE 1.1.0 / FaberSuite v5.3.0 starting grenade offsets must stay exact */
+typedef char verify_game_variant_options_frag_offset[
+	offsetof(struct game_variant_options, starting_fragmentation_grenades) == 0x27 ? 1 : -1];
+typedef char verify_game_variant_options_plasma_offset[
+	offsetof(struct game_variant_options, starting_plasma_grenades) == 0x28 ? 1 : -1];
 /* (builds before OpenCE's gametypes saved and sent only the first 0x1C bytes) */
 #define GAME_VARIANT_OPTIONS_V1_SIZE 0x1C
 

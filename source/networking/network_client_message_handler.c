@@ -954,15 +954,25 @@ static boolean network_game_client_handle_message_server_machine_rejected(
 }
 
 /* the game settings record as its pieces arrive; it is applied once the last
-piece is in */
+piece is in. Accept both stock OpenCE (0x2C variant_options) and FaberCore
+v5.3.0 extended (0x78 variant_options) settings records. */
 static struct network_game network_game_client_settings_staging;
+static byte network_game_client_settings_staging_raw[HALO_PORT_FABER_NETWORK_GAME_SIZE];
 static long network_game_client_settings_staging_size = 0;
 static long network_game_client_settings_staging_total = 0; /* port: pin a fragmented layout */
+
+/* port: verify stock and FaberCore v5.3.0 tail layouts match */
+typedef char verify_client_network_game_local_data_offset[
+	offsetof(struct network_game, local_data) == HALO_PORT_NETWORK_GAME_LOCAL_DATA_OFFSET ? 1 : -1];
+typedef char verify_client_faber_network_game_tail_size[
+	(HALO_PORT_FABER_NETWORK_GAME_SIZE - HALO_PORT_FABER_NETWORK_GAME_LOCAL_DATA_OFFSET) ==
+	(sizeof(struct network_game) - offsetof(struct network_game, local_data)) ? 1 : -1];
 
 /* port: the record may be incomplete when its connection is disposed. */
 void network_game_client_reset_settings_staging(void)
 {
 	csmemset(&network_game_client_settings_staging, 0, sizeof(network_game_client_settings_staging));
+	csmemset(network_game_client_settings_staging_raw, 0, sizeof(network_game_client_settings_staging_raw));
 	network_game_client_settings_staging_size = 0;
 	network_game_client_settings_staging_total = 0;
 }
@@ -972,8 +982,9 @@ static boolean network_game_client_receive_game_settings_piece(
 	struct message_server_game_settings_update const *piece)
 {
 	boolean result = TRUE;
+	boolean is_faber_size = (piece->total_size == HALO_PORT_FABER_NETWORK_GAME_SIZE);
 
-	if (piece->total_size != sizeof(network_game_client_settings_staging) || /* port: one complete versioned record */
+	if ((piece->total_size != sizeof(network_game_client_settings_staging) && !is_faber_size) || /* port: stock or FaberCore v5.3.0 */
 		!piece->length ||
 		piece->length > sizeof(piece->data) ||
 		piece->offset + piece->length > piece->total_size)
@@ -989,6 +1000,7 @@ static boolean network_game_client_receive_game_settings_piece(
 		{
 			/* port: never retain bytes from the preceding settings record. */
 			csmemset(&network_game_client_settings_staging, 0, sizeof(network_game_client_settings_staging));
+			csmemset(network_game_client_settings_staging_raw, 0, sizeof(network_game_client_settings_staging_raw));
 			network_game_client_settings_staging_total = piece->total_size;
 			network_game_client_settings_staging_size = 0;
 		}
@@ -1001,12 +1013,31 @@ static boolean network_game_client_receive_game_settings_piece(
 		else
 		{
 			csmemcpy(
-				(byte *)&network_game_client_settings_staging + piece->offset,
+				network_game_client_settings_staging_raw + piece->offset,
 				piece->data,
 				piece->length);
 			network_game_client_settings_staging_size += piece->length;
 			if (network_game_client_settings_staging_size == piece->total_size)
 			{
+				if (!is_faber_size)
+				{
+					csmemcpy(
+						&network_game_client_settings_staging,
+						network_game_client_settings_staging_raw,
+						sizeof(network_game_client_settings_staging));
+				}
+				else
+				{
+					/* port: unpack FaberCore v5.3.0 extended settings into stock network_game */
+					csmemcpy(
+						&network_game_client_settings_staging,
+						network_game_client_settings_staging_raw,
+						HALO_PORT_NETWORK_GAME_LOCAL_DATA_OFFSET);
+					csmemcpy(
+						&network_game_client_settings_staging.local_data,
+						network_game_client_settings_staging_raw + HALO_PORT_FABER_NETWORK_GAME_LOCAL_DATA_OFFSET,
+						sizeof(network_game_client_settings_staging) - HALO_PORT_NETWORK_GAME_LOCAL_DATA_OFFSET);
+				}
 				network_game_client_settings_staging_size = 0;
 				/* port: validate the bounded name before any string consumers. */
 				result = memchr(network_game_client_settings_staging.map.name, 0,

@@ -2,6 +2,10 @@ name: Build OpenForge
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
 
 concurrency:
   group: build-openforge-${{ github.ref }}
@@ -39,15 +43,23 @@ jobs:
           python configure.py --release --portable
           ninja windows ocem_verify_test
 
-      - name: Run OCEM self-tests and security regression tests
+      - name: Run version, sync, OCEM self-tests, and regression tests
         shell: pwsh
         run: |
           python -m pip install --quiet pytest
+          python tools/openforge_bump.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/openforge_sync_check.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/network_format.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/package_openforge_release.py --verify
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build\windows\ocem_verify_test.exe --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build\windows\ocem_verify_test_universal.exe --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pytest -q tools/harness/tests/test_openforge_security.py
+          python -m pytest -q tools/harness/tests/test_openforge_security.py tools/harness/tests/test_openforge_tooling.py tools/harness/tests/test_forge_events.py
 
       - name: Package OpenForge release archives
         shell: pwsh
@@ -80,3 +92,10 @@ jobs:
         run: |
           python3 configure.py --release --portable --lto=off --pgo=off
           ninja linux
+
+      - name: Run OpenForge tooling, sync, and asset-free pytest suites
+        run: |
+          python3 tools/openforge_bump.py --check
+          python3 tools/openforge_sync_check.py
+          python3 tools/network_format.py
+          python3 -m pytest -q tools/harness/tests/test_openforge_tooling.py tools/test_cache_file_formats.py tools/test_p2p_tunnel.py tools/test_server_sim.py tools/test_touch_menu.py

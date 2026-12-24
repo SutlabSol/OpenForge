@@ -37,6 +37,7 @@ extern "C" {
 #define OPENFORGE_MAX_NAMED_OBJS       64
 #define OPENFORGE_MAX_CHANNEL_LINKS    64
 #define OPENFORGE_MAX_ZOMBIE_STATIONS  32
+#define OPENFORGE_MAX_SCRIPT_TAG_IMPORTS 32
 
 #define OF_DIFF_EASY      0
 #define OF_DIFF_NORMAL    1
@@ -220,6 +221,7 @@ struct openforge_ai_squad_entry
 	int ambient_sight_disabled;
 	int vehicle_crewed;
 	char crew_vehicle_name[32];
+	char crew_vehicle_source_map[256];
 };
 
 struct openforge_ai_fire_pos
@@ -267,6 +269,8 @@ struct openforge_conv_line_entry
 	int participant_idx;
 	int audio_clip_idx;
 	float delay_sec;
+	char sound_tag_path[256];
+	char sound_source_map[256];
 };
 
 struct openforge_ai_conv_entry
@@ -318,6 +322,19 @@ struct openforge_named_object_entry
 	char name[32];
 	int object_type; /* 0=scenery, 1=biped, 2=vehicle, 3=weapon, 6=machine */
 	float match_pos[3];
+	uint32_t spawn_group_tag;
+	char spawn_tag_path[256];
+	char spawn_source_map[256];
+	char device_group_name[32];
+	float match_yaw;
+};
+
+struct openforge_script_tag_import
+{
+	int active;
+	uint32_t group_tag;
+	char tag_path[256];
+	char source_map[256];
 };
 
 struct openforge_trigger_action
@@ -382,6 +399,7 @@ struct openforge_mission_state
 	struct openforge_trigger_entry triggers[OPENFORGE_MAX_TRIGGERS];
 	struct openforge_dropship_route routes[OPENFORGE_MAX_DROPSHIP_ROUTES];
 	struct of_channel_link links[OPENFORGE_MAX_CHANNEL_LINKS];
+	struct openforge_script_tag_import script_tag_imports[OPENFORGE_MAX_SCRIPT_TAG_IMPORTS];
 };
 
 struct forge_byte_buf;

@@ -235,6 +235,7 @@ void firefight_draw_social_icon(short icon_index, short x, short y, short size, 
 void firefight_draw_edge_gradient_dim(short screen_w, short screen_h, short blade_edge_x, boolean from_left, real progress);
 void firefight_draw_mcc_nameplate(short x0, short y0, short x1, short y1, short nameplate_id, pixel32 armor_accent, real alpha);
 void firefight_draw_player_emblem(short x0, short y0, short size, struct firefight_emblem_info const *emblem, real alpha);
+void firefight_draw_mcc_rank_shield(short x0, short y0, short size, pixel32 accent, real alpha);
 void firefight_stats_get_player_id(long profile_index, char *out_id, size_t id_size);
 void firefight_stats_get_friend_code(long profile_index, char *out_code, size_t code_sz);
 void firefight_stats_get_api_base_url(char *out_base, size_t base_sz);

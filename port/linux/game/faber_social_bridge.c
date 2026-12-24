@@ -985,6 +985,139 @@ void firefight_draw_player_emblem(
 	}
 }
 
+static void bridge_set_px_rgba(unsigned char *rgba, int idx, int r, int g, int b, int a)
+{
+	rgba[idx * 4 + 0] = (unsigned char)PIN(r, 0, 255);
+	rgba[idx * 4 + 1] = (unsigned char)PIN(g, 0, 255);
+	rgba[idx * 4 + 2] = (unsigned char)PIN(b, 0, 255);
+	rgba[idx * 4 + 3] = (unsigned char)PIN(a, 0, 255);
+}
+
+void firefight_draw_mcc_rank_shield(
+	short x0, short y0, short size,
+	pixel32 accent, real alpha)
+{
+	static unsigned char s_shield_rgba[64 * 64 * 4];
+	static unsigned char s_shield_dummy[16];
+	static struct bitmap_data s_shield_bmp;
+	static boolean s_shield_pix_ready = FALSE;
+	static boolean s_shield_bmp_inited = FALSE;
+	static unsigned long s_shield_reg_gen = 0xFFFFFFFFUL;
+	real clamped_a = PIN(alpha, 0.0f, 1.0f);
+
+	(void)accent;
+	if (size <= 4 || clamped_a <= 0.01f)
+		return;
+
+	if (!s_shield_pix_ready)
+	{
+		int py, px;
+		csmemset(s_shield_rgba, 0, sizeof(s_shield_rgba));
+		for (py = 0; py < 64; py++)
+		{
+			real ny = ((real)py + 0.5f) / 32.0f - 1.0f; /* -1 top .. +1 bottom */
+			/* Heraldic MCC shield half-width envelope */
+			real hw_outer;
+			real hw_bevel;
+			real hw_inner;
+			if (ny < -0.84f || ny > 0.90f)
+				continue;
+			if (ny < 0.08f)
+			{
+				hw_outer = 0.78f;
+			}
+			else
+			{
+				real t = (ny - 0.08f) / 0.82f;
+				hw_outer = 0.78f * (1.0f - t * t);
+			}
+			hw_bevel = hw_outer - 0.11f;
+			hw_inner = hw_outer - 0.22f;
+
+			for (px = 0; px < 64; px++)
+			{
+				real nx = ((real)px + 0.5f) / 32.0f - 1.0f;
+				real ax = (nx < 0.0f) ? -nx : nx;
+				int idx = py * 64 + px;
+				boolean in_inner_y = (ny >= -0.64f && ny <= 0.66f);
+				boolean in_bevel_y = (ny >= -0.74f && ny <= 0.78f);
+
+				if (ax > hw_outer)
+					continue;
+
+				if (in_inner_y && ax <= hw_inner)
+				{
+					/* Recessed dark navy/slate shield cavity */
+					real gt = (ny + 0.64f) / 1.30f;
+					int r = (int)(16.0f + gt * 12.0f);
+					int g = (int)(30.0f + gt * 18.0f);
+					int b = (int)(54.0f + gt * 26.0f);
+
+					/* Subtle metallic top diamond star inside cavity */
+					{
+						real sy = ny + 0.28f;
+						real asy = (sy < 0.0f) ? -sy : sy;
+						if (ax + asy <= 0.20f)
+						{
+							r = 248; g = 212; b = 112;
+						}
+						else if (ax + asy <= 0.25f)
+						{
+							r = 168; g = 132; b = 60;
+						}
+					}
+
+					/* Crisp centered chevron bar inside cavity */
+					{
+						real chev_y = ny - (0.28f - ax * 0.62f);
+						real achev = (chev_y < 0.0f) ? -chev_y : chev_y;
+						if (ax <= 0.36f && achev <= 0.095f)
+						{
+							int hi = (chev_y < 0.0f) ? 24 : -18;
+							r = 238 + hi; g = 192 + hi; b = 86 + hi / 2;
+						}
+						else if (ax <= 0.39f && achev <= 0.135f)
+						{
+							r = 130; g = 98; b = 38;
+						}
+					}
+					bridge_set_px_rgba(s_shield_rgba, idx, r, g, b, 255);
+				}
+				else if (in_bevel_y && ax <= hw_bevel)
+				{
+					/* Brushed steel-silver beveled rim with top-left specular */
+					real spec = 0.55f - 0.32f * ny - 0.22f * nx;
+					int lum = (int)(152.0f + spec * 88.0f);
+					if (lum < 96) lum = 96;
+					if (lum > 246) lum = 246;
+					bridge_set_px_rgba(s_shield_rgba, idx, lum, lum + 5, lum + 14, 255);
+				}
+				else
+				{
+					/* Crisp dark metallic outer contour */
+					bridge_set_px_rgba(s_shield_rgba, idx, 22, 30, 44, 240);
+				}
+			}
+		}
+		s_shield_pix_ready = TRUE;
+	}
+
+	if (bridge_ensure_slot_bmp(&s_shield_bmp, s_shield_dummy, &s_shield_bmp_inited, &s_shield_reg_gen,
+		64UL, 64UL, s_shield_rgba))
+	{
+		bridge_draw_bitmap_uv(&s_shield_bmp, x0, y0, (short)(x0 + size), (short)(y0 + size),
+			0.0f, 0.0f, 1.0f, 1.0f, bridge_apply_alpha(0xFFFFFFFFUL, clamped_a));
+		return;
+	}
+
+	/* Software/no-texture fallback */
+	bridge_quad(x0, y0, (short)(x0 + size), (short)(y0 + size), bridge_apply_alpha(0xFFC8D4E4UL, clamped_a));
+	bridge_quad((short)(x0 + 2), (short)(y0 + 2), (short)(x0 + size - 2), (short)(y0 + size - 2),
+		bridge_apply_alpha(0xFF14243EUL, clamped_a));
+	bridge_quad((short)(x0 + size / 3), (short)(y0 + size / 3), (short)(x0 + (size * 2) / 3), (short)(y0 + (size * 2) / 3),
+		bridge_apply_alpha(0xFFEAC054UL, clamped_a));
+}
+
 /* ---------- stats, identity, clan & country bridge */
 
 static char const *const s_bridge_country_codes[FIREFIGHT_NAMEPLATE_FLAG_COUNT] =
@@ -1371,9 +1504,26 @@ void faber_social_draw_remote_profile_modal(void)
 		bridge_modal_widen(wb, NUMBEROF(wb), buf);
 		bridge_modal_draw_text(74, 210, 256.0f, small_font, 0.60f, 2, &lbl_col, wb);
 
-		/* Positive career metrics (zero public K/D) */
+		/* Creator-tool identity metrics on OpenForge; positive career metrics elsewhere */
 		bridge_quad(222, 96, 570, 344, 0xCC061120UL);
 		firefight_draw_social_box(222, 96, 348, 248, FALSE, 0.96f);
+#ifdef OPENFORGE_BUILD
+		bridge_modal_draw_text(232, 562, 118.0f, small_font, 0.68f, 0, &gold_col,
+			L"OPENFORGE CREATOR STUDIO   |   HALOSTATS.CC");
+
+		bridge_modal_draw_text(232, 562, 146.0f, small_font, 0.66f, 0, &white_col,
+			L"WORKSHOP  |  CO-BUILD LOBBIES  |  .OFPACK FILE SHARE");
+
+		snprintf(buf, sizeof(buf), "STUDIO TIME: %ldh %ldm   |   STATUS: %s",
+			hrs, mins, rp->online ? "ONLINE" : "OFFLINE");
+		bridge_modal_widen(wb, NUMBEROF(wb), buf);
+		bridge_modal_draw_text(232, 562, 174.0f, small_font, 0.66f, 0, &green_col, wb);
+
+		bridge_modal_draw_text(232, 562, 206.0f, small_font, 0.64f, 0, &lbl_col,
+			L"NO COMPETITIVE XP OR LEADERBOARDS IN OPENFORGE");
+		bridge_modal_draw_text(232, 562, 236.0f, small_font, 0.62f, 0, &white_col,
+			L"USE DM OR INVITE BELOW TO CO-BUILD CUSTOM MAPS");
+#else
 		snprintf(buf, sizeof(buf), "CAREER XP: %ld   |   ACHIEVEMENTS: %dG (%d UNLOCKED)",
 			rp->mcc_rank.total_xp, (int)rp->achievement_score, (int)rp->achievements_unlocked);
 		bridge_modal_widen(wb, NUMBEROF(wb), buf);
@@ -1395,6 +1545,7 @@ void faber_social_draw_remote_profile_modal(void)
 			rp->weapon_kills[0], rp->weapon_kills[1], rp->weapon_kills[2], rp->weapon_kills[3], rp->weapon_kills[4]);
 		bridge_modal_widen(wb, NUMBEROF(wb), buf);
 		bridge_modal_draw_text(232, 562, 236.0f, small_font, 0.62f, 0, &white_col, wb);
+#endif
 	}
 
 	firefight_draw_social_divider(66, 388, 574, 2, 0.90f);

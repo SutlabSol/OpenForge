@@ -49,7 +49,7 @@ struct network_game_server { struct network_game game; };
 struct transport_address { struct { unsigned long long_words[1]; } address; word address_length, port; };
 #include "../../../port/linux/game/network_preview.h"
 
-static struct { byte flags, kind; unsigned long address; } network_game_client_advertised_versions[1];
+static struct { word version; byte flags, kind; unsigned long address; } network_game_client_advertised_versions[1];
 static struct network_game_client client;
 static struct network_game_server host;
 static struct transport_address from_client = { {{7}}, 4, NETWORK_GAME_CLIENT_PORT };
@@ -109,6 +109,7 @@ int main(int argc, char **argv)
 	ad->has_teams = host.game.variant.universal_variant.teams = TRUE;
 	ad->unknown100 = 50;
 	ad->nonce[0] = 19;
+	network_game_client_advertised_versions->version = 44;
 	network_game_client_advertised_versions->address = 5;
 	network_game_client_advertised_versions->flags = HALO_PORT_ADVERTISED_IN_PROGRESS_FLAG;
 	if (!strcmp(test, "legacy"))
@@ -116,6 +117,17 @@ int main(int argc, char **argv)
 		CHECK(!network_preview_update(ad, 0, 0) && !writes, "44 host was queried");
 		network_game_client_advertised_versions->flags |= HALO_PORT_ADVERTISED_CAPABILITIES_FLAG;
 		CHECK(!network_preview_update(ad, 0, 0) && !writes, "45 host was queried");
+		/* modded hosts use 0x08/0x10 for skulls/skull drops, not capabilities/preview */
+		network_game_client_advertised_versions->version = HALO_PORT_MODDED_VERSION_MARK | 5;
+		network_game_client_advertised_versions->flags = HALO_PORT_ADVERTISED_IN_PROGRESS_FLAG |
+			HALO_PORT_ADVERTISED_CAPABILITIES_FLAG | HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG |
+			HALO_PORT_ADVERTISED_PREVIEW_FLAG;
+		CHECK(!network_preview_update(ad, 0, 0) && !writes, "modded host was queried for preview");
+		/* stock OpenCE 1.1.0 non-modded host with 0x08|0x10 must be allowed */
+		network_game_client_advertised_versions->version = 44;
+		network_game_client_advertised_versions->flags = HALO_PORT_ADVERTISED_IN_PROGRESS_FLAG |
+			HALO_PORT_ADVERTISED_STOCK_CAPABILITIES_FLAG | HALO_PORT_ADVERTISED_PREVIEW_FLAG;
+		CHECK(!network_preview_update(ad, 0, 0) && writes == 1, "stock 0x08|0x10 host was not queried");
 		return 0;
 	}
 	network_game_client_advertised_versions->flags |= HALO_PORT_ADVERTISED_CAPABILITIES_FLAG |

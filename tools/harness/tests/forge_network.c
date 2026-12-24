@@ -1,7 +1,7 @@
 /*
 FORGE_NETWORK.C (test)
 
-Tests distributed Forge wire definitions (113/114), packet formatting (!FXP:),
+Tests distributed Forge wire definitions (170/171), packet formatting (!FXP:),
 Phased client flags, edit permission gating, and per-machine rate limits.
 */
 
@@ -21,8 +21,12 @@ int main(int argc, char **argv)
 
 	CASE("wire")
 	{
-		CHECK(_distributed_message_forge_up == 113, "client->host message ID must be 113");
-		CHECK(_distributed_message_forge_down == 114, "host->client message ID must be 114");
+		CHECK(_distributed_message_forge_up == 170, "client->host message ID must be 170");
+		CHECK(_distributed_message_forge_down == 171, "host->client message ID must be 171");
+		CHECK((_distributed_message_forge_up > 114 && _distributed_message_forge_up < 160) || _distributed_message_forge_up > 163,
+			"forge_up must not collide with OpenCE/FaberCore IDs");
+		CHECK((_distributed_message_forge_down > 114 && _distributed_message_forge_down < 160) || _distributed_message_forge_down > 163,
+			"forge_down must not collide with OpenCE/FaberCore IDs");
 		CHECK(DISTRIBUTED_FORGE_PAYLOAD_SIZE == 64, "payload size must be 64");
 		CHECK(sizeof(struct distributed_forge_message) == 68, "wire struct must be 68 bytes");
 	}

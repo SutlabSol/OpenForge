@@ -6239,6 +6239,35 @@ void network_distributed_handle_message(
 		}
 		return;
 	}
+	/* OpenForge Co-Op Forge packets (170/171) live outside NUMBER_OF_DISTRIBUTED_MESSAGES
+	and clear of FaberCore / OpenCE IDs (94..95, 108..114, 160..163). */
+	if (header.type == _distributed_message_forge_up || header.type == _distributed_message_forge_down)
+	{
+		if (header.count < 1 || size < sizeof(header) + sizeof(struct distributed_forge_message))
+			return;
+		distributed_statistics.received++;
+		if (header.type == _distributed_message_forge_up)
+		{
+			if (!distributed_handling_stream_message || machine_index == NONE ||
+				game_connection() != _game_connection_network_server)
+				return;
+			if (machine_index >= 0 && machine_index < HALO_PORT_MAXIMUM_NETWORK_MACHINES)
+				distributed_round_trips[machine_index].heard = system_milliseconds();
+			if (!distributed_message_epoch_valid(machine_index, &header, size))
+				return;
+			forge_network_handle_up(machine_index, entries);
+		}
+		else
+		{
+			if (network_connection_last_read_was_unreliable() ||
+				game_connection() != _game_connection_network_client)
+				return;
+			if (!distributed_message_epoch_valid(machine_index, &header, size))
+				return;
+			forge_network_handle_down(entries);
+		}
+		return;
+	}
 	/* (entries of a size of their own: their least here, and each read no
 	further than the message's end) */
 	switch (header.type)
@@ -6275,8 +6304,6 @@ void network_distributed_handle_message(
 	case _distributed_message_chat_up:
 	case _distributed_message_chat_down: entry_size = network_chat_line_entry_size(); break;
 	case _distributed_message_chat_config: entry_size = network_chat_config_entry_size(); break;
-	case _distributed_message_forge_up:
-	case _distributed_message_forge_down: entry_size = sizeof(struct distributed_forge_message); break;
 	case _distributed_message_player_inputs: entry_size = sizeof(struct distributed_player_input); break;
 	case _distributed_message_relayed_actions: entry_size = DISTRIBUTED_RELAYED_ACTION_MINIMUM_SIZE; break;
 	case _distributed_message_game_state:
@@ -6308,8 +6335,6 @@ void network_distributed_handle_message(
 	case _distributed_message_chat_up:
 	case _distributed_message_chat_down:
 	case _distributed_message_chat_config:
-	case _distributed_message_forge_up:
-	case _distributed_message_forge_down:
 		if (header.count < 1)
 			return;
 		break;
@@ -6323,8 +6348,7 @@ void network_distributed_handle_message(
 	if ((header.type == _distributed_message_client_ready ||
 			header.type == _distributed_message_client_identity ||
 			header.type == _distributed_message_client_build ||
-			header.type == _distributed_message_hit_reports ||
-			header.type == _distributed_message_forge_up) &&
+			header.type == _distributed_message_hit_reports) &&
 		!distributed_handling_stream_message)
 	{
 		return;
@@ -6342,7 +6366,6 @@ void network_distributed_handle_message(
 	case _distributed_message_coop_skip_vote:
 	case _distributed_message_votekick:
 	case _distributed_message_chat_up:
-	case _distributed_message_forge_up:
 	case _distributed_message_fire_origins:
 		if (machine_index == NONE || game_connection() != _game_connection_network_server)
 			return;
@@ -6432,13 +6455,6 @@ void network_distributed_handle_message(
 		break;
 	case _distributed_message_chat_config:
 		network_chat_handle_config(entries, !network_connection_last_read_was_unreliable());
-		break;
-	case _distributed_message_forge_up:
-		forge_network_handle_up(machine_index, entries);
-		break;
-	case _distributed_message_forge_down:
-		if (!network_connection_last_read_was_unreliable())
-			forge_network_handle_down(entries);
 		break;
 	case _distributed_message_coop_device_groups:
 		network_coop_handle_device_groups(entries, header.count);

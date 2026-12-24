@@ -42,10 +42,13 @@ struct of_events_registry
 	int deleting_guard;
 	int moving_guard;
 	int16_t pending_load_event_idx;
+	int16_t last_loaded_child_idx;
 };
 
 FORGE_HEAP_STATIC(struct of_events_registry, s_ev_reg)
 #define REG (FORGE_HEAP(s_ev_reg))
+
+static of_event_tag_resolve_fn s_ev_tag_resolver = NULL;
 
 /* ---------- Lookup Tables */
 
@@ -57,7 +60,8 @@ static char const *const s_ev_type_names[OF_EV_TYPE_COUNT] = {
 	"DOOR / SWITCH",
 	"OBJECTIVE / NAV",
 	"CUTSCENE / FLOW",
-	"ITEM / VEHICLE"
+	"ITEM / VEHICLE",
+	"AUDIO / FX"
 };
 
 static char const *const s_ev_type_prefixes[OF_EV_TYPE_COUNT] = {
@@ -68,7 +72,8 @@ static char const *const s_ev_type_prefixes[OF_EV_TYPE_COUNT] = {
 	"door",
 	"obj",
 	"cut",
-	"item"
+	"item",
+	"fx"
 };
 
 static char const *const s_ev_type_badges[OF_EV_TYPE_COUNT] = {
@@ -79,7 +84,8 @@ static char const *const s_ev_type_badges[OF_EV_TYPE_COUNT] = {
 	"DOR",
 	"OBJ",
 	"CUT",
-	"ITM"
+	"ITM",
+	"SFX"
 };
 
 static char const *const s_child_role_names[OF_EVC_ROLE_COUNT] = {
@@ -170,6 +176,20 @@ char const *openforge_event_spawn_preset_name(int preset)
 	return "WARTHOG";
 }
 
+static char const *const s_recipe_names[OF_EV_RECIPE_COUNT] = {
+	"PELICAN + WARTHOG",
+	"HOLDOUT DEFENSE",
+	"SWITCH BREACH",
+	"BOSS ARENA"
+};
+
+char const *openforge_event_recipe_name(int recipe_id)
+{
+	if (recipe_id >= 0 && recipe_id < OF_EV_RECIPE_COUNT)
+		return s_recipe_names[recipe_id];
+	return "RECIPE";
+}
+
 static int role_from_tag_path(char const *tag_path)
 {
 	int r;
@@ -197,6 +217,46 @@ void openforge_events_reset(void)
 {
 	memset(&REG, 0, sizeof(REG));
 	REG.pending_load_event_idx = -1;
+	REG.last_loaded_child_idx = -1;
+}
+
+void openforge_events_set_tag_resolver(of_event_tag_resolve_fn fn)
+{
+	s_ev_tag_resolver = fn;
+}
+
+of_event_tag_resolve_fn openforge_events_get_tag_resolver(void)
+{
+	return s_ev_tag_resolver;
+}
+
+int openforge_events_resolve_tag(
+	uint32_t group_tag,
+	char const *const *candidates,
+	int candidate_count,
+	char const *const *keywords,
+	int keyword_count,
+	char *out_tag_path,
+	size_t out_tag_sz,
+	char *out_source_map,
+	size_t out_map_sz,
+	int *out_source_kind)
+{
+	if (out_tag_path && out_tag_sz > 0)
+		out_tag_path[0] = '\0';
+	if (out_source_map && out_map_sz > 0)
+		out_source_map[0] = '\0';
+	if (out_source_kind)
+		*out_source_kind = OF_EV_TAG_SRC_NONE;
+	if (!s_ev_tag_resolver)
+		return 0;
+	return s_ev_tag_resolver(
+		group_tag,
+		candidates, candidate_count,
+		keywords, keyword_count,
+		out_tag_path, out_tag_sz,
+		out_source_map, out_map_sz,
+		out_source_kind);
 }
 
 int openforge_events_count(void)
@@ -470,6 +530,12 @@ static void init_event_defaults(struct of_event_def *ev, int event_idx, int type
 	ev->spawn_preset = OF_EV_SPAWN_WARTHOG;
 	ev->spawn_trigger = 1;
 	ev->respawn_sec = 0;
+
+	ev->chain_extra[0] = -1;
+	ev->chain_extra[1] = -1;
+	ev->audio_fx_kind = OF_EV_AFX_MUSIC_START;
+	ev->shake_preset = OF_EV_SHAKE_MEDIUM;
+	ev->afx_repeat = 0;
 }
 
 static void delete_child_slot(int child_idx, int delete_live)
@@ -643,9 +709,229 @@ void openforge_event_rebuild_default_kit(int event_idx)
 		add_kit_offset_child(event_idx, OF_EVC_TRIGGER_BOX, 0.0f, 0.0f, 0.5f, 0.0f, trig_med);
 		add_kit_offset_child(event_idx, OF_EVC_TARGET_OBJECT, 2.5f, 0.0f, 0.0f, 0.0f, NULL);
 		break;
+	case OF_EV_AUDIO_FX:
+		add_kit_offset_child(event_idx, OF_EVC_TRIGGER_BOX, 0.0f, 0.0f, 0.5f, 0.0f, trig_med);
+		add_kit_offset_child(event_idx, OF_EVC_NAV_FLAG, 0.0f, 0.0f, 1.2f, 0.0f, NULL);
+		break;
 	default:
 		break;
 	}
+}
+
+static int spawn_recipe_ev(
+	int type,
+	float const origin[3],
+	float lx,
+	float ly,
+	float lz,
+	float yaw)
+{
+	float rx, ry, wx, wy, wz;
+	int32_t li;
+	int ev_idx;
+	struct of_event_def *ev;
+	char nb[OPENFORGE_EVENT_NAME_MAX];
+
+	rotate_xy(lx, ly, yaw, &rx, &ry);
+	wx = origin[0] + rx;
+	wy = origin[1] + ry;
+	wz = origin[2] + lz;
+
+	li = forge_3d_spawn_object_at(
+		FORGE_GROUP_EVENT,
+		FORGE_EVENT_MARKER_PATH,
+		1,
+		wx, wy, wz,
+		yaw, 0.0f, 0.0f,
+		0,
+		0);
+	if (li < 0 || li >= g_forge.live_instance_count)
+		return -1;
+	ev_idx = g_forge.live_instances[li].edit_entry_index;
+	ev = openforge_events_get_mut(ev_idx);
+	if (!ev)
+		return -1;
+	ev->type = (uint8_t)type;
+	snprintf(nb, sizeof(nb), "%s01", s_ev_type_prefixes[type % OF_EV_TYPE_COUNT]);
+	openforge_events_make_unique_name(ev_idx, nb, ev->name, sizeof(ev->name));
+	openforge_event_rebuild_default_kit(ev_idx);
+	return ev_idx;
+}
+
+int openforge_events_spawn_recipe(int recipe_id, float const origin[3], float yaw, int ctx_mode)
+{
+	float zero[3] = { 0.0f, 0.0f, 0.0f };
+	float const *orig = origin ? origin : zero;
+	int e0 = -1, e1 = -1, e2 = -1, e3 = -1, e4 = -1;
+	struct of_event_def *d0, *d1, *d2, *d3, *d4;
+	int spawned = 0;
+
+	switch (recipe_id)
+	{
+	case OF_EV_RECIPE_PELICAN_WARTHOG:
+		e0 = spawn_recipe_ev(OF_EV_DROPSHIP, orig, 0.0f, 0.0f, 0.0f, yaw);
+		e1 = spawn_recipe_ev(OF_EV_AI_ENCOUNTER, orig, 14.0f, 0.0f, 0.0f, yaw);
+		e2 = spawn_recipe_ev(OF_EV_OBJECTIVE_NAV, orig, 14.0f, 0.0f, 0.0f, yaw);
+		d0 = openforge_events_get_mut(e0);
+		d1 = openforge_events_get_mut(e1);
+		d2 = openforge_events_get_mut(e2);
+		if (d0)
+		{
+			d0->ship_kind = OF_EV_SHIP_PELICAN;
+			d0->ship_seat_mode = OF_EV_SHIP_SEAT_VEHICLE_DROP;
+			d0->start_trigger = 0;
+			d0->on_complete = OF_EV_ONCOMP_CHAIN_NEXT;
+			d0->chain_next_event = (int16_t)e1;
+			d0->chain_extra[0] = (int16_t)e2;
+			spawned++;
+		}
+		if (d1)
+		{
+			d1->start_trigger = 2;
+			d1->diff_scaling = 1;
+			spawned++;
+		}
+		if (d2)
+		{
+			d2->obj_kind = OF_EV_OBJ_KIND_NAV_ONLY;
+			d2->nav_icon = OF_EV_NAV_ICON_ATTACK;
+			spawned++;
+		}
+		break;
+
+	case OF_EV_RECIPE_HOLDOUT_DEFENSE:
+		e0 = spawn_recipe_ev(OF_EV_TRIGGER_ZONE, orig, 0.0f, 0.0f, 0.0f, yaw);
+		e1 = spawn_recipe_ev(OF_EV_AUDIO_FX, orig, 2.0f, 3.0f, 0.0f, yaw);
+		e2 = spawn_recipe_ev(OF_EV_AI_ENCOUNTER, orig, 12.0f, 0.0f, 0.0f, yaw);
+		e3 = spawn_recipe_ev(OF_EV_AUDIO_FX, orig, 14.0f, 3.0f, 0.0f, yaw);
+		if (ctx_mode != OF_EV_CTX_MP)
+			e4 = spawn_recipe_ev(OF_EV_CUTSCENE_FLOW, orig, 16.0f, 0.0f, 0.0f, yaw);
+		d0 = openforge_events_get_mut(e0);
+		d1 = openforge_events_get_mut(e1);
+		d2 = openforge_events_get_mut(e2);
+		d3 = openforge_events_get_mut(e3);
+		d4 = openforge_events_get_mut(e4);
+		if (d0)
+		{
+			d0->trig_mode = OF_EV_TRIG_ONCE;
+			d0->trig_action = OF_EV_ACT_NEXT_EV;
+			d0->chain_next_event = (int16_t)e2;
+			d0->chain_extra[0] = (int16_t)e1;
+			spawned++;
+		}
+		if (d1)
+		{
+			d1->audio_fx_kind = OF_EV_AFX_MUSIC_START;
+			d1->start_trigger = 2;
+			spawned++;
+		}
+		if (d2)
+		{
+			d2->max_waves = 3;
+			d2->wave_delay_sec = 8;
+			d2->diff_scaling = 1;
+			d2->start_trigger = 2;
+			d2->on_complete = OF_EV_ONCOMP_CHAIN_NEXT;
+			d2->chain_next_event = (int16_t)e3;
+			if (e4 >= 0) d2->chain_extra[0] = (int16_t)e4;
+			spawned++;
+		}
+		if (d3)
+		{
+			d3->audio_fx_kind = OF_EV_AFX_MUSIC_STOP;
+			d3->start_trigger = 2;
+			spawned++;
+		}
+		if (d4)
+		{
+			d4->flow_kind = OF_EV_FLOW_CHECKPOINT;
+			spawned++;
+		}
+		break;
+
+	case OF_EV_RECIPE_SWITCH_BREACH:
+		e0 = spawn_recipe_ev(OF_EV_DOOR_SWITCH, orig, 0.0f, 0.0f, 0.0f, yaw);
+		e1 = spawn_recipe_ev(OF_EV_AUDIO_FX, orig, 2.0f, 2.0f, 0.0f, yaw);
+		e2 = spawn_recipe_ev(OF_EV_AI_ENCOUNTER, orig, 10.0f, 0.0f, 0.0f, yaw);
+		d0 = openforge_events_get_mut(e0);
+		d1 = openforge_events_get_mut(e1);
+		d2 = openforge_events_get_mut(e2);
+		if (d0)
+		{
+			d0->door_action = OF_EV_DOOR_UNLOCK_POWER;
+			d0->door_trigger_mode = OF_EV_DOOR_TRIG_SWITCH;
+			d0->chain_next_event = (int16_t)e2;
+			d0->chain_extra[0] = (int16_t)e1;
+			spawned++;
+		}
+		if (d1)
+		{
+			d1->audio_fx_kind = OF_EV_AFX_CAMERA_SHAKE;
+			d1->shake_preset = OF_EV_SHAKE_MEDIUM;
+			d1->start_trigger = 2;
+			spawned++;
+		}
+		if (d2)
+		{
+			d2->behavior = OF_EV_AI_BEHAVIOR_AMBUSH;
+			d2->start_trigger = 2;
+			d2->diff_scaling = 1;
+			spawned++;
+		}
+		break;
+
+	case OF_EV_RECIPE_BOSS_ARENA:
+	default:
+		e0 = spawn_recipe_ev(OF_EV_TRIGGER_ZONE, orig, 0.0f, 0.0f, 0.0f, yaw);
+		e1 = spawn_recipe_ev(OF_EV_DOOR_SWITCH, orig, -3.0f, 0.0f, 0.0f, yaw);
+		e2 = spawn_recipe_ev(OF_EV_AUDIO_FX, orig, 2.0f, 4.0f, 0.0f, yaw);
+		e3 = spawn_recipe_ev(OF_EV_AI_ENCOUNTER, orig, 12.0f, 0.0f, 0.0f, yaw);
+		e4 = spawn_recipe_ev(OF_EV_AUDIO_FX, orig, 14.0f, 4.0f, 0.0f, yaw);
+		d0 = openforge_events_get_mut(e0);
+		d1 = openforge_events_get_mut(e1);
+		d2 = openforge_events_get_mut(e2);
+		d3 = openforge_events_get_mut(e3);
+		d4 = openforge_events_get_mut(e4);
+		if (d0)
+		{
+			d0->trig_mode = OF_EV_TRIG_ONCE;
+			d0->trig_action = OF_EV_ACT_NEXT_EV;
+			d0->chain_next_event = (int16_t)e3;
+			d0->chain_extra[0] = (int16_t)e2;
+			d0->chain_extra[1] = (int16_t)e1;
+			spawned++;
+		}
+		if (d1)
+		{
+			d1->door_action = OF_EV_DOOR_LOCK;
+			d1->door_trigger_mode = OF_EV_DOOR_TRIG_ZONE;
+			spawned++;
+		}
+		if (d2)
+		{
+			d2->audio_fx_kind = OF_EV_AFX_MUSIC_START;
+			d2->start_trigger = 2;
+			spawned++;
+		}
+		if (d3)
+		{
+			d3->squad_preset = OF_EV_AI_SQUAD_HUNTERS;
+			d3->spawn_count = 2;
+			d3->diff_scaling = 1;
+			d3->start_trigger = 2;
+			d3->on_complete = OF_EV_ONCOMP_DOOR_OPEN;
+			d3->chain_extra[0] = (int16_t)e4;
+			spawned++;
+		}
+		if (d4)
+		{
+			d4->audio_fx_kind = OF_EV_AFX_MUSIC_STOP;
+			d4->start_trigger = 2;
+			spawned++;
+		}
+		break;
+	}
+	return spawned;
 }
 
 int openforge_event_spawned(int32_t live_idx, char const *tag_path)
@@ -781,6 +1067,8 @@ int openforge_event_child_copied(int32_t src_live_idx, int32_t new_live_idx)
 	nc->custom_item_preset = sc->custom_item_preset;
 	nc->fov_deg = sc->fov_deg;
 	nc->hold_ticks = sc->hold_ticks;
+	snprintf(nc->custom_actor_path, sizeof(nc->custom_actor_path), "%s", sc->custom_actor_path);
+	snprintf(nc->custom_actor_source_map, sizeof(nc->custom_actor_source_map), "%s", sc->custom_actor_source_map);
 	nc->live_idx = new_live_idx;
 	dinst->team_designator = (int16_t)sc->event_idx;
 	dinst->edit_entry_index = new_ci;
@@ -858,6 +1146,30 @@ void openforge_event_child_moved(int32_t live_idx)
 	c->yaw = inst->yaw;
 }
 
+void openforge_events_delete_by_index(int idx)
+{
+	int i;
+	if (idx < 0 || idx >= OPENFORGE_MAX_EVENTS || !REG.events[idx].used)
+		return;
+	for (i = 0; i < OPENFORGE_MAX_EVENT_CHILDREN; i++)
+	{
+		if (REG.children[i].used && REG.children[i].event_idx == idx)
+			delete_child_slot(i, 1);
+	}
+	for (i = 0; i < OPENFORGE_MAX_EVENTS; i++)
+	{
+		if (!REG.events[i].used)
+			continue;
+		if (REG.events[i].chain_next_event == idx)
+			REG.events[i].chain_next_event = -1;
+		if (REG.events[i].chain_extra[0] == idx)
+			REG.events[i].chain_extra[0] = -1;
+		if (REG.events[i].chain_extra[1] == idx)
+			REG.events[i].chain_extra[1] = -1;
+	}
+	memset(&REG.events[idx], 0, sizeof(REG.events[idx]));
+}
+
 void openforge_event_deleted(int32_t live_idx)
 {
 	int is_core = 0, idx = -1, i;
@@ -876,8 +1188,14 @@ void openforge_event_deleted(int32_t live_idx)
 		}
 		for (i = 0; i < OPENFORGE_MAX_EVENTS; i++)
 		{
-			if (REG.events[i].used && REG.events[i].chain_next_event == idx)
+			if (!REG.events[i].used)
+				continue;
+			if (REG.events[i].chain_next_event == idx)
 				REG.events[i].chain_next_event = -1;
+			if (REG.events[i].chain_extra[0] == idx)
+				REG.events[i].chain_extra[0] = -1;
+			if (REG.events[i].chain_extra[1] == idx)
+				REG.events[i].chain_extra[1] = -1;
 		}
 		memset(&REG.events[idx], 0, sizeof(REG.events[idx]));
 	}
@@ -998,6 +1316,113 @@ static void draw_dashed_line(float const a[3], float const b[3], int color_id, f
 	}
 }
 
+static void draw_world_arrow(float const from[3], float const to[3], int color_id, float thick)
+{
+	float a[3], b[3];
+	float dx, dy, dz, len, hlen, blen, tip_t, wing, ux, uy, uz, sx, sy;
+	int pass;
+
+	a[0] = from[0]; a[1] = from[1]; a[2] = from[2] + 0.25f;
+	b[0] = to[0];   b[1] = to[1];   b[2] = to[2] + 0.25f;
+	dx = b[0] - a[0]; dy = b[1] - a[1]; dz = b[2] - a[2];
+	len = (float)sqrt((double)(dx * dx + dy * dy + dz * dz));
+	openforge_draw_world_line(a, b, color_id, thick);
+	if (len < 0.35f)
+		return;
+
+	ux = dx / len; uy = dy / len; uz = dz / len;
+	hlen = (float)sqrt((double)(dx * dx + dy * dy));
+	if (hlen > 0.05f)
+	{
+		sx = -dy / hlen;
+		sy = dx / hlen;
+	}
+	else
+	{
+		sx = 1.0f;
+		sy = 0.0f;
+	}
+
+	blen = len * 0.22f;
+	if (blen > 0.70f) blen = 0.70f;
+	if (blen < 0.22f) blen = 0.22f;
+	wing = blen * 0.55f;
+
+	for (pass = 0; pass < (len > 4.0f ? 2 : 1); pass++)
+	{
+		float tip[3], w1[3], w2[3];
+		tip_t = (pass == 0) ? 0.65f : 0.90f;
+		tip[0] = a[0] + dx * tip_t;
+		tip[1] = a[1] + dy * tip_t;
+		tip[2] = a[2] + dz * tip_t;
+		w1[0] = tip[0] - ux * blen + sx * wing;
+		w1[1] = tip[1] - uy * blen + sy * wing;
+		w1[2] = tip[2] - uz * blen;
+		w2[0] = tip[0] - ux * blen - sx * wing;
+		w2[1] = tip[1] - uy * blen - sy * wing;
+		w2[2] = tip[2] - uz * blen;
+		openforge_draw_world_line(tip, w1, color_id, thick);
+		openforge_draw_world_line(tip, w2, color_id, thick);
+	}
+}
+
+static void draw_world_curved_arrow(float const from[3], float const to[3], int color_id, float thick)
+{
+	float a[3], b[3], p0[3], p1[3], dx, dy, dz, len, lift;
+	float ux, uy, uz, hlen, sx, sy, blen, wing;
+	float tip[3], w1[3], w2[3];
+	int seg;
+
+	a[0] = from[0]; a[1] = from[1]; a[2] = from[2] + 0.25f;
+	b[0] = to[0];   b[1] = to[1];   b[2] = to[2] + 0.25f;
+	dx = b[0] - a[0]; dy = b[1] - a[1]; dz = b[2] - a[2];
+	len = (float)sqrt((double)(dx * dx + dy * dy + dz * dz));
+	if (len < 0.35f)
+		return;
+	lift = len * 0.16f;
+	if (lift < 0.5f) lift = 0.5f;
+	if (lift > 5.5f) lift = 5.5f;
+
+	for (seg = 0; seg < 4; seg++)
+	{
+		float t0 = (float)seg * 0.25f;
+		float t1 = (float)(seg + 1) * 0.25f;
+		float h0 = 4.0f * t0 * (1.0f - t0) * lift;
+		float h1 = 4.0f * t1 * (1.0f - t1) * lift;
+		p0[0] = a[0] + dx * t0; p0[1] = a[1] + dy * t0; p0[2] = a[2] + dz * t0 + h0;
+		p1[0] = a[0] + dx * t1; p1[1] = a[1] + dy * t1; p1[2] = a[2] + dz * t1 + h1;
+		openforge_draw_world_line(p0, p1, color_id, thick);
+	}
+
+	/* Tangent vector at t=1.0 for arrowhead orientation */
+	ux = dx; uy = dy; uz = dz - 4.0f * lift;
+	{
+		float tlen = (float)sqrt((double)(ux * ux + uy * uy + uz * uz));
+		if (tlen < 0.001f) tlen = 1.0f;
+		ux /= tlen; uy /= tlen; uz /= tlen;
+	}
+	hlen = (float)sqrt((double)(dx * dx + dy * dy));
+	if (hlen > 0.05f) { sx = -dy / hlen; sy = dx / hlen; }
+	else { sx = 1.0f; sy = 0.0f; }
+
+	blen = len * 0.20f;
+	if (blen > 0.75f) blen = 0.75f;
+	if (blen < 0.24f) blen = 0.24f;
+	wing = blen * 0.55f;
+
+	tip[0] = b[0] - ux * 0.15f;
+	tip[1] = b[1] - uy * 0.15f;
+	tip[2] = b[2] - uz * 0.15f;
+	w1[0] = tip[0] - ux * blen + sx * wing;
+	w1[1] = tip[1] - uy * blen + sy * wing;
+	w1[2] = tip[2] - uz * blen;
+	w2[0] = tip[0] - ux * blen - sx * wing;
+	w2[1] = tip[1] - uy * blen - sy * wing;
+	w2[2] = tip[2] - uz * blen;
+	openforge_draw_world_line(tip, w1, color_id, thick);
+	openforge_draw_world_line(tip, w2, color_id, thick);
+}
+
 void openforge_events_render_3d(void)
 {
 	int i, j;
@@ -1025,12 +1450,97 @@ void openforge_events_render_3d(void)
 		fwd[2] = ev->pos[2] + 0.15f;
 		openforge_draw_world_line(ev->pos, fwd, col, 2.0f);
 
-		/* Chain arrow to next event */
+		/* Directional elevated chain arcs (primary + fan-out slots) */
 		if (ev->chain_next_event >= 0 && ev->chain_next_event < OPENFORGE_MAX_EVENTS &&
 			REG.events[ev->chain_next_event].used)
 		{
 			struct of_event_def const *nxt = &REG.events[ev->chain_next_event];
-			openforge_draw_world_line(ev->pos, nxt->pos, 3 /* purple chain */, 2.2f);
+			draw_world_curved_arrow(ev->pos, nxt->pos, 3 /* purple primary chain */, 2.2f);
+		}
+		if (ev->chain_extra[0] >= 0 && ev->chain_extra[0] < OPENFORGE_MAX_EVENTS &&
+			REG.events[ev->chain_extra[0]].used)
+		{
+			struct of_event_def const *nxt = &REG.events[ev->chain_extra[0]];
+			draw_world_curved_arrow(ev->pos, nxt->pos, 6 /* cyan fan-out */, 1.8f);
+		}
+		if (ev->chain_extra[1] >= 0 && ev->chain_extra[1] < OPENFORGE_MAX_EVENTS &&
+			REG.events[ev->chain_extra[1]].used)
+		{
+			struct of_event_def const *nxt = &REG.events[ev->chain_extra[1]];
+			draw_world_curved_arrow(ev->pos, nxt->pos, 7 /* amber fan-out */, 1.8f);
+		}
+		/* Missing-tag amber warning diamond above event marker */
+		if ((ev->actor_tag_path[0] && tag_loaded('actv', ev->actor_tag_path) == NONE) ||
+			(ev->ship_tag_path[0] && tag_loaded('vehi', ev->ship_tag_path) == NONE) ||
+			(ev->item_tag_path[0] && ev->item_group_tag != 0u && tag_loaded((long)ev->item_group_tag, ev->item_tag_path) == NONE))
+		{
+			float warn_pt[3];
+			warn_pt[0] = top[0]; warn_pt[1] = top[1]; warn_pt[2] = top[2] + 0.45f;
+			openforge_draw_world_diamond(warn_pt, 0.24f, 7 /* amber */);
+		}
+		if (ev->type == OF_EV_DOOR_SWITCH)
+		{
+			float dpos[3];
+			int has_door = 0;
+			if (ev->linked_object_live_idx >= 0 && ev->linked_object_live_idx < g_forge.live_instance_count &&
+				g_forge.live_instances[ev->linked_object_live_idx].active)
+			{
+				dpos[0] = g_forge.live_instances[ev->linked_object_live_idx].x;
+				dpos[1] = g_forge.live_instances[ev->linked_object_live_idx].y;
+				dpos[2] = g_forge.live_instances[ev->linked_object_live_idx].z;
+				has_door = 1;
+			}
+			else
+			{
+				for (j = 0; j < OPENFORGE_MAX_EVENT_CHILDREN; j++)
+				{
+					struct of_event_child const *dc = &REG.children[j];
+					if (dc->used && dc->event_idx == i && dc->role == OF_EVC_TARGET_OBJECT)
+					{
+						dpos[0] = dc->pos[0]; dpos[1] = dc->pos[1]; dpos[2] = dc->pos[2];
+						has_door = 1;
+						break;
+					}
+				}
+			}
+			if (has_door)
+				draw_world_curved_arrow(ev->pos, dpos, 4, 1.9f);
+			else if (openforge_events_pick_nearest_door(ev->pos, 25.0f) < 0)
+			{
+				/* Red warning ring + cross beacon for unlinked door switches */
+				int rs;
+				float rx0, ry0, rx1, ry1;
+				float c0[3], c1[3], xa[3], xb[3], ya[3], yb[3];
+				for (rs = 0; rs < 12; rs++)
+				{
+					float a0 = ((float)rs / 12.0f) * 6.2831853f;
+					float a1 = ((float)(rs + 1) / 12.0f) * 6.2831853f;
+					rx0 = (float)cos((double)a0) * 0.72f; ry0 = (float)sin((double)a0) * 0.72f;
+					rx1 = (float)cos((double)a1) * 0.72f; ry1 = (float)sin((double)a1) * 0.72f;
+					c0[0] = top[0] + rx0; c0[1] = top[1] + ry0; c0[2] = top[2];
+					c1[0] = top[0] + rx1; c1[1] = top[1] + ry1; c1[2] = top[2];
+					openforge_draw_world_line(c0, c1, 1 /* red */, 1.8f);
+				}
+				xa[0] = top[0] - 0.35f; xa[1] = top[1]; xa[2] = top[2] + 0.55f;
+				xb[0] = top[0] + 0.35f; xb[1] = top[1]; xb[2] = top[2] + 0.55f;
+				ya[0] = top[0]; ya[1] = top[1]; ya[2] = top[2] + 0.20f;
+				yb[0] = top[0]; yb[1] = top[1]; yb[2] = top[2] + 0.90f;
+				openforge_draw_world_line(xa, xb, 1 /* red */, 2.2f);
+				openforge_draw_world_line(ya, yb, 1 /* red */, 2.2f);
+			}
+		}
+		else if (ev->type == OF_EV_TRIGGER_ZONE &&
+			(ev->trig_action == OF_EV_ACT_TELEPORT || ev->trig_action == OF_EV_ACT_COOP_GATHER))
+		{
+			for (j = 0; j < OPENFORGE_MAX_EVENT_CHILDREN; j++)
+			{
+				struct of_event_child const *tc = &REG.children[j];
+				if (tc->used && tc->event_idx == i && tc->role == OF_EVC_TELEPORT_DEST)
+				{
+					draw_world_arrow(ev->pos, tc->pos, 6, 1.9f);
+					break;
+				}
+			}
 		}
 	}
 
@@ -1110,7 +1620,7 @@ void openforge_events_render_3d(void)
 				}
 			}
 			if (next_c)
-				openforge_draw_world_line(c->pos, next_c->pos, 6, 1.8f);
+				draw_world_arrow(c->pos, next_c->pos, 6, 1.8f);
 		}
 	}
 }
@@ -1283,6 +1793,88 @@ static void encode_msg_safe(char const *in, char *out, size_t out_sz)
 		out[o++] = ch;
 	}
 	out[o] = '\0';
+}
+
+static void encode_path_safe(char const *in, char *out, size_t out_sz)
+{
+	size_t i, o = 0;
+	if (!out || out_sz == 0)
+		return;
+	if (!in)
+	{
+		out[0] = '\0';
+		return;
+	}
+	for (i = 0; in[i] && o + 1 < out_sz; i++)
+	{
+		char ch = in[i];
+		if (ch == '|' || ch == '\n' || ch == '\r')
+			ch = '_';
+		out[o++] = ch;
+	}
+	out[o] = '\0';
+}
+
+static void format_group4(uint32_t g, char out[5])
+{
+	if (!g)
+	{
+		snprintf(out, 5, "none");
+		return;
+	}
+	out[0] = (char)((g >> 24) & 0xFFu);
+	out[1] = (char)((g >> 16) & 0xFFu);
+	out[2] = (char)((g >> 8) & 0xFFu);
+	out[3] = (char)(g & 0xFFu);
+	out[4] = '\0';
+}
+
+static uint32_t parse_group4(char const *s)
+{
+	if (!s || strlen(s) < 4 || strcmp(s, "none") == 0)
+		return 0u;
+	return ((uint32_t)(uint8_t)s[0] << 24) |
+		((uint32_t)(uint8_t)s[1] << 16) |
+		((uint32_t)(uint8_t)s[2] << 8) |
+		(uint32_t)(uint8_t)s[3];
+}
+
+static int format_evtag_line(
+	char const *tag,
+	int ev_idx,
+	int slot_id,
+	uint32_t group_tag,
+	char const *tag_path,
+	char const *source_map,
+	char *out,
+	size_t out_sz)
+{
+	char grp[5];
+	char safe_path[256];
+	char safe_map[256];
+	if (!tag_path || !tag_path[0])
+		return 0;
+	format_group4(group_tag, grp);
+	encode_path_safe(tag_path, safe_path, sizeof(safe_path));
+	encode_path_safe(source_map ? source_map : "", safe_map, sizeof(safe_map));
+	return snprintf(out, out_sz, "%s|%d|%d|%s|%s|%s\n",
+		tag, ev_idx, slot_id, grp, safe_path, safe_map);
+}
+
+static int format_evchtag_line(
+	char const *tag,
+	struct of_event_child const *c,
+	char *out,
+	size_t out_sz)
+{
+	char safe_path[256];
+	char safe_map[256];
+	if (!c || !c->custom_actor_path[0])
+		return 0;
+	encode_path_safe(c->custom_actor_path, safe_path, sizeof(safe_path));
+	encode_path_safe(c->custom_actor_source_map, safe_map, sizeof(safe_map));
+	return snprintf(out, out_sz, "%s|%d|%s|%s\n",
+		tag, (int)c->event_idx, safe_path, safe_map);
 }
 
 static int format_event_line(char const *tag, int idx, struct of_event_def const *ev, char *out, size_t out_sz)
@@ -1509,13 +2101,190 @@ static void parse_child_fields(char const *payload)
 		c->hold_ticks = (uint16_t)atoi(toks[16]);
 		if (c->hold_ticks == 0) c->hold_ticks = 90;
 	}
+	REG.last_loaded_child_idx = (int16_t)slot;
+}
+
+static int split_pipe_tokens(char *buf, char **toks, int max_toks)
+{
+	int nt = 0;
+	char *p = buf;
+	while (p && nt < max_toks)
+	{
+		char *bar = strchr(p, '|');
+		if (bar)
+		{
+			*bar = '\0';
+			toks[nt++] = p;
+			p = bar + 1;
+		}
+		else
+		{
+			char *nl = strpbrk(p, "\r\n");
+			if (nl) *nl = '\0';
+			toks[nt++] = p;
+			break;
+		}
+	}
+	return nt;
+}
+
+static void parse_evtag_fields(char const *payload)
+{
+	char buf[768];
+	char *toks[8];
+	int nt, ev_idx, slot_id;
+	uint32_t grp;
+	struct of_event_def *ev;
+
+	snprintf(buf, sizeof(buf), "%s", payload);
+	nt = split_pipe_tokens(buf, toks, 8);
+	if (nt < 4)
+		return;
+	ev_idx = atoi(toks[0]);
+	slot_id = atoi(toks[1]);
+	if (ev_idx < 0 || ev_idx >= OPENFORGE_MAX_EVENTS || !REG.events[ev_idx].used)
+		return;
+	ev = &REG.events[ev_idx];
+	grp = parse_group4(toks[2]);
+	switch (slot_id)
+	{
+	case 0:
+		snprintf(ev->actor_tag_path, sizeof(ev->actor_tag_path), "%s", toks[3]);
+		if (nt >= 5) snprintf(ev->actor_source_map, sizeof(ev->actor_source_map), "%s", toks[4]);
+		break;
+	case 1:
+		snprintf(ev->actor_b_tag_path, sizeof(ev->actor_b_tag_path), "%s", toks[3]);
+		if (nt >= 5) snprintf(ev->actor_b_source_map, sizeof(ev->actor_b_source_map), "%s", toks[4]);
+		break;
+	case 2:
+		snprintf(ev->ship_tag_path, sizeof(ev->ship_tag_path), "%s", toks[3]);
+		if (nt >= 5) snprintf(ev->ship_source_map, sizeof(ev->ship_source_map), "%s", toks[4]);
+		break;
+	case 3:
+		snprintf(ev->item_tag_path, sizeof(ev->item_tag_path), "%s", toks[3]);
+		if (nt >= 5) snprintf(ev->item_source_map, sizeof(ev->item_source_map), "%s", toks[4]);
+		ev->item_group_tag = grp;
+		break;
+	default:
+		break;
+	}
+}
+
+static void parse_evchtag_fields(char const *payload)
+{
+	char buf[768];
+	char *toks[6];
+	int nt, ev_idx, ci;
+	struct of_event_child *c;
+
+	snprintf(buf, sizeof(buf), "%s", payload);
+	nt = split_pipe_tokens(buf, toks, 6);
+	if (nt < 2)
+		return;
+	ev_idx = atoi(toks[0]);
+	ci = (int)REG.last_loaded_child_idx;
+	if (ci < 0 || ci >= OPENFORGE_MAX_EVENT_CHILDREN || !REG.children[ci].used)
+		return;
+	c = &REG.children[ci];
+	if (c->event_idx != ev_idx)
+		return;
+	snprintf(c->custom_actor_path, sizeof(c->custom_actor_path), "%s", toks[1]);
+	if (nt >= 3)
+		snprintf(c->custom_actor_source_map, sizeof(c->custom_actor_source_map), "%s", toks[2]);
+}
+
+static int format_evb_line(char const *tag, int ev_idx, struct of_event_def const *ev, char *out, size_t out_sz)
+{
+	if (!ev)
+		return 0;
+	if (!ev->diff_scaling && !ev->crew_mode && !ev->ship_seat_mode && !ev->door_trigger_mode &&
+		!ev->trig_require_all && ev->chain_extra[0] < 0 && ev->chain_extra[1] < 0 &&
+		!ev->audio_fx_kind && ev->shake_preset == OF_EV_SHAKE_MEDIUM && !ev->afx_repeat)
+		return 0;
+	return snprintf(out, out_sz, "%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d\n",
+		tag, ev_idx,
+		(int)ev->diff_scaling, (int)ev->crew_mode,
+		(int)ev->ship_seat_mode, (int)ev->door_trigger_mode,
+		(int)ev->trig_require_all,
+		(int)ev->chain_extra[0], (int)ev->chain_extra[1],
+		(int)ev->audio_fx_kind, (int)ev->shake_preset,
+		(int)ev->afx_repeat);
+}
+
+static void parse_evb_fields(char const *payload)
+{
+	char buf[192];
+	char *toks[14];
+	int nt, ev_idx;
+	struct of_event_def *ev;
+
+	snprintf(buf, sizeof(buf), "%s", payload);
+	nt = split_pipe_tokens(buf, toks, 14);
+	if (nt < 6)
+		return;
+	ev_idx = atoi(toks[0]);
+	if (ev_idx < 0 || ev_idx >= OPENFORGE_MAX_EVENTS || !REG.events[ev_idx].used)
+		return;
+	ev = &REG.events[ev_idx];
+	ev->diff_scaling = (uint8_t)(atoi(toks[1]) != 0);
+	ev->crew_mode = (uint8_t)atoi(toks[2]);
+	ev->ship_seat_mode = (uint8_t)atoi(toks[3]);
+	ev->door_trigger_mode = (uint8_t)atoi(toks[4]);
+	ev->trig_require_all = (uint8_t)(atoi(toks[5]) != 0);
+	if (nt >= 8)
+	{
+		int c1 = atoi(toks[6]), c2 = atoi(toks[7]);
+		ev->chain_extra[0] = (c1 >= 0 && c1 < OPENFORGE_MAX_EVENTS) ? (int16_t)c1 : -1;
+		ev->chain_extra[1] = (c2 >= 0 && c2 < OPENFORGE_MAX_EVENTS) ? (int16_t)c2 : -1;
+	}
+	if (nt >= 11)
+	{
+		ev->audio_fx_kind = (uint8_t)atoi(toks[8]);
+		ev->shake_preset = (uint8_t)atoi(toks[9]);
+		ev->afx_repeat = (uint8_t)(atoi(toks[10]) != 0);
+	}
+}
+
+static void append_line_buf(char *text, unsigned long size, unsigned long *io_pos, char const *line, int len)
+{
+	if (len > 0 && *io_pos + (unsigned long)len + 1 < size)
+	{
+		memcpy(text + *io_pos, line, (size_t)len);
+		*io_pos += (unsigned long)len;
+		text[*io_pos] = '\0';
+	}
+}
+
+static void emit_ev_custom_tags_fp(FILE *fp, char const *tag, int ev_idx, struct of_event_def const *ev, char *line, size_t line_sz)
+{
+	if (format_evtag_line(tag, ev_idx, 0, 'actv', ev->actor_tag_path, ev->actor_source_map, line, line_sz) > 0)
+		fputs(line, fp);
+	if (format_evtag_line(tag, ev_idx, 1, 'actv', ev->actor_b_tag_path, ev->actor_b_source_map, line, line_sz) > 0)
+		fputs(line, fp);
+	if (format_evtag_line(tag, ev_idx, 2, 'vehi', ev->ship_tag_path, ev->ship_source_map, line, line_sz) > 0)
+		fputs(line, fp);
+	if (format_evtag_line(tag, ev_idx, 3, ev->item_group_tag, ev->item_tag_path, ev->item_source_map, line, line_sz) > 0)
+		fputs(line, fp);
+}
+
+static void emit_ev_custom_tags_buf(char *text, unsigned long size, unsigned long *io_pos, char const *tag, int ev_idx, struct of_event_def const *ev, char *line, size_t line_sz)
+{
+	int len;
+	len = format_evtag_line(tag, ev_idx, 0, 'actv', ev->actor_tag_path, ev->actor_source_map, line, line_sz);
+	append_line_buf(text, size, io_pos, line, len);
+	len = format_evtag_line(tag, ev_idx, 1, 'actv', ev->actor_b_tag_path, ev->actor_b_source_map, line, line_sz);
+	append_line_buf(text, size, io_pos, line, len);
+	len = format_evtag_line(tag, ev_idx, 2, 'vehi', ev->ship_tag_path, ev->ship_source_map, line, line_sz);
+	append_line_buf(text, size, io_pos, line, len);
+	len = format_evtag_line(tag, ev_idx, 3, ev->item_group_tag, ev->item_tag_path, ev->item_source_map, line, line_sz);
+	append_line_buf(text, size, io_pos, line, len);
 }
 
 int openforge_events_write_ofproj(void *fp_void)
 {
 	FILE *fp = (FILE *)fp_void;
 	int i, n = 0;
-	char line[512];
+	char line[768];
 	if (!fp)
 		return 0;
 
@@ -1525,6 +2294,9 @@ int openforge_events_write_ofproj(void *fp_void)
 			continue;
 		format_event_line("OF_EVENT", i, &REG.events[i], line, sizeof(line));
 		fputs(line, fp);
+		if (format_evb_line("OF_EVB", i, &REG.events[i], line, sizeof(line)) > 0)
+			fputs(line, fp);
+		emit_ev_custom_tags_fp(fp, "OF_EVTAG", i, &REG.events[i], line, sizeof(line));
 		n++;
 	}
 	for (i = 0; i < OPENFORGE_MAX_EVENT_CHILDREN; i++)
@@ -1533,6 +2305,8 @@ int openforge_events_write_ofproj(void *fp_void)
 			continue;
 		format_child_line("OF_EVCH", &REG.children[i], line, sizeof(line));
 		fputs(line, fp);
+		if (format_evchtag_line("OF_EVCHTAG", &REG.children[i], line, sizeof(line)) > 0)
+			fputs(line, fp);
 	}
 	return n;
 }
@@ -1546,9 +2320,24 @@ int openforge_events_parse_ofproj_line(char const *line)
 		parse_event_fields(line + 9);
 		return 1;
 	}
+	if (strncmp(line, "OF_EVB|", 7) == 0)
+	{
+		parse_evb_fields(line + 7);
+		return 1;
+	}
+	if (strncmp(line, "OF_EVTAG|", 9) == 0)
+	{
+		parse_evtag_fields(line + 9);
+		return 1;
+	}
 	if (strncmp(line, "OF_EVCH|", 8) == 0)
 	{
 		parse_child_fields(line + 8);
+		return 1;
+	}
+	if (strncmp(line, "OF_EVCHTAG|", 11) == 0)
+	{
+		parse_evchtag_fields(line + 11);
 		return 1;
 	}
 	return 0;
@@ -1558,7 +2347,7 @@ int openforge_events_save_lines(char *text, unsigned long size)
 {
 	unsigned long pos = 0;
 	int i;
-	char line[512];
+	char line[768];
 	if (!text || size == 0)
 		return 0;
 	text[0] = '\0';
@@ -1569,12 +2358,10 @@ int openforge_events_save_lines(char *text, unsigned long size)
 		if (!REG.events[i].used)
 			continue;
 		len = format_event_line("EVENT", i, &REG.events[i], line, sizeof(line));
-		if (len > 0 && pos + (unsigned long)len + 1 < size)
-		{
-			memcpy(text + pos, line, (size_t)len);
-			pos += (unsigned long)len;
-			text[pos] = '\0';
-		}
+		append_line_buf(text, size, &pos, line, len);
+		len = format_evb_line("EVB", i, &REG.events[i], line, sizeof(line));
+		append_line_buf(text, size, &pos, line, len);
+		emit_ev_custom_tags_buf(text, size, &pos, "EVTAG", i, &REG.events[i], line, sizeof(line));
 	}
 	for (i = 0; i < OPENFORGE_MAX_EVENT_CHILDREN; i++)
 	{
@@ -1582,12 +2369,9 @@ int openforge_events_save_lines(char *text, unsigned long size)
 		if (!REG.children[i].used)
 			continue;
 		len = format_child_line("EVCH", &REG.children[i], line, sizeof(line));
-		if (len > 0 && pos + (unsigned long)len + 1 < size)
-		{
-			memcpy(text + pos, line, (size_t)len);
-			pos += (unsigned long)len;
-			text[pos] = '\0';
-		}
+		append_line_buf(text, size, &pos, line, len);
+		len = format_evchtag_line("EVCHTAG", &REG.children[i], line, sizeof(line));
+		append_line_buf(text, size, &pos, line, len);
 	}
 	return (int)pos;
 }
@@ -1598,8 +2382,14 @@ void openforge_events_load_line(char const *line)
 		return;
 	if (strncmp(line, "EVENT|", 6) == 0)
 		parse_event_fields(line + 6);
+	else if (strncmp(line, "EVB|", 4) == 0)
+		parse_evb_fields(line + 4);
+	else if (strncmp(line, "EVTAG|", 6) == 0)
+		parse_evtag_fields(line + 6);
 	else if (strncmp(line, "EVCH|", 5) == 0)
 		parse_child_fields(line + 5);
+	else if (strncmp(line, "EVCHTAG|", 8) == 0)
+		parse_evchtag_fields(line + 8);
 }
 
 void openforge_events_rebind_live_after_load(void)

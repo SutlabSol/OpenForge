@@ -87,6 +87,11 @@ int openforge_lightmap_gpu_is_ready(void);
 int openforge_lightmap_last_used_gpu(void);
 double openforge_lightmap_last_bake_ms(void);
 void openforge_lightmap_level_reset(void);
+void openforge_lightmap_clear_test_stash(void);
+int openforge_lightmap_stash_for_test_mode(void);
+int openforge_lightmap_restore_from_test_mode(
+	struct openforge_lightmap_grade const *grade,
+	struct openforge_lightmap_rebake_opts const *rebake_opts);
 int openforge_lightmap_restore_dynamic_normals_live(void);
 int openforge_lightmap_reset_live(void);
 int openforge_lightmap_baked_page_count(void);

@@ -80,6 +80,9 @@ extern unsigned char skulls_effect_no_objects;
 #include "openforge_tag_browser.h"
 #include "openforge_tools.h"
 #include "openforge_preflight.h"
+#include "openforge_outliner.h"
+#include "openforge_gizmo.h"
+#include "openforge_autosave.h"
 #include "openforge_sections.h"
 #include "openforge_debug.h"
 #include "networking/network_game_globals.h"
@@ -4351,9 +4354,9 @@ static int s_history_suppress_delete = 0;
 static int s_history_applying = 0;
 
 /* Transform Gizmo, Grid Snap, Rotation Snap, Alignment Guides, Multi-Select Group Move, Camera Bookmarks, Undo Toast */
-static int s_gizmo_axis = 0; /* 0=FREE, 1=X, 2=Y, 3=Z */
+#define s_gizmo_axis (openforge_gizmo_get_axis())
+#define s_gizmo_local (openforge_gizmo_get_local())
 static int s_gizmo_hover_axis = 0;
-static int s_gizmo_local = 0; /* 0=WORLD, 1=LOCAL */
 static float const s_grid_steps[5] = { 0.0f, 0.1f, 0.25f, 0.5f, 1.0f };
 static int s_grid_idx = 0;
 static float const s_rot_snap_deg[4] = { 0.0f, 15.0f, 45.0f, 90.0f };
@@ -4371,204 +4374,7 @@ static uint32_t s_undo_toast_until_ms = 0;
 static void openforge_set_undo_toast(char const *msg);
 static void forge_compute_live_monitor_camera_pose(real_point3d *out_pos, real_vector3d *out_fwd, real_vector3d *out_up);
 
-int openforge_gizmo_pick_axis_math(
-	float const cam_pos[3],
-	float const cam_fwd[3],
-	float const orig[3],
-	float const basis[3][3],
-	float axis_len,
-	float sin_tol)
-{
-	float fwd[3], flen, best_sin = sin_tol;
-	float r[3], c, odist_fwd, ox, oy, oz, origin_sin;
-	int a, best = 0;
-	if (!cam_pos || !cam_fwd || !orig || !basis || axis_len <= 0.1f || sin_tol <= 0.0f)
-		return 0;
-	flen = sqrtf(cam_fwd[0] * cam_fwd[0] + cam_fwd[1] * cam_fwd[1] + cam_fwd[2] * cam_fwd[2]);
-	if (flen < 1e-5f)
-		return 0;
-	fwd[0] = cam_fwd[0] / flen;
-	fwd[1] = cam_fwd[1] / flen;
-	fwd[2] = cam_fwd[2] / flen;
-
-	r[0] = cam_pos[0] - orig[0];
-	r[1] = cam_pos[1] - orig[1];
-	r[2] = cam_pos[2] - orig[2];
-	c = fwd[0] * r[0] + fwd[1] * r[1] + fwd[2] * r[2];
-	odist_fwd = -c;
-	if (odist_fwd > 0.05f)
-	{
-		ox = r[0] + fwd[0] * odist_fwd;
-		oy = r[1] + fwd[1] * odist_fwd;
-		oz = r[2] + fwd[2] * odist_fwd;
-		origin_sin = sqrtf(ox * ox + oy * oy + oz * oz) / ((odist_fwd > 1.0f) ? odist_fwd : 1.0f);
-		if (origin_sin < sin_tol * 1.25f)
-			return 0; /* Deadzone around object origin so LMB Place clicks are never hijacked */
-	}
-
-	for (a = 0; a < 3; a++)
-	{
-		float d2[3], b, e, f, denom, t, s_raw, s, c1[3], c2[3], dx, dy, dz, dist, ang_sin;
-		d2[0] = basis[a][0]; d2[1] = basis[a][1]; d2[2] = basis[a][2];
-		e = d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2];
-		if (e < 1e-6f) continue;
-		b = fwd[0] * d2[0] + fwd[1] * d2[1] + fwd[2] * d2[2];
-		f = d2[0] * r[0] + d2[1] * r[1] + d2[2] * r[2];
-		denom = e - b * b;
-		if (denom > 1e-5f)
-		{
-			t = (b * f - c * e) / denom;
-			if (t < 0.05f) continue;
-			s_raw = (b * t + f) / e;
-			if (s_raw < 0.25f || s_raw > axis_len + 0.18f) continue;
-			s = s_raw;
-			if (s < 0.28f) s = 0.28f;
-			if (s > axis_len) s = axis_len;
-			t = b * s - c;
-			if (t < 0.05f) continue;
-		}
-		else
-		{
-			s = 0.5f * axis_len;
-			t = b * s - c;
-			if (t < 0.05f) continue;
-		}
-		c1[0] = cam_pos[0] + fwd[0] * t;
-		c1[1] = cam_pos[1] + fwd[1] * t;
-		c1[2] = cam_pos[2] + fwd[2] * t;
-		c2[0] = orig[0] + d2[0] * s;
-		c2[1] = orig[1] + d2[1] * s;
-		c2[2] = orig[2] + d2[2] * s;
-		dx = c1[0] - c2[0]; dy = c1[1] - c2[1]; dz = c1[2] - c2[2];
-		dist = sqrtf(dx * dx + dy * dy + dz * dz);
-		ang_sin = dist / ((t > 1.0f) ? t : 1.0f);
-		if (ang_sin < best_sin)
-		{
-			best_sin = ang_sin;
-			best = a + 1;
-		}
-	}
-	return best;
-}
-
-float openforge_gizmo_snap_angle_rad(float rad, float step_deg)
-{
-	float pi2 = 6.283185307f, step_rad, out;
-	if (step_deg <= 0.001f)
-		return rad;
-	step_rad = step_deg * (3.1415926535f / 180.0f);
-	out = floorf(rad / step_rad + 0.5f) * step_rad;
-	while (out >= 3.1415926535f) out -= pi2;
-	while (out < -3.1415926535f) out += pi2;
-	return out;
-}
-
-int openforge_gizmo_compute_align_snap(
-	float pos[3],
-	float const (*neighbors)[3],
-	int count,
-	float guide_tol,
-	float snap_tol,
-	int out_hit[3],
-	float out_ref[3][3])
-{
-	int ax, i, total = 0;
-	if (!pos || !neighbors || count <= 0)
-	{
-		if (out_hit) { out_hit[0] = 0; out_hit[1] = 0; out_hit[2] = 0; }
-		return 0;
-	}
-	for (ax = 0; ax < 3; ax++)
-	{
-		float best_d = guide_tol;
-		int best_i = -1;
-		if (out_hit) out_hit[ax] = 0;
-		for (i = 0; i < count; i++)
-		{
-			float d = fabsf(pos[ax] - neighbors[i][ax]);
-			if (d <= best_d)
-			{
-				best_d = d;
-				best_i = i;
-			}
-		}
-		if (best_i >= 0)
-		{
-			if (best_d <= snap_tol)
-				pos[ax] = neighbors[best_i][ax];
-			if (out_hit) out_hit[ax] = 1;
-			if (out_ref)
-			{
-				out_ref[ax][0] = neighbors[best_i][0];
-				out_ref[ax][1] = neighbors[best_i][1];
-				out_ref[ax][2] = neighbors[best_i][2];
-			}
-			total++;
-		}
-	}
-	return total;
-}
-
-int openforge_gizmo_run_self_test(void)
-{
-	float cam_pos[3] = { 0.0f, -8.0f, 1.0f };
-	float orig[3] = { 0.0f, 0.0f, 1.0f };
-	float w_basis[3][3] = { {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f} };
-	float fwd_x[3] = { 1.0f, 8.0f, 0.0f };
-	float fwd_z[3] = { 0.0f, 8.0f, 1.0f };
-	float fwd_miss[3] = { 5.0f, 8.0f, 5.0f };
-	float l_basis[3][3] = { {0.70710678f, 0.70710678f, 0.0f}, {-0.70710678f, 0.70710678f, 0.0f}, {0.0f, 0.0f, 1.0f} };
-	float fwd_lx[3] = { 0.70710678f, 8.70710678f, 0.0f };
-	float s1, s2, s3;
-	float neigh[2][3] = { { 10.0f, 4.0f, 2.0f }, { 2.0f, 10.04f, 6.0f } };
-	float p_snap[3] = { 2.05f, 10.0f, 9.0f };
-	float p_guide[3] = { 2.12f, 8.0f, 9.0f };
-	int hit[3] = { 0, 0, 0 };
-	float ref_pts[3][3];
-	int hcnt;
-
-	float fwd_orig[3] = { 0.0f, 8.0f, 0.0f };
-	float cpos_near[3] = { 0.0f, -2.0f, 1.0f };
-	float cpos_mid[3] = { 0.0f, -4.0f, 1.0f };
-	if (openforge_gizmo_pick_axis_math(cam_pos, fwd_x, orig, w_basis, 1.6f, 0.045f) != 1 ||
-		openforge_gizmo_pick_axis_math(cam_pos, fwd_z, orig, w_basis, 1.6f, 0.045f) != 3 ||
-		openforge_gizmo_pick_axis_math(cam_pos, fwd_miss, orig, w_basis, 1.6f, 0.045f) != 0 ||
-		openforge_gizmo_pick_axis_math(cam_pos, fwd_lx, orig, l_basis, 1.6f, 0.045f) != 1 ||
-		openforge_gizmo_pick_axis_math(cpos_near, fwd_orig, orig, w_basis, 1.6f, 0.045f) != 0 ||
-		openforge_gizmo_pick_axis_math(cpos_mid, fwd_orig, orig, w_basis, 1.6f, 0.045f) != 0 ||
-		openforge_gizmo_pick_axis_math(cam_pos, fwd_orig, orig, w_basis, 1.6f, 0.045f) != 0)
-	{
-		fprintf(stderr, "OPENFORGE GIZMO MATH TEST FAIL: ray-to-axis pick mismatch\n");
-		return 0;
-	}
-
-	s1 = openforge_gizmo_snap_angle_rad(0.75f, 45.0f);
-	s2 = openforge_gizmo_snap_angle_rad(-1.55f, 90.0f);
-	s3 = openforge_gizmo_snap_angle_rad(6.30f, 15.0f);
-	if (fabsf(s1 - 0.785398f) > 0.002f || fabsf(s2 + 1.570796f) > 0.002f || fabsf(s3) > 0.002f)
-	{
-		fprintf(stderr, "OPENFORGE GIZMO MATH TEST FAIL: rot snap mismatch (%.4f, %.4f, %.4f)\n", s1, s2, s3);
-		return 0;
-	}
-
-	hcnt = openforge_gizmo_compute_align_snap(p_snap, neigh, 2, 0.15f, 0.08f, hit, ref_pts);
-	if (hcnt != 2 || !hit[0] || !hit[1] || hit[2] ||
-		fabsf(p_snap[0] - 2.0f) > 1e-4f || fabsf(p_snap[1] - 10.04f) > 1e-4f)
-	{
-		fprintf(stderr, "OPENFORGE GIZMO MATH TEST FAIL: align snap mismatch (cnt=%d x=%.3f y=%.3f)\n",
-			hcnt, p_snap[0], p_snap[1]);
-		return 0;
-	}
-	hcnt = openforge_gizmo_compute_align_snap(p_guide, neigh, 2, 0.15f, 0.08f, hit, ref_pts);
-	if (hcnt != 1 || !hit[0] || fabsf(p_guide[0] - 2.12f) > 1e-4f)
-	{
-		fprintf(stderr, "OPENFORGE GIZMO MATH TEST FAIL: guide-only tolerance mismatch\n");
-		return 0;
-	}
-
-	printf("OPENFORGE GIZMO MATH TEST PASS: ray_pick(WLD+LOC)=4/4 rot_snap(15/45/90)=3/3 align_snap(0.08/0.15)=OK\n");
-	return 1;
-}
+/* Note: openforge_gizmo_* pure math & axis-lock state live in port/openforge/src/openforge_gizmo.c */
 
 int32_t forge_3d_spawn_object_at_slot(
 	int32_t forced_live_idx,
@@ -4809,6 +4615,7 @@ int32_t forge_3d_spawn_object_at_slot(
 				inst->object_index,
 				NONE);
 		}
+		openforge_autosave_mark_dirty();
 		return live_idx;
 	}
 	else
@@ -4891,6 +4698,7 @@ int32_t forge_3d_spawn_object_at_slot(
 				inst->object_index,
 				def_idx);
 		}
+		openforge_autosave_mark_dirty();
 		return live_idx;
 	}
 
@@ -4968,6 +4776,7 @@ void forge_3d_move_instance_ext(
 	inst = &g_forge.live_instances[live_idx];
 	if (!inst->active)
 		return;
+	openforge_autosave_mark_dirty();
 
 	inst->x = x;
 	inst->y = y;
@@ -5160,6 +4969,7 @@ void forge_3d_delete_instance(int32_t live_idx, int broadcast_net)
 	inst = &g_forge.live_instances[live_idx];
 	if (!inst->active)
 		return;
+	openforge_autosave_mark_dirty();
 	/* (a map's own volume stays the map's: turned off, not deleted) */
 	if (inst->group_tag == FORGE_GROUP_VOLUME && forge_volume_get(live_idx) &&
 		forge_volume_get(live_idx)->map_index >= 0)
@@ -5510,6 +5320,7 @@ void forge_3d_physics_mode_apply(int32_t live_idx, uint8_t physics_mode)
 	inst = &g_forge.live_instances[live_idx];
 	if (!inst->active)
 		return;
+	openforge_autosave_mark_dirty();
 	if (physics_mode >= NUMBER_OF_FORGE_PHYSICS_MODES)
 		physics_mode = _forge_physics_normal;
 	inst->physics_mode = physics_mode;
@@ -5559,6 +5370,7 @@ void forge_3d_weld_group_apply(int32_t live_idx, uint8_t group_id)
 	inst = &g_forge.live_instances[live_idx];
 	if (!inst->active)
 		return;
+	openforge_autosave_mark_dirty();
 	if (group_id > FORGE_MAX_WELD_GROUPS)
 		group_id = 0;
 	inst->group_id = group_id;
@@ -9442,7 +9254,11 @@ void forge_3d_reset_session_tracking(void)
 	forge_weld_clear_followers();
 	g_forge.nudge_mode_active = 0;
 	g_forge.hold_to_delete_timer = 0.0f;
-	s_gizmo_axis = 0;
+	openforge_gizmo_set_axis(0);
+	openforge_gizmo_set_local(0);
+	openforge_tools_reset();
+	openforge_outliner_reset();
+	openforge_autosave_level_reset();
 	s_gizmo_hover_axis = 0;
 	s_align_hit[0] = 0; s_align_hit[1] = 0; s_align_hit[2] = 0;
 	s_group_anchor_idx = -1;
@@ -9893,7 +9709,8 @@ enum
 {
 	_forge_step_change = 0, /* moved, turned, its properties */
 	_forge_step_place,
-	_forge_step_delete
+	_forge_step_delete,
+	_forge_step_bake_light
 };
 
 struct forge_history_step
@@ -9905,6 +9722,9 @@ struct forge_history_step
 	/* (a placing's `before`: nothing; a delete's `before` & `after`: deleted snapshot) */
 	struct forge_props_snapshot before;
 	struct forge_props_snapshot after;
+	int light_idx;
+	struct openforge_bake_light light_before;
+	struct openforge_bake_light light_after;
 };
 
 static struct forge_history_step s_history[NUMBER_OF_FORGE_HISTORIES][FORGE_HISTORY_STEPS];
@@ -9989,6 +9809,26 @@ static void forge_history_record(struct forge_history_step const *step)
 {
 	forge_history_push(_forge_history_undo, step);
 	s_history_count[_forge_history_redo] = 0;
+}
+
+void openforge_3d_history_record_bake_light(
+	int light_idx,
+	struct openforge_bake_light const *before,
+	struct openforge_bake_light const *after)
+{
+	struct forge_history_step step;
+	if (s_history_applying || light_idx < 0 || light_idx >= OPENFORGE_MAX_BAKE_LIGHTS || !before || !after)
+		return;
+	if (memcmp(before, after, sizeof(*before)) == 0)
+		return;
+	memset(&step, 0, sizeof(step));
+	step.kind = _forge_step_bake_light;
+	step.group = forge_history_next_group_id(1);
+	step.live_idx = -1;
+	step.light_idx = light_idx;
+	step.light_before = *before;
+	step.light_after = *after;
+	forge_history_record(&step);
 }
 
 static void forge_history_forget(int32_t live_idx)
@@ -10204,6 +10044,13 @@ static int forge_history_step_apply(struct forge_history_step *step, int undo)
 	struct forge_live_instance const *was = &step->after.inst;
 	int32_t live_idx = step->live_idx;
 
+	if (step->kind == _forge_step_bake_light)
+	{
+		struct openforge_bake_light const *tgt = undo ? &step->light_before : &step->light_after;
+		openforge_env_restore_bake_light_state(step->light_idx, tgt);
+		return 1;
+	}
+
 	if (step->kind == _forge_step_place && !undo)
 	{
 		int32_t placed;
@@ -10284,8 +10131,16 @@ int forge_3d_history_step(int redo)
 			{
 				forge_history_push(to, &step);
 				last_kind = step.kind;
-				last_moved = step.kind == _forge_step_change && forge_history_moved(&step.before, &step.after);
-				forge_history_short_name(step.after.inst.tag_path, name, sizeof(name));
+				if (step.kind == _forge_step_bake_light)
+				{
+					last_moved = (step.light_before.active && step.light_after.active) ? 1 : 0;
+					snprintf(name, sizeof(name), "Bake Light #%d", step.light_idx + 1);
+				}
+				else
+				{
+					last_moved = step.kind == _forge_step_change && forge_history_moved(&step.before, &step.after);
+					forge_history_short_name(step.after.inst.tag_path, name, sizeof(name));
+				}
 				applied++;
 			}
 		}
@@ -10293,11 +10148,22 @@ int forge_3d_history_step(int redo)
 		if (applied)
 		{
 			char count[16], msg[128];
-			char const *verb = (last_kind == _forge_step_delete)
-				? (redo ? "deleting" : "deleted")
-				: (last_kind == _forge_step_place)
-					? "placing"
-					: (last_moved ? "moving" : "the settings of");
+			char const *verb;
+			if (last_kind == _forge_step_bake_light)
+			{
+				struct forge_history_step const *last_st = &s_history[to][s_history_count[to] - 1];
+				if (!last_st->light_before.active && last_st->light_after.active) verb = "placing";
+				else if (last_st->light_before.active && !last_st->light_after.active) verb = "deleting";
+				else verb = "moving";
+			}
+			else
+			{
+				verb = (last_kind == _forge_step_delete)
+					? (redo ? "deleting" : "deleted")
+					: (last_kind == _forge_step_place)
+						? "placing"
+						: (last_moved ? "moving" : "the settings of");
+			}
 
 			count[0] = 0;
 			if (applied > 1)
@@ -10391,20 +10257,12 @@ struct forge_pending_lock { uint32_t group_tag; float x, y, z; char tag_path[256
 static struct forge_pending_lock s_pending_locks[64];
 static int s_pending_lock_count = 0;
 
-static float s_autosave_accum_s = 0.0f;
-static int s_autosave_slot = 0;
-static int s_rec_slot = -1;
-static char s_rec_map[128] = "";
-static int s_rec_cursor = 0;
-
 static int s_tf_cursor = 0;
 static int s_tf_prefab_sel = 0;
-static int s_ol_tab = 0; /* 0=ALL, 1=PLACED, 2=STOCK, 3=LOCKED, 4=VARIANTS */
-static int s_ol_cursor = 0;
-static int s_ol_scroll = 0;
-static int s_ol_action = 0; /* 0=JUMP/GRAB, 1=LOCK TOGGLE, 2=DELETE */
 static int s_grab_bake_light = -1;
 static float s_grab_light_dist = 5.0f;
+static struct openforge_bake_light s_grab_light_before;
+static int s_grab_light_has_before = 0;
 
 static int s_vt_idx = 0;
 static int s_vt_tab = 0; /* 0=TRAITS, 1=WEAP, 2=VEHI, 3=PHYS, 4=LIGHT */
@@ -11102,96 +10960,7 @@ void openforge_3d_apply_pending_locks(void)
 	s_pending_lock_count = 0;
 }
 
-static int s_autosave_lock_set = 0;
-
-void openforge_autosave_unlock_clean(void)
-{
-	openforge_baker_autosave_set_lock(0, NULL);
-	s_autosave_accum_s = 0.0f;
-	s_autosave_lock_set = 0;
-}
-
-int openforge_autosave_tick(float dt)
-{
-	if (!g_forge_session_enabled || forge_is_main_menu_active() || !global_scenario_try_and_get())
-	{
-		s_autosave_lock_set = 0;
-		return 0;
-	}
-	if (!s_autosave_lock_set && g_forge.active_modal != _forge_modal_autosave_recovery)
-	{
-		char const *mname = g_forge.has_saved_map_once && g_forge.save_map_name[0]
-			? g_forge.save_map_name : forge_get_active_map_name();
-		openforge_baker_autosave_set_lock(1, mname);
-		s_autosave_lock_set = 1;
-	}
-	s_autosave_accum_s += (dt > 0.0f && dt < 1.0f) ? dt : 0.016f;
-	if (s_autosave_accum_s >= 300.0f)
-	{
-		char const *mname = g_forge.has_saved_map_once && g_forge.save_map_name[0]
-			? g_forge.save_map_name : forge_get_active_map_name();
-		s_autosave_accum_s = 0.0f;
-		if (openforge_baker_write_autosave_slot(s_autosave_slot, forge_get_active_map_name(), mname, &g_forge.edit_state))
-		{
-			s_autosave_slot = (s_autosave_slot + 1) % 3;
-			openforge_baker_autosave_set_lock(1, mname);
-			return 1;
-		}
-	}
-	return 0;
-}
-
-int openforge_autosave_check_crash_recovery(void)
-{
-	char lock_map[128];
-	char latest_path[260];
-	char latest_map[128];
-	int latest_slot = -1;
-
-	if (!g_forge_session_enabled || forge_is_main_menu_active())
-		return 0;
-	if (!openforge_baker_autosave_is_dirty_lock(lock_map, sizeof(lock_map)))
-		return 0;
-	if (!openforge_baker_autosave_find_latest(latest_path, sizeof(latest_path), latest_map, sizeof(latest_map), &latest_slot))
-	{
-		openforge_baker_autosave_set_lock(0, NULL);
-		return 0;
-	}
-	{
-		char const *cur_map = forge_get_active_map_name();
-		char const *cur_leaf = cur_map;
-		char const *rec_src = lock_map[0] ? lock_map : latest_map;
-		char const *rec_leaf = rec_src;
-		char const *sl;
-		int match = 0;
-		if (cur_map)
-		{
-			while ((sl = strpbrk(cur_leaf, "\\/")) != NULL)
-				cur_leaf = sl + 1;
-		}
-		if (rec_src)
-		{
-			while ((sl = strpbrk(rec_leaf, "\\/")) != NULL)
-				rec_leaf = sl + 1;
-		}
-		if (cur_map && rec_src && _stricmp(cur_map, rec_src) == 0)
-			match = 1;
-		else if (cur_leaf && cur_leaf[0] && rec_leaf && rec_leaf[0] && _stricmp(cur_leaf, rec_leaf) == 0)
-			match = 1;
-		else if (g_forge.has_saved_map_once && g_forge.save_map_name[0] && rec_leaf && _stricmp(g_forge.save_map_name, rec_leaf) == 0)
-			match = 1;
-		if (!match)
-		{
-			openforge_baker_autosave_set_lock(0, NULL);
-			return 0;
-		}
-	}
-	s_rec_slot = latest_slot;
-	snprintf(s_rec_map, sizeof(s_rec_map), "%s", latest_map[0] ? latest_map : lock_map);
-	s_rec_cursor = 0;
-	g_forge.active_modal = _forge_modal_autosave_recovery;
-	return 1;
-}
+/* Note: openforge_autosave_* live in port/openforge/src/openforge_autosave.c */
 
 static void draw_world_wire_box(float const bmin[3], float const bmax[3], int color_id, float thick)
 {
@@ -11262,6 +11031,33 @@ void openforge_3d_render_world_overlay(void)
 		{
 			if (s_align_hit[a])
 				openforge_draw_world_line(s_align_seg_a[a], s_align_seg_b[a], (a == 2) ? 6 : 4, 1.4f);
+		}
+	}
+	else if (s_grab_bake_light >= 0)
+	{
+		float orig[3];
+		if (openforge_env_bake_light_info(s_grab_bake_light, orig, NULL, NULL, NULL))
+		{
+			int a;
+			static int const s_ax_cols[3] = { 1, 5, 2 };
+			static float const s_ax_dirs[3][3] = {
+				{ 1.0f, 0.0f, 0.0f },
+				{ 0.0f, 1.0f, 0.0f },
+				{ 0.0f, 0.0f, 1.0f }
+			};
+			for (a = 0; a < 3; a++)
+			{
+				float tip[3];
+				int locked = (s_gizmo_axis == a + 1);
+				float thick = locked ? 3.2f : 1.75f;
+				float dsz = locked ? 0.18f : 0.11f;
+				int col = locked ? 0 : s_ax_cols[a];
+				tip[0] = orig[0] + s_ax_dirs[a][0] * 1.6f;
+				tip[1] = orig[1] + s_ax_dirs[a][1] * 1.6f;
+				tip[2] = orig[2] + s_ax_dirs[a][2] * 1.6f;
+				openforge_draw_world_line(orig, tip, col, thick);
+				openforge_draw_world_diamond(tip, dsz, col);
+			}
 		}
 	}
 
@@ -11341,6 +11137,19 @@ void openforge_3d_render_world_overlay(void)
 			draw_world_wire_box(bmin, bmax, 5, 1.5f);
 		}
 	}
+
+	/* 4. Array Duplicate Cyan Wireframe Ghost Preview */
+	{
+		struct openforge_tools_state const *ts = openforge_tools_get();
+		int32_t arr_idx = (g_forge.grabbed_live_index >= 0) ? g_forge.grabbed_live_index : g_forge.hovered_live_index;
+		if (ts->array_mode != OF_ARRAY_OFF && arr_idx >= 0 && arr_idx < g_forge.live_instance_count &&
+			g_forge.live_instances[arr_idx].active)
+		{
+			struct forge_live_instance const *ai = &g_forge.live_instances[arr_idx];
+			if (ai->group_tag != FORGE_GROUP_EVENT && ai->group_tag != FORGE_GROUP_EVENT_CHILD)
+				openforge_gizmo_draw_array_preview(ai->x, ai->y, ai->z, ai->yaw, ai->pitch, ai->roll);
+		}
+	}
 }
 
 static void forge_transform_modal_input(int up, int down, int left, int right, int enter, int back)
@@ -11358,9 +11167,9 @@ static void forge_transform_modal_input(int up, int down, int left, int right, i
 	if (!left && !right && !enter) return;
 
 	if (s_tf_cursor == 0 && (left || right || enter))
-		s_gizmo_axis = (s_gizmo_axis + 4 + (left ? -1 : 1)) % 4;
+		openforge_gizmo_set_axis((s_gizmo_axis + 4 + (left ? -1 : 1)) % 4);
 	else if (s_tf_cursor == 1 && (left || right || enter))
-		s_gizmo_local = !s_gizmo_local;
+		openforge_gizmo_set_local(!s_gizmo_local);
 	else if (s_tf_cursor == 2 && (left || right || enter))
 		s_grid_idx = (s_grid_idx + 5 + (left ? -1 : 1)) % 5;
 	else if (s_tf_cursor == 3 && (left || right || enter))
@@ -11457,177 +11266,8 @@ static void forge_transform_modal_draw(short wx0, short wy0, short wx1, short wy
 	of_panel_draw_scrollbar(&lay, total, s_tf_scroll);
 }
 
-static int ol_collect_items(int tab, int32_t *out_ids, int max_ids)
-{
-	int32_t i;
-	int n = 0;
-	if (tab == 4)
-		return openforge_variants_count();
-	for (i = 0; i < g_forge.live_instance_count && n < max_ids; i++)
-	{
-		struct forge_live_instance const *inst = &g_forge.live_instances[i];
-		if (!inst->active) continue;
-		if (tab == 1 && inst->is_default_scenario_object) continue;
-		if (tab == 2 && !inst->is_default_scenario_object) continue;
-		if (tab == 3 && !inst->locked) continue;
-		out_ids[n++] = i;
-	}
-	return n;
-}
-
-static void forge_outliner_modal_input(int up, int down, int left, int right, int tab_prev, int tab_next, int enter, int back)
-{
-	int32_t ids[512];
-	int cnt;
-	if (back)
-	{
-		g_forge.active_modal = _forge_modal_none;
-		return;
-	}
-	if (tab_prev) { s_ol_tab = (s_ol_tab + 4) % 5; s_ol_cursor = 0; s_ol_scroll = 0; }
-	if (tab_next) { s_ol_tab = (s_ol_tab + 1) % 5; s_ol_cursor = 0; s_ol_scroll = 0; }
-	cnt = ol_collect_items(s_ol_tab, ids, 512);
-	if (cnt <= 0)
-	{
-		s_ol_cursor = 0;
-		s_ol_scroll = 0;
-		return;
-	}
-	if (s_ol_cursor >= cnt) s_ol_cursor = cnt - 1;
-	if (up) s_ol_cursor = (s_ol_cursor + cnt - 1) % cnt;
-	if (down) s_ol_cursor = (s_ol_cursor + 1) % cnt;
-	if (left) s_ol_action = (s_ol_action + 2) % 3;
-	if (right) s_ol_action = (s_ol_action + 1) % 3;
-
-	if (enter)
-	{
-		if (s_ol_tab == 4)
-		{
-			openforge_variant_tuner_open(s_ol_cursor);
-		}
-		else
-		{
-			int32_t target = ids[s_ol_cursor];
-			struct forge_live_instance const *inst = &g_forge.live_instances[target];
-			if (s_ol_action == 0)
-			{
-				openforge_3d_camera_jump_to(inst->x - 3.0f, inst->y - 3.0f, inst->z + 1.8f, 0.785f, -0.35f);
-				g_forge.active_modal = _forge_modal_none;
-				forge_set_status("Jumped to '%s'", inst->tag_path);
-			}
-			else if (s_ol_action == 1)
-			{
-				openforge_3d_set_locked(target, !inst->locked, 1);
-			}
-			else if (s_ol_action == 2)
-			{
-				forge_3d_delete_instance(target, 1);
-			}
-		}
-	}
-}
-
-static void forge_outliner_modal_draw(short wx0, short wy0, short wx1, short wy1, long font_index)
-{
-	static char const *const s_ol_tabs[5] = { "ALL", "PLACED", "STOCK", "LOCKED", "VARIANTS" };
-	static char const *const s_ol_acts[3] = { "JUMP TO", "LOCK/UNLOCK", "DELETE" };
-	struct of_panel_layout lay;
-	int32_t ids[512];
-	int cnt, vis, r;
-	char sub[128];
-
-	of_panel_compute_layout(wx0, wy0, wx1, wy1, OF_PANEL_CENTER_BROWSER, 5, 0, 1, &lay);
-	cnt = ol_collect_items(s_ol_tab, ids, 512);
-	snprintf(sub, sizeof(sub), "ACTION: %s  (%d ITEMS)", s_ol_tab == 4 ? "OPEN VARIANT TUNER" : s_ol_acts[s_ol_action], cnt);
-	of_panel_draw_frame(&lay, font_index, "SCENE OUTLINER [O]", NULL, s_ol_tabs, s_ol_tab,
-		NULL, "[Up/Dn] Select   [Left/Right] Action   [Enter] Apply   [Q/E] Tab");
-	openforge_ui_draw_str_box(0, font_index, (short)(lay.subbar_rect.x0 + 8), lay.subbar_rect.y0,
-		(short)(lay.subbar_rect.x1 - 8), lay.subbar_rect.y1, 0, sub, 0xFFFFD060u);
-
-	vis = lay.max_visible_rows;
-	if (s_ol_cursor < s_ol_scroll) s_ol_scroll = s_ol_cursor;
-	if (s_ol_cursor >= s_ol_scroll + vis) s_ol_scroll = s_ol_cursor - vis + 1;
-	if (s_ol_scroll < 0) s_ol_scroll = 0;
-
-	for (r = 0; r < vis && s_ol_scroll + r < cnt; r++)
-	{
-		int idx = s_ol_scroll + r;
-		int sel = (idx == s_ol_cursor);
-		char left_txt[96], right_txt[48];
-
-		if (s_ol_tab == 4)
-		{
-			struct openforge_variant_entry const *ve = openforge_variants_get(idx);
-			snprintf(left_txt, sizeof(left_txt), "%s", ve ? ve->name : "variant");
-			snprintf(right_txt, sizeof(right_txt), "x%.2f  DMG %.1f", ve ? ve->scale : 1.0f, ve ? ve->damage_mult : 1.0f);
-		}
-		else
-		{
-			struct forge_live_instance const *inst = &g_forge.live_instances[ids[idx]];
-			char short_n[64], badge[24];
-			badge[0] = '\0';
-			if (inst->locked)
-				snprintf(badge, sizeof(badge), "[LOCK] ");
-			else if (inst->net_grab_owner == OF_GRAB_OWNER_HOST && ids[idx] != g_forge.grabbed_live_index)
-				snprintf(badge, sizeof(badge), "[HOST] ");
-			else if (OF_GRAB_OWNER_IS_CLIENT(inst->net_grab_owner) && ids[idx] != g_forge.grabbed_live_index)
-				snprintf(badge, sizeof(badge), "[HELD #%d] ", OF_GRAB_OWNER_CLIENT_IDX(inst->net_grab_owner));
-			forge_history_short_name(inst->tag_path, short_n, sizeof(short_n));
-			snprintf(left_txt, sizeof(left_txt), "%s%s", badge, short_n);
-			snprintf(right_txt, sizeof(right_txt), "(%.0f, %.0f, %.0f)", inst->x, inst->y, inst->z);
-		}
-		of_panel_draw_row(&lay, font_index, r, sel, left_txt, right_txt, sel ? 0xFFFFD060u : 0xFF9CD4FFu);
-	}
-	of_panel_draw_scrollbar(&lay, cnt, s_ol_scroll);
-}
-
-static void forge_recovery_modal_input(int up, int down, int enter, int back)
-{
-	if (up || down) s_rec_cursor = !s_rec_cursor;
-	if (back)
-	{
-		openforge_autosave_unlock_clean();
-		g_forge.active_modal = _forge_modal_none;
-		return;
-	}
-	if (enter)
-	{
-		if (s_rec_cursor == 0 && s_rec_slot >= 0)
-		{
-			char map_out[128];
-			if (openforge_baker_load_autosave_slot(s_rec_slot, map_out, sizeof(map_out)))
-				forge_set_status("Recovered unsaved Forge autosave (slot %d: %s)", s_rec_slot, map_out);
-			else
-				forge_set_status("Failed to read autosave slot %d", s_rec_slot);
-		}
-		else
-		{
-			forge_set_status("Discarded dirty autosave lock");
-		}
-		openforge_baker_autosave_set_lock(1, forge_get_active_map_name());
-		g_forge.active_modal = _forge_modal_none;
-	}
-}
-
-static void forge_recovery_modal_draw(short wx0, short wy0, short wx1, short wy1, long font_index)
-{
-	static char const *const s_rec_tabs[1] = { "AUTOSAVE" };
-	struct of_panel_layout lay;
-	char msg[160];
-
-	of_panel_compute_layout(wx0, wy0, wx1, wy1, OF_PANEL_CENTER_BROWSER, 1, 0, 1, &lay);
-	of_panel_draw_frame(&lay, font_index, "RECOVER UNSAVED SESSION?", NULL, s_rec_tabs, 0,
-		NULL, "[Up/Dn] Choose   [Enter] Confirm   [Esc] Discard");
-	snprintf(msg, sizeof(msg), "Previous session ended without closing cleanly (slot %d: %s)",
-		s_rec_slot, s_rec_map[0] ? s_rec_map : "unnamed");
-	openforge_ui_draw_str_box(0, font_index, (short)(lay.subbar_rect.x0 + 8), lay.subbar_rect.y0,
-		(short)(lay.subbar_rect.x1 - 8), lay.subbar_rect.y1, 0, msg, 0xFFFFD060u);
-
-	of_panel_draw_row(&lay, font_index, 0, s_rec_cursor == 0,
-		"RESTORE LATEST AUTOSAVE (.ofproj studio state & placed objects)", "RECOVER", 0xFF24FF54u);
-	of_panel_draw_row(&lay, font_index, 1, s_rec_cursor == 1,
-		"DISCARD & START FRESH", "DISCARD", 0xFFFF8888u);
-}
+/* Note: Object Outliner & Tags [O] lives in openforge_outliner.c;
+   Crash Recovery Autosave modal lives in openforge_autosave.c. */
 
 static float s_map_settings_hold_fraction;
 #define FORGE_MAP_SETTINGS_HOLD_SHOW_MS 120u
@@ -12324,10 +11964,13 @@ void forge_3d_update(float dt)
 			}
 		}
 		if (cur_o_mod && !prev_o_mod && !ctrl_d && !alt_d &&
-			(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_outliner))
+			(g_forge.active_modal == _forge_modal_none ||
+			 (g_forge.active_modal == _forge_modal_outliner && !openforge_outliner_is_searching())))
 		{
-			g_forge.active_modal = (g_forge.active_modal == _forge_modal_outliner)
-				? _forge_modal_none : _forge_modal_outliner;
+			if (g_forge.active_modal == _forge_modal_outliner)
+				g_forge.active_modal = _forge_modal_none;
+			else
+				openforge_outliner_open();
 		}
 		if (cur_i_coop && !prev_i_coop && !ctrl_d && !alt_d && !shift_d &&
 			!forge_chat_typing() && !console_is_active() &&
@@ -12402,13 +12045,13 @@ void forge_3d_update(float dt)
 				if (s_gizmo_hover_axis > 0 && cur_lmb && !prev_lmb)
 				{
 					static char const *const s_ax_lbl[4] = { "FREE", "X (RED)", "Y (GREEN)", "Z (BLUE)" };
-					s_gizmo_axis = (s_gizmo_axis == s_gizmo_hover_axis) ? 0 : s_gizmo_hover_axis;
+					openforge_gizmo_set_axis((s_gizmo_axis == s_gizmo_hover_axis) ? 0 : s_gizmo_hover_axis);
 					forge_set_status("Gizmo Handle Pick -> %s", s_ax_lbl[s_gizmo_axis]);
 					prev_lmb = 1;
 				}
 				if (cur_v_key && !prev_v_key && shift_d && !alt_d)
 				{
-					s_gizmo_local = !s_gizmo_local;
+					openforge_gizmo_set_local(!s_gizmo_local);
 					forge_set_status("Gizmo Frame: %s", s_gizmo_local ? "LOCAL" : "WORLD");
 				}
 			}
@@ -12451,12 +12094,18 @@ void forge_3d_update(float dt)
 				int cur_nk = (GetAsyncKeyState('0' + knum) & 0x8000) != 0;
 				if (cur_nk && !prev_num[knum])
 				{
-					if (g_forge.grabbed_live_index >= 0)
+					if (g_forge.grabbed_live_index >= 0 || s_grab_bake_light >= 0)
 					{
-						if (knum == 1) { s_gizmo_axis = (s_gizmo_axis == 1) ? 0 : 1; forge_set_status("Axis Lock: %s", s_gizmo_axis == 1 ? "X (RED)" : "FREE"); }
-						else if (knum == 2) { s_gizmo_axis = (s_gizmo_axis == 2) ? 0 : 2; forge_set_status("Axis Lock: %s", s_gizmo_axis == 2 ? "Y (GREEN)" : "FREE"); }
-						else if (knum == 3) { s_gizmo_axis = (s_gizmo_axis == 3) ? 0 : 3; forge_set_status("Axis Lock: %s", s_gizmo_axis == 3 ? "Z (BLUE)" : "FREE"); }
-						else if (knum == 0 || knum == 4) { s_gizmo_axis = 0; forge_set_status("Axis Lock: FREE"); }
+						if (knum >= 1 && knum <= 3)
+						{
+							openforge_gizmo_cycle_axis_key(knum);
+							forge_set_status("Axis Lock: %s", openforge_gizmo_axis_label(s_gizmo_axis, s_gizmo_local));
+						}
+						else if (knum == 0 || knum == 4)
+						{
+							openforge_gizmo_set_axis(0);
+							forge_set_status("Axis Lock: FREE");
+						}
 					}
 					else if (knum >= 1 && knum <= 9 && openforge_tools_prefab_ghost_index() < 0)
 					{
@@ -12838,9 +12487,18 @@ void forge_3d_update(float dt)
 				 s_grab_bake_light >= 0)
 		{
 			int released_idx = s_grab_bake_light;
-			forge_set_status("Placed Bake Light #%d", released_idx + 1);
 			s_grab_bake_light = -1;
-			openforge_env_on_bake_light_moved(released_idx);
+			if (s_grab_light_has_before)
+			{
+				openforge_env_restore_bake_light_state(released_idx, &s_grab_light_before);
+				s_grab_light_has_before = 0;
+				forge_set_status("Cancelled Bake Light #%d move", released_idx + 1);
+			}
+			else
+			{
+				openforge_env_on_bake_light_moved(released_idx);
+				forge_set_status("Placed Bake Light #%d", released_idx + 1);
+			}
 		}
 		else if (cur_esc && !prev_esc &&
 				 modal_before_hotkeys == _forge_modal_none &&
@@ -13172,18 +12830,78 @@ void forge_3d_update(float dt)
 	}
 	if (g_forge.active_modal == _forge_modal_outliner)
 	{
-		int ol_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
-		forge_outliner_modal_input(
-			cur_up && !prev_up, cur_down && !prev_down, cur_left && !prev_left, cur_right && !prev_right,
-			studio_tab_prev, studio_tab_next, cur_enter && !prev_enter, ol_back);
+		static int s_ol_prev_key[256];
+		int ol_searching_now = openforge_outliner_is_searching();
+		int ol_back = ol_searching_now
+			? (studio_esc_edge || s_pointer_input.back)
+			: ((cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back);
+		int ol_f = (GetAsyncKeyState('F') & 0x8000) != 0;
+		int ol_s = (GetAsyncKeyState('S') & 0x8000) != 0;
+		int ol_p = (GetAsyncKeyState('P') & 0x8000) != 0;
+		int ol_l = (GetAsyncKeyState('L') & 0x8000) != 0;
+		int ol_v = (GetAsyncKeyState('V') & 0x8000) != 0;
+		if (ol_searching_now)
+		{
+			int shift_k = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+			int vk;
+			for (vk = 'A'; vk <= 'Z'; vk++)
+			{
+				int dn = (GetAsyncKeyState(vk) & 0x8000) != 0;
+				if (dn && !s_ol_prev_key[vk])
+					openforge_outliner_handle_char((char)(shift_k ? vk : (vk - 'A' + 'a')));
+				s_ol_prev_key[vk] = dn;
+			}
+			for (vk = '0'; vk <= '9'; vk++)
+			{
+				int dn = (GetAsyncKeyState(vk) & 0x8000) != 0;
+				if (dn && !s_ol_prev_key[vk])
+					openforge_outliner_handle_char((char)vk);
+				s_ol_prev_key[vk] = dn;
+			}
+			{
+				int mdn = (GetAsyncKeyState(VK_OEM_MINUS) & 0x8000) != 0;
+				int sdn = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+				int bdn = (GetAsyncKeyState(VK_BACK) & 0x8000) != 0;
+				int pdn = (GetAsyncKeyState(0xBE) & 0x8000) != 0;
+				if (mdn && !s_ol_prev_key[VK_OEM_MINUS]) openforge_outliner_handle_char(shift_k ? '_' : '-');
+				if (sdn && !s_ol_prev_key[VK_SPACE]) openforge_outliner_handle_char(' ');
+				if (bdn && !s_ol_prev_key[VK_BACK]) openforge_outliner_handle_char('\b');
+				if (pdn && !s_ol_prev_key[0xBE]) openforge_outliner_handle_char('.');
+				s_ol_prev_key[VK_OEM_MINUS] = mdn;
+				s_ol_prev_key[VK_SPACE] = sdn;
+				s_ol_prev_key[VK_BACK] = bdn;
+				s_ol_prev_key[0xBE] = pdn;
+			}
+			openforge_outliner_input(0, 0, 0, 0, 0, 0, cur_enter && !prev_enter, ol_back, 0, 0, 0, 0, 0, 0);
+		}
+		else
+		{
+			openforge_outliner_input(
+				cur_up && !prev_up, cur_down && !prev_down, cur_left && !prev_left, cur_right && !prev_right,
+				studio_tab_prev, studio_tab_next, cur_enter && !prev_enter, ol_back,
+				cur_del && !prev_del,
+				ol_v && !s_ol_prev_key['V'],
+				ol_f && !s_ol_prev_key['F'],
+				ol_s && !s_ol_prev_key['S'],
+				ol_p && !s_ol_prev_key['P'],
+				ol_l && !s_ol_prev_key['L']);
+			if (openforge_outliner_is_searching())
+				s_ol_prev_key['F'] = 1;
+			else
+				s_ol_prev_key['F'] = ol_f;
+			s_ol_prev_key['V'] = ol_v;
+			s_ol_prev_key['S'] = ol_s;
+			s_ol_prev_key['P'] = ol_p;
+			s_ol_prev_key['L'] = ol_l;
+		}
 		if (g_forge.active_modal != _forge_modal_outliner) { prev_enter = 1; prev_lmb = 1; }
 		goto update_prev_keys;
 	}
 	if (g_forge.active_modal == _forge_modal_autosave_recovery)
 	{
 		int rc_back = (cur_bk && !prev_bk) || studio_esc_edge || s_pointer_input.back;
-		forge_recovery_modal_input(
-			cur_up && !prev_up, cur_down && !prev_down, cur_enter && !prev_enter, rc_back);
+		openforge_autosave_modal_input(
+			cur_up && !prev_up, cur_down && !prev_down, cur_enter && !prev_enter, cur_del && !prev_del, rc_back);
 		if (g_forge.active_modal != _forge_modal_autosave_recovery) { prev_enter = 1; prev_lmb = 1; }
 		goto update_prev_keys;
 	}
@@ -13664,28 +13382,35 @@ void forge_3d_update(float dt)
 			if (openforge_events_props_is_editing_text())
 			{
 				int vk;
+				int shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 				for (vk = 'A'; vk <= 'Z'; vk++)
 				{
 					int dn = (GetAsyncKeyState(vk) & 0x8000) != 0;
-					if (dn && !s_ev_prev_key[vk]) openforge_events_props_handle_char((char)(vk - 'A' + 'a'));
+					if (dn && !s_ev_prev_key[vk]) openforge_events_props_handle_char((char)(shift ? vk : (vk - 'A' + 'a')));
 					s_ev_prev_key[vk] = (uint8_t)dn;
 				}
 				for (vk = '0'; vk <= '9'; vk++)
 				{
 					int dn = (GetAsyncKeyState(vk) & 0x8000) != 0;
-					if (dn && !s_ev_prev_key[vk]) openforge_events_props_handle_char((char)vk);
+					if (dn && !s_ev_prev_key[vk]) openforge_events_props_handle_char((char)((shift && vk == '1') ? '!' : vk));
 					s_ev_prev_key[vk] = (uint8_t)dn;
 				}
 				{
 					int mdn = (GetAsyncKeyState(VK_OEM_MINUS) & 0x8000) != 0;
 					int sdn = (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
 					int bdn = (GetAsyncKeyState(VK_BACK) & 0x8000) != 0;
-					if (mdn && !s_ev_prev_key[VK_OEM_MINUS]) openforge_events_props_handle_char('_');
-					if (sdn && !s_ev_prev_key[VK_SPACE]) openforge_events_props_handle_char('_');
+					int pdn = (GetAsyncKeyState(0xBE /* VK_OEM_PERIOD */) & 0x8000) != 0;
+					int cdn = (GetAsyncKeyState(0xBC /* VK_OEM_COMMA */) & 0x8000) != 0;
+					if (mdn && !s_ev_prev_key[VK_OEM_MINUS]) openforge_events_props_handle_char(shift ? '_' : '-');
+					if (sdn && !s_ev_prev_key[VK_SPACE]) openforge_events_props_handle_char(' ');
 					if (bdn && !s_ev_prev_key[VK_BACK]) openforge_events_props_handle_char('\b');
+					if (pdn && !s_ev_prev_key[0xBE]) openforge_events_props_handle_char('.');
+					if (cdn && !s_ev_prev_key[0xBC]) openforge_events_props_handle_char(',');
 					s_ev_prev_key[VK_OEM_MINUS] = (uint8_t)mdn;
 					s_ev_prev_key[VK_SPACE] = (uint8_t)sdn;
 					s_ev_prev_key[VK_BACK] = (uint8_t)bdn;
+					s_ev_prev_key[0xBE] = (uint8_t)pdn;
+					s_ev_prev_key[0xBC] = (uint8_t)cdn;
 				}
 			}
 			else
@@ -15638,9 +15363,16 @@ void forge_3d_update(float dt)
 				else if (s_grab_bake_light >= 0)
 				{
 					int released_idx = s_grab_bake_light;
-					forge_set_status("Placed Bake Light #%d", released_idx + 1);
+					struct openforge_env_state const *env = openforge_env_get();
 					s_grab_bake_light = -1;
 					openforge_env_on_bake_light_moved(released_idx);
+					if (s_grab_light_has_before && env && released_idx < OPENFORGE_MAX_BAKE_LIGHTS)
+					{
+						openforge_3d_history_record_bake_light(released_idx, &s_grab_light_before, &env->lights[released_idx]);
+						openforge_autosave_mark_dirty();
+					}
+					s_grab_light_has_before = 0;
+					forge_set_status("Placed Bake Light #%d", released_idx + 1);
 				}
 				else if (s_grab_mpick.kind != OF_MPICK_NONE)
 				{
@@ -15741,7 +15473,14 @@ void forge_3d_update(float dt)
 						if (bl >= 0)
 						{
 							float lpos[3];
+							struct openforge_env_state const *env = openforge_env_get();
 							s_grab_bake_light = bl;
+							s_grab_light_has_before = 0;
+							if (env && bl < OPENFORGE_MAX_BAKE_LIGHTS)
+							{
+								s_grab_light_before = env->lights[bl];
+								s_grab_light_has_before = 1;
+							}
 							if (openforge_env_bake_light_info(bl, lpos, NULL, NULL, NULL))
 							{
 								float lx = lpos[0] - g_forge.cam_x;
@@ -15752,7 +15491,7 @@ void forge_3d_update(float dt)
 								if (s_grab_light_dist > 36.0f) s_grab_light_dist = 36.0f;
 							}
 							openforge_env_on_bake_light_grab_begin(bl);
-							forge_set_status("Holding Bake Light #%d (Scroll Dist, Shift+Scroll Radius, Shift+Q/E Intensity, Ctrl+Scroll Cone, [V] Aim, [LMB] Place)", bl + 1);
+							forge_set_status("Holding Bake Light #%d (Scroll Dist, Shift+Scroll Radius, Shift+Q/E Intensity, [1/2/3] Axis, [Del] Delete)", bl + 1);
 						}
 					}
 				}
@@ -15779,6 +15518,12 @@ void forge_3d_update(float dt)
 				lnx = g_forge.cam_x + fwd.i * s_grab_light_dist;
 				lny = g_forge.cam_y + fwd.j * s_grab_light_dist;
 				lnz = g_forge.cam_z + fwd.k * s_grab_light_dist;
+				if (s_grab_light_has_before && s_gizmo_axis >= 1 && s_gizmo_axis <= 3)
+				{
+					if (s_gizmo_axis != 1) lnx = s_grab_light_before.pos[0];
+					if (s_gizmo_axis != 2) lny = s_grab_light_before.pos[1];
+					if (s_gizmo_axis != 3) lnz = s_grab_light_before.pos[2];
+				}
 				openforge_env_move_bake_light(s_grab_bake_light, lnx, lny, lnz);
 				d_rad = (shift_hold && cw != 0) ? (float)cw * 1.0f : 0.0f;
 				d_int = (shift_hold && (e_hold || q_hold)) ? ((e_hold ? 1.5f : -1.5f) * dt) : 0.0f;
@@ -15862,10 +15607,19 @@ void forge_3d_update(float dt)
 
 			if (cur_n && !prev_n && !g_forge.koth_group_placing)
 			{
-				g_forge.nudge_mode_active = !g_forge.nudge_mode_active;
-				forge_set_status(g_forge.nudge_mode_active
-					? "Precision Nudge ON ([TAB/H] Step, [V] Axes, [B] Rot)"
-					: "Precision Nudge OFF");
+				if (GetAsyncKeyState(VK_SHIFT) & 0x8000)
+				{
+					struct openforge_tools_state *ts_al = openforge_tools_get_mut();
+					ts_al->surface_align_enabled = !ts_al->surface_align_enabled;
+					forge_set_status("Surface Normal Align: %s", ts_al->surface_align_enabled ? "ON" : "OFF");
+				}
+				else
+				{
+					g_forge.nudge_mode_active = !g_forge.nudge_mode_active;
+					forge_set_status(g_forge.nudge_mode_active
+						? "Precision Nudge ON ([TAB/H] Step, [V] Axes, [B] Rot)"
+						: "Precision Nudge OFF");
+				}
 			}
 			nudging_now = (g_forge.nudge_mode_active && g_forge.active_modal == _forge_modal_none && !g_forge.koth_group_placing) ? 1 : 0;
 
@@ -16239,6 +15993,8 @@ void forge_3d_update(float dt)
 					spitch = 0.0f;
 					sroll = 0.0f;
 				}
+				if (!nudging_now && openforge_tools_get()->surface_align_enabled && !forge_ai_route_is(held))
+					openforge_tools_conform_to_terrain(tx, ty, tz, syaw, &tz, &spitch, &sroll);
 				forge_3d_move_instance_ext(g_forge.grabbed_live_index, tx, ty, tz, syaw, spitch, sroll, 1, 1);
 				if (s_weld_follower_count > 0)
 				{
@@ -16310,7 +16066,20 @@ void forge_3d_update(float dt)
 
 			if (del_fire)
 			{
-				if (g_forge.grabbed_live_index >= 0)
+				if (s_grab_bake_light >= 0)
+				{
+					int del_idx = s_grab_bake_light;
+					s_grab_bake_light = -1;
+					s_grab_light_has_before = 0;
+					if (openforge_env_delete_bake_light_undoable(del_idx))
+					{
+						char msg[96];
+						snprintf(msg, sizeof(msg), "Deleted Bake Light #%d [Ctrl+Z] Undo", del_idx + 1);
+						forge_set_status("%s", msg);
+						openforge_set_undo_toast(msg);
+					}
+				}
+				else if (g_forge.grabbed_live_index >= 0)
 				{
 					if (g_forge.koth_group_placing)
 					{
@@ -16936,7 +16705,7 @@ void openforge_draw_test_mode_badge(
 	short window_y1,
 	long font_index)
 {
-	char const *label = "TEST MODE (VANILLA)  [F6] EDITOR";
+	char const *label = "TEST MODE (VANILLA)  [F6] EDITOR  [F8] EVENTS";
 	long small_font = get_small_forge_font(font_index);
 	struct font_header *fhdr = (small_font != NONE) ? font_definition_get(small_font) : NULL;
 	short text_w = measure_ce_menu_str_pixels(0, font_index, label);
@@ -16951,7 +16720,6 @@ void openforge_draw_test_mode_badge(
 	short py0 = (short)(window_y0 + 52);
 	short py1;
 	short text_y;
-	(void)window_y1;
 	if (box_w < 240)
 		box_w = 240;
 	if (max_w > 64 && box_w > max_w)
@@ -16968,6 +16736,7 @@ void openforge_draw_test_mode_badge(
 	draw_ce_menu_str_box(0, font_index, (short)(px0 + 14), text_y, (short)(px1 - 14), (short)(py1 - 4), 2,
 		label, 0xFF6EC6FFu);
 	set_forge_hud_ui_scale(1.0f, 0.0f, 0.0f);
+	openforge_events_debug_draw_hud(window_x0, window_y0, window_x1, window_y1, font_index);
 }
 
 void forge_avatar_preview_get_screen_rect(
@@ -17224,14 +16993,18 @@ void forge_3d_draw_hud(
 							buf, 0xFFFFD060u);
 						next_y = (short)(next_y + 18);
 					}
-					if (s_gizmo_axis != 0 || s_grid_idx > 0 || openforge_tools_prefab_ghost_index() >= 0)
+					if (s_gizmo_axis != 0 || s_grid_idx > 0 || openforge_tools_prefab_ghost_index() >= 0 ||
+						ts->surface_align_enabled || ts->array_mode != OF_ARRAY_OFF)
 					{
-						static char const *const ax_s[4] = { "FREE", "X", "Y", "Z" };
 						static char const *const gr_s[5] = { "OFF", "0.1U", "0.25U", "0.5U", "1.0U" };
-						snprintf(buf, sizeof(buf), "AX:%s(%s) GR:%s%s",
-							ax_s[s_gizmo_axis], s_gizmo_local ? "LOC" : "WLD", gr_s[s_grid_idx],
-							openforge_tools_prefab_ghost_index() >= 0 ? " GHOST" : "");
-						draw_ce_menu_str_box(0, font_index, (short)(px0 - 60), next_y, (short)(px1 - 4), (short)(next_y + 18), 1,
+						char as_lbl[40];
+						openforge_autosave_hud_label(as_lbl, sizeof(as_lbl));
+						snprintf(buf, sizeof(buf), "AX:%s GR:%s%s%s | %s",
+							openforge_gizmo_axis_label(s_gizmo_axis, s_gizmo_local), gr_s[s_grid_idx],
+							ts->surface_align_enabled ? " ALIGN" : "",
+							ts->array_mode != OF_ARRAY_OFF ? " ARR" : "",
+							as_lbl);
+						draw_ce_menu_str_box(0, font_index, (short)(px0 - 110), next_y, (short)(px1 - 4), (short)(next_y + 18), 1,
 							buf, 0xFF6EC6FFu);
 						next_y = (short)(next_y + 18);
 					}
@@ -17331,18 +17104,20 @@ void forge_3d_draw_hud(
 						float cc = (cone_cos < 0.05f) ? 0.05f : ((cone_cos > 0.999f) ? 0.999f : cone_cos);
 						int cone_deg = (int)((float)acos((double)cc) * 57.2957795f + 0.5f);
 						snprintf(line1, sizeof(line1),
-							"%s PLACE SPOT #%d  DIST %.0fM  RAD %.0f  INT %.2f  CONE %d DEG",
-							p_click, s_grab_bake_light + 1, s_grab_light_dist, rad, inten, cone_deg);
+							"%s PLACE SPOT #%d  DIST %.0fM  RAD %.0f  INT %.2f  CONE %d DEG  [%s]",
+							p_click, s_grab_bake_light + 1, s_grab_light_dist, rad, inten, cone_deg,
+							openforge_gizmo_axis_label(s_gizmo_axis, s_gizmo_local));
 						snprintf(line2, sizeof(line2),
-							"[SCROLL] DIST  [SHIFT+SCROLL] RAD  [SHIFT+Q/E] INT  [CTRL+SCROLL] CONE  [V] AIM");
+							"[1/2/3] AXIS  [SHIFT+SCROLL] RAD  [SHIFT+Q/E] INT  [CTRL+SCROLL] CONE  [V] AIM  [DEL] DEL");
 					}
 					else
 					{
 						snprintf(line1, sizeof(line1),
-							"%s PLACE LIGHT #%d  DIST %.0fM  RAD %.0f  INT %.2f",
-							p_click, s_grab_bake_light + 1, s_grab_light_dist, rad, inten);
+							"%s PLACE LIGHT #%d  DIST %.0fM  RAD %.0f  INT %.2f  [%s]",
+							p_click, s_grab_bake_light + 1, s_grab_light_dist, rad, inten,
+							openforge_gizmo_axis_label(s_gizmo_axis, s_gizmo_local));
 						snprintf(line2, sizeof(line2),
-							"[SCROLL] DIST  [SHIFT+SCROLL] RADIUS  [SHIFT+Q/E] INTENSITY  %s FINISH",
+							"[1/2/3] AXIS  [SHIFT+SCROLL] RAD  [SHIFT+Q/E] INT  [DEL] DEL  %s CANCEL",
 							p_cancel);
 					}
 					draw_sized_bottom_pill_bar(
@@ -18348,17 +18123,19 @@ void forge_3d_draw_hud(
 		}
 		if (g_forge.active_modal == _forge_modal_outliner)
 		{
-			short cx = (short)((window_x0 + window_x1) / 2);
-			short cy = (short)((window_y0 + window_y1) / 2);
-			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
-			forge_outliner_modal_draw(window_x0, window_y0, window_x1, window_y1, font_index);
+			float ol_scale = FORGE_ENV_STUDIO_HUD_SCALE;
+			short ol_x0 = (window_x0 > 8 && window_x0 <= 64) ? (short)8 : window_x0;
+			short virt_x1 = (short)(ol_x0 + (short)((float)(window_x1 - ol_x0) / ol_scale + 0.5f));
+			short virt_y1 = (short)(window_y0 + (short)((float)(window_y1 - window_y0) / ol_scale + 0.5f));
+			set_forge_hud_ui_scale(ol_scale, (float)ol_x0, (float)window_y0);
+			openforge_outliner_draw(ol_x0, window_y0, virt_x1, virt_y1, font_index);
 		}
 		if (g_forge.active_modal == _forge_modal_autosave_recovery)
 		{
 			short cx = (short)((window_x0 + window_x1) / 2);
 			short cy = (short)((window_y0 + window_y1) / 2);
 			set_forge_hud_ui_scale(FORGE_IN_MATCH_HUD_SCALE, (float)cx, (float)cy);
-			forge_recovery_modal_draw(window_x0, window_y0, window_x1, window_y1, font_index);
+			openforge_autosave_modal_draw(window_x0, window_y0, window_x1, window_y1, font_index);
 		}
 		if (g_forge.active_modal == _forge_modal_variant_tuner)
 		{

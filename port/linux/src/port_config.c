@@ -278,6 +278,12 @@ static const struct config_setting config_settings[] =
 	{ "forge.monitor_hud_overlay", _config_string, "\"auto\"", "HALO_FORGE_MONITOR_HUD", _environment_value, _platform_all,
 		"Forge Monitor optical visor overlay: \"auto\" (blue for 343, yellow\n"
 		"for Sentinel), \"blue\", \"yellow\", or \"off\"." },
+	{ "forge.autosave_enabled", _config_boolean, "true", "HALO_FORGE_AUTOSAVE", _environment_value, _platform_all,
+		"Enable rolling .ofproj autosave backups while editing in OpenForge." },
+	{ "forge.autosave_interval_sec", _config_integer, "180", "HALO_FORGE_AUTOSAVE_INTERVAL", _environment_value, _platform_all,
+		"Seconds between rolling OpenForge autosave snapshots (30 to 3600)." },
+	{ "forge.autosave_slots", _config_integer, "5", "HALO_FORGE_AUTOSAVE_SLOTS", _environment_value, _platform_all,
+		"Number of rotating OpenForge autosave slots kept per map (1 to 10)." },
 	{ "display.player_names", _config_string, "\"all\"", "HALO_PLAYER_NAMES", _environment_value, _platform_all,
 		"In multiplayer, whose names are drawn above their heads: \"all\",\n"
 		"\"allies\", \"enemies\" or \"none\". An enemy's shows only within the\n"
@@ -677,6 +683,10 @@ static const struct config_setting config_settings[] =
 		"Rendered shadows for up to eight enabled dynamic lights: \"off\",\n"
 		"\"hard\" or \"soft\". AMD GPUs temporarily use Hard for Soft.\n"
 		"Changes apply on the next map load. Desktop only." },
+	{ "display.modern_shadows_allow_amd_soft", _config_boolean, "false", "HALO_MODERN_SHADOWS_ALLOW_AMD_SOFT",
+		_environment_value, _platform_desktop,
+		"Allow Modern Soft shadows on AMD GPUs instead of falling back to Modern Hard.\n"
+		"Off by default while RX 7600 speckle issues remain under investigation. Desktop only." },
 	{ "display.soft_shadow_filter", _config_string, "\"pcss\"", "HALO_SOFT_SHADOW_FILTER", _environment_value, _platform_desktop,
 		"Soft shadows use a full blocker search (\"pcss\") or fewer samples (\"fast\"). Applies on map load." },
 	{ "display.plasma_occlusion", _config_boolean, "false", "HALO_PLASMA_OCCLUSION", _environment_value, _platform_desktop,

@@ -60,6 +60,7 @@ static char const menu_switch_hub_line[] = "Y: FABERONLINE";
 #else
 static char const menu_switch_line[] = "Y (TAB): PC MENUS";
 static char const menu_switch_hub_line[] = "F9: FABERONLINE";
+static char const menu_switch_hub_line_f6[] = "F6: FABERONLINE";
 #endif
 
 /* ---------- prototypes */
@@ -132,6 +133,14 @@ static boolean menu_switch_external_hub_active(
 	char const *ext = getenv("HALO_EXTERNAL_LAUNCHPAD");
 
 	return (ext && strcmp(ext, "1") == 0) ? TRUE : FALSE;
+}
+
+static boolean menu_switch_hub_overlay_active(
+	void)
+{
+	char const *overlay = getenv("HALO_FABERLIVE_OVERLAY");
+
+	return (overlay && strcmp(overlay, "1") == 0) ? TRUE : FALSE;
 }
 
 /* returns to FaberOnline, which launched the game */
@@ -256,10 +265,18 @@ void menu_switch_render(
 	if (color.alpha <= 0.0f)
 		return;
 	draw_string_set_draw_mode(tag_loaded(FONT_GROUP_TAG, "ui\\small_ui"), NONE, _menu_switch_text_left, 0, &color);
+#ifdef HALO_ANDROID
 	rasterizer_draw_string(&menu_switch_line_bounds, NULL, NULL, 0,
 		menu_switch_external_hub_active() ?
 			(platform_menu_has_touchscreen() ? "FABERONLINE" : menu_switch_hub_line) :
 			(platform_menu_has_touchscreen() ? "PC MENUS" : menu_switch_line));
+#else
+	rasterizer_draw_string(&menu_switch_line_bounds, NULL, NULL, 0,
+		menu_switch_external_hub_active() ?
+			(platform_menu_has_touchscreen() ? "FABERONLINE" :
+				(menu_switch_hub_overlay_active() ? menu_switch_hub_line : menu_switch_hub_line_f6)) :
+			(platform_menu_has_touchscreen() ? "PC MENUS" : menu_switch_line));
+#endif
 
 	return;
 }

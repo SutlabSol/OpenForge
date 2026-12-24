@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define OF_PREFLIGHT_MAX_CHECKS 10
+#define OF_PREFLIGHT_MAX_CHECKS 32
 
 enum openforge_preflight_status
 {
@@ -25,11 +25,24 @@ enum openforge_preflight_status
 	OF_CHECK_FAIL = 2
 };
 
+enum openforge_preflight_action
+{
+	OF_PF_ACT_NONE = 0,
+	OF_PF_ACT_JUMP_POS = 1,
+	OF_PF_ACT_AUTO_IMPORT_TAG = 2
+};
+
 struct openforge_preflight_check
 {
 	int status;
 	char label[48];
 	char detail[128];
+	int action_kind;
+	float jump_pos[3];
+	uint32_t target_group_tag;
+	char target_tag_path[256];
+	char target_source_map[128];
+	int32_t target_id;
 };
 
 struct openforge_preflight_report

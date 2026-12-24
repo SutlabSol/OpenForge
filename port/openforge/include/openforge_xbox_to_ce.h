@@ -69,6 +69,13 @@ int openforge_validate_ce_map_buffer(
 	char *err_buf,
 	size_t err_buf_sz);
 
+int openforge_validate_ce_map_file_ex(
+	char const *map_path,
+	char const *source_dir,
+	int require_self_contained,
+	char *err_buf,
+	size_t err_buf_sz);
+
 int openforge_validate_ce_map_file(
 	char const *map_path,
 	char *err_buf,

@@ -145,10 +145,10 @@ static int custom_edition_level_name(char const *p){return !strncmp(p,"custom_ma
 static unsigned int published_version;
 static int published_format;
 #include "../src/p2p.h"
-void p2p_set_game_listing(char const *n,char const *m,int format,char const *g,int e,int k,int o,int p,int t,unsigned int version){
+void p2p_set_game_listing(char const *n,char const *m,int format,char const *g,int e,int k,int o,int p,int t,int randomized,int modded,unsigned int version){
     published_format=format;
     published_version=version;
-    (void)n;(void)g;(void)e;(void)k;(void)o;(void)p;(void)t;
+    (void)n;(void)g;(void)e;(void)k;(void)o;(void)p;(void)t;(void)randomized;(void)modded;
     assert(strlen(m)<=32);strcpy(published,m);
 }
 ''' + function(network_lobby, "network_lobby_map_format") + '\n' + function(lobby, "network_version_advertised") + '\n' + function(server, "listing_text") + '\n' + \

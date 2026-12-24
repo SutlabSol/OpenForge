@@ -320,13 +320,12 @@ static char const *const s_cs_radiosity_src[] = {
 "      float ao_fac = 1.0 - sky_ao_str * (1.0 - sky_vis);\n"
 "      float hemi = mix(0.62, 1.0, 0.5 + 0.5 * clamp(N.z, -1.0, 1.0));\n"
 "      rad = P.outdoor_ambient.rgb * P.outdoor_ambient.w * hemi * ao_fac;\n"
-"      if (keep_lamps > 0.01) rad += orig * (1.0 - sky_vis) * keep_lamps;\n"
 "    }\n"
 "  } else {\n"
 "    float hemi = 0.5 + 0.5 * clamp(N.z, -1.0, 1.0);\n"
 "    float ao_fac = 1.0 - sky_ao_str * (1.0 - sky_vis);\n"
 "    rad = mix(P.sky_ground.rgb, P.sky_top.rgb, hemi) * ao_fac;\n"
-"    if (keep_lamps > 0.01) rad += orig * (1.0 - sky_vis) * keep_lamps;\n"
+"    if (is_indoor && keep_lamps > 0.01) rad += orig * (0.45 + 0.55 * (1.0 - sky_vis)) * keep_lamps;\n"
 "  }\n"
 "  rad += gi_bounce * (bounce_str * 0.85) + gi_emissive * 0.65;\n",
 
