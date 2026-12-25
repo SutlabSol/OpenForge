@@ -1153,6 +1153,59 @@ static void dispatch_social_post(char const *json_body, short kind)
 		soc_set_toast("Social network queue full - try again");
 }
 
+static void dispatch_safety_post(char const *endpoint, char const *json_body)
+{
+	char api_base[256];
+	char url[320];
+	char headers[1024];
+	int t;
+	if (!endpoint || !json_body || !json_body[0])
+		return;
+	if (!faber_social_is_enabled())
+	{
+		soc_set_toast("Online Social is disabled in Settings");
+		return;
+	}
+	firefight_stats_get_api_base_url(api_base, sizeof(api_base));
+	snprintf(url, sizeof(url), "%s%s", api_base, endpoint);
+	if (!firefight_stats_build_signed_headers(endpoint, json_body, headers, sizeof(headers)))
+	{
+		soc_set_toast("Profile key not ready");
+		return;
+	}
+	t = community_net_post_url(url, headers, json_body, 4096);
+	if (t <= 0)
+		soc_set_toast("Network queue full - try again");
+	else
+		community_net_forget(t);
+}
+
+static void resolve_safety_target(char const *arg, char *out_id, size_t id_sz, char *out_name, size_t name_sz)
+{
+	short i;
+	size_t n = 0;
+	if (!arg || !out_id || !out_name) return;
+	out_id[0] = '\0';
+	out_name[0] = '\0';
+	for (i = 0; i < s_friend_count; i++)
+	{
+		if (_stricmp(s_friends[i].gamertag, arg) == 0 ||
+			_stricmp(s_friends[i].player_id, arg) == 0)
+		{
+			snprintf(out_id, id_sz, "%s", s_friends[i].player_id);
+			snprintf(out_name, name_sz, "%s", s_friends[i].gamertag);
+			return;
+		}
+	}
+	while (arg[n] && n + 1 < id_sz)
+	{
+		out_id[n] = (char)toupper((unsigned char)arg[n]);
+		n++;
+	}
+	out_id[n] = '\0';
+	snprintf(out_name, name_sz, "%s", arg);
+}
+
 static void send_heartbeat_now(void)
 {
 	char pid[24], gt[32], fc[16], act[80], jaddr[240], ctag[8];
@@ -1349,6 +1402,98 @@ static void send_chat_message(short channel, char const *raw_text)
 			snprintf(notice, sizeof(notice), "Chat room switched: #%s", s_active_chat_room);
 			soc_set_toast(notice);
 		}
+		return;
+	}
+
+	/* /mute <name_or_id> [voice|chat|both], /unmute <name_or_id>, /block <name_or_id>, /report <name_or_id> [notes] */
+	if (strncmp(clean, "/mute ", 6) == 0 && clean[6])
+	{
+		char arg[40], mode[16], tid[32], tname[40], e_tid[64], e_tn[80], p_body[512];
+		char const *sp = strchr(clean + 6, ' ');
+		int mv = 1, mc = 1;
+		size_t alen;
+		if (sp)
+		{
+			alen = (size_t)(sp - (clean + 6));
+			if (alen >= sizeof(arg)) alen = sizeof(arg) - 1;
+			memcpy(arg, clean + 6, alen);
+			arg[alen] = '\0';
+			snprintf(mode, sizeof(mode), "%s", sp + 1);
+			if (_stricmp(mode, "voice") == 0) { mv = 1; mc = 0; }
+			else if (_stricmp(mode, "chat") == 0) { mv = 0; mc = 1; }
+		}
+		else
+		{
+			snprintf(arg, sizeof(arg), "%s", clean + 6);
+		}
+		resolve_safety_target(arg, tid, sizeof(tid), tname, sizeof(tname));
+		get_local_identity(pid, sizeof(pid), gt, sizeof(gt), fc, sizeof(fc));
+		json_escape(tid, e_tid, sizeof(e_tid));
+		json_escape(tname, e_tn, sizeof(e_tn));
+		snprintf(p_body, sizeof(p_body),
+			"{\"action\":\"safety_set\",\"player_id\":\"%s\",\"target_id\":\"%s\",\"target_name\":\"%s\",\"mute_voice\":%s,\"mute_chat\":%s,\"blocked\":false}",
+			pid, e_tid, e_tn, mv ? "true" : "false", mc ? "true" : "false");
+		dispatch_safety_post("/api/messages", p_body);
+		soc_set_toast((mv && !mc) ? "Player voice-muted" : ((!mv && mc) ? "Player chat-muted" : "Player voice+chat muted"));
+		return;
+	}
+	if (strncmp(clean, "/unmute ", 8) == 0 && clean[8])
+	{
+		char tid[32], tname[40], e_tid[64], e_tn[80], p_body[512];
+		resolve_safety_target(clean + 8, tid, sizeof(tid), tname, sizeof(tname));
+		get_local_identity(pid, sizeof(pid), gt, sizeof(gt), fc, sizeof(fc));
+		json_escape(tid, e_tid, sizeof(e_tid));
+		json_escape(tname, e_tn, sizeof(e_tn));
+		snprintf(p_body, sizeof(p_body),
+			"{\"action\":\"safety_set\",\"player_id\":\"%s\",\"target_id\":\"%s\",\"target_name\":\"%s\",\"mute_voice\":false,\"mute_chat\":false,\"blocked\":false}",
+			pid, e_tid, e_tn);
+		dispatch_safety_post("/api/messages", p_body);
+		soc_set_toast("Cleared mute/block for player");
+		return;
+	}
+	if (strncmp(clean, "/block ", 7) == 0 && clean[7])
+	{
+		char tid[32], tname[40], e_tid[64], e_tn[80], p_body[512];
+		resolve_safety_target(clean + 7, tid, sizeof(tid), tname, sizeof(tname));
+		get_local_identity(pid, sizeof(pid), gt, sizeof(gt), fc, sizeof(fc));
+		json_escape(tid, e_tid, sizeof(e_tid));
+		json_escape(tname, e_tn, sizeof(e_tn));
+		snprintf(p_body, sizeof(p_body),
+			"{\"action\":\"safety_set\",\"player_id\":\"%s\",\"target_id\":\"%s\",\"target_name\":\"%s\",\"mute_voice\":true,\"mute_chat\":true,\"blocked\":true}",
+			pid, e_tid, e_tn);
+		dispatch_safety_post("/api/messages", p_body);
+		soc_set_toast("Player blocked & masked");
+		return;
+	}
+	if (strncmp(clean, "/report ", 8) == 0 && clean[8])
+	{
+		char arg[40], notes[180], tid[32], tname[40], e_tid[64], e_tn[80], e_notes[360], p_body[960];
+		char const *sp = strchr(clean + 8, ' ');
+		size_t alen;
+		notes[0] = '\0';
+		if (sp)
+		{
+			alen = (size_t)(sp - (clean + 8));
+			if (alen >= sizeof(arg)) alen = sizeof(arg) - 1;
+			memcpy(arg, clean + 8, alen);
+			arg[alen] = '\0';
+			snprintf(notes, sizeof(notes), "%s", sp + 1);
+		}
+		else
+		{
+			snprintf(arg, sizeof(arg), "%s", clean + 8);
+		}
+		resolve_safety_target(arg, tid, sizeof(tid), tname, sizeof(tname));
+		get_local_identity(pid, sizeof(pid), gt, sizeof(gt), fc, sizeof(fc));
+		json_escape(tid, e_tid, sizeof(e_tid));
+		json_escape(tname, e_tn, sizeof(e_tn));
+		json_escape(notes, e_notes, sizeof(e_notes));
+		json_escape(gt, e_gt, sizeof(e_gt));
+		snprintf(p_body, sizeof(p_body),
+			"{\"action\":\"submit\",\"player_id\":\"%s\",\"gamertag\":\"%s\",\"target_id\":\"%s\",\"target_name\":\"%s\",\"category\":\"harassment\",\"surface\":\"chat\",\"notes\":\"%s\",\"also_block\":true}",
+			pid, e_gt, e_tid, e_tn, e_notes);
+		dispatch_safety_post("/api/reports", p_body);
+		soc_set_toast("Report submitted & player blocked");
 		return;
 	}
 
@@ -1653,8 +1798,13 @@ void faber_social_inspect_profile(char const *player_id, char const *gamertag)
 	if (!faber_social_is_enabled() || faber_overlay_host_active())
 		return;
 	firefight_stats_get_api_base_url(api_base, sizeof(api_base));
-	url_encode_param((player_id && player_id[0]) ? player_id : gamertag, e_tgt, sizeof(e_tgt));
-	snprintf(url, sizeof(url), "%s/api/social?action=profile&target_id=%s", api_base, e_tgt);
+	{
+		char vpid[24], vgt[32], vfc[16], e_vp[48];
+		get_local_identity(vpid, sizeof(vpid), vgt, sizeof(vgt), vfc, sizeof(vfc));
+		url_encode_param(vpid, e_vp, sizeof(e_vp));
+		url_encode_param((player_id && player_id[0]) ? player_id : gamertag, e_tgt, sizeof(e_tgt));
+		snprintf(url, sizeof(url), "%s/api/social?action=profile&target_id=%s&viewer_id=%s", api_base, e_tgt, e_vp);
+	}
 	if (s_inspect_ticket > 0)
 		community_net_forget(s_inspect_ticket);
 	hdrs[0] = '\0';

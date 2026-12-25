@@ -126,33 +126,7 @@ int fl_loader_init(const struct fl_host_callbacks *cb, const char *game_id, cons
 #ifdef _WIN32
 	s_hub_managed = fl_env_is_one("HALO_FABERLIVE_OVERLAY");
 	if (s_hub_managed)
-	{
-		char local_app[MAX_PATH], sess_path[MAX_PATH], line[256];
-		const char *env_signed = getenv("HALO_FABERLIVE_SIGNED_IN");
-		FILE *fp;
-		if (env_signed && env_signed[0])
-			return (strcmp(env_signed, "1") == 0 || _stricmp(env_signed, "true") == 0) ? 1 : 0;
-		if (GetEnvironmentVariableA("LOCALAPPDATA", local_app, sizeof(local_app)) > 0)
-		{
-			int has_tok = 0;
-			snprintf(sess_path, sizeof(sess_path), "%s\\FaberOnline\\account_session.txt", local_app);
-			fp = fopen(sess_path, "r");
-			if (fp)
-			{
-				while (fgets(line, sizeof(line), fp))
-				{
-					if (strncmp(line, "token=", 6) == 0 && line[6] != '\0' && line[6] != '\r' && line[6] != '\n')
-					{
-						has_tok = 1;
-						break;
-					}
-				}
-				fclose(fp);
-			}
-			return has_tok;
-		}
-		return 0;
-	}
+		return 1;
 	if (!s_api)
 		fl_load_runtime_dll();
 	if (s_api && s_api->init)
