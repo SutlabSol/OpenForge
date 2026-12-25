@@ -127,6 +127,7 @@ symbols in this file:
 #include "units/units.h"
 #include "view_fov.h" /* port: port/linux/game/view_fov.c */
 #include "viewmodel_shield.h" /* port: port/linux/game/viewmodel_shield.c */
+#include "faber_armor.h" /* port: port/linux/game/faber_armor.c */
 
 /* ---------- constants */
 
@@ -565,12 +566,67 @@ void first_person_weapon_draw(
 					if (first_person_weapon->hands_node_remapping_table_valid &&
 						first_person_interface->hands.index!=NONE)
 					{
+						long draw_hands_model = first_person_interface->hands.index;
+						real draw_hands_lod = 0.0f;
+						char const *draw_hands_regions = NULL;
+						real_rgb_color const *draw_hands_colors = unit->object.outgoing_change_colors;
+						real_matrix4x3 const *draw_hands_nodes = model_node_matrices;
+						char elite_fp_regions[MAXIMUM_REGIONS_PER_OBJECT];
+						real_rgb_color elite_fp_colors[4];
+						real_matrix4x3 elite_fp_nodes[MAXIMUM_NODES_PER_MODEL];
+						long custom_fp_hands;
+						boolean elite_fp_swapped = FALSE;
+
 						model_remap_node_matrices_to_match_animation_graph(
 							first_person_interface->hands.index,
 							model_node_matrices,
 							weapon_definition->weapon.interface_definition.first_person_animations.index,
 							first_person_weapon->node_matrices,
 							first_person_weapon->hands_node_remapping_table);
+						custom_fp_hands = faber_armor_get_custom_fp_hands_model(unit_index);
+						if (custom_fp_hands != NONE)
+						{
+							short custom_remap[MAXIMUM_NODES_PER_ANIMATION];
+							if (model_build_remapping_table_for_animation_graph(
+								custom_fp_hands,
+								weapon_definition->weapon.interface_definition.first_person_animations.index,
+								custom_remap))
+							{
+								model_remap_node_matrices_to_match_animation_graph(
+									custom_fp_hands,
+									elite_fp_nodes,
+									weapon_definition->weapon.interface_definition.first_person_animations.index,
+									first_person_weapon->node_matrices,
+									custom_remap);
+								draw_hands_model = custom_fp_hands;
+								draw_hands_nodes = elite_fp_nodes;
+								if (faber_armor_apply_unit_colors(unit_index, draw_hands_colors, elite_fp_colors))
+									draw_hands_colors = elite_fp_colors;
+								elite_fp_swapped = TRUE;
+							}
+						}
+						if (!elite_fp_swapped)
+						{
+							void const *node_ptr = (void const *)draw_hands_nodes;
+							elite_fp_swapped = faber_armor_fp_hands_override(
+								unit_index,
+								first_person_interface->hands.index,
+								model_node_matrices,
+								&draw_hands_model,
+								&draw_hands_lod,
+								&draw_hands_regions,
+								&draw_hands_colors,
+								&node_ptr,
+								elite_fp_regions,
+								elite_fp_colors,
+								elite_fp_nodes);
+							draw_hands_nodes = (real_matrix4x3 const *)node_ptr;
+						}
+						if (elite_fp_swapped && draw_hands_colors == elite_fp_colors)
+						{
+							real_rgb_color *kept_colors = rasterizer_memory_alloc(elite_fp_colors, sizeof(elite_fp_colors));
+							draw_hands_colors = kept_colors ? kept_colors : unit->object.outgoing_change_colors;
+						}
 						/* port: only the posed hands receive the shield modifier (viewmodel_shield.c). */
 						viewmodel_shield_apply(render.local_player_index, unit_index,
 							first_person_interface->hands.index, model_node_matrices, unit_functions, &model_effect);
@@ -582,11 +638,11 @@ void first_person_weapon_draw(
 						}
 #endif
 						render_model(
-							first_person_interface->hands.index,
-							0.0f,
-							model_node_matrices,
-							NULL,
-							unit->object.outgoing_change_colors,
+							draw_hands_model,
+							draw_hands_lod,
+							draw_hands_nodes,
+							draw_hands_regions,
+							draw_hands_colors,
 							unit_functions,
 							lighting,
 							&render.camera.position,

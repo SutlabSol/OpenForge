@@ -109,11 +109,17 @@ static boolean mcc_ui_owns_widget(struct widget_instance *widget)
          mcc_cache_contains(tag_get('DeLa', prefix->definition), 0x60));
 }
 
+#ifdef OPENFORGE_BUILD
+#define MCC_PAUSE_ACTION_LAST MCC_PAUSE_ACTION_FORGE_TEST_RETURN
+#else
+#define MCC_PAUSE_ACTION_LAST MCC_PAUSE_ACTION_FRIENDLY_FIRE
+#endif
+
 boolean mcc_ui_trusted_action(struct widget_instance *widget, word function)
 {
     struct mcc_ui_widget_prefix const *prefix = (void const *)widget;
     return widget && mcc_cache_tags_loaded() &&
-        function >= MCC_PAUSE_ACTION_RESUME && function <= MCC_PAUSE_ACTION_FRIENDLY_FIRE &&
+        function >= MCC_PAUSE_ACTION_RESUME && function <= MCC_PAUSE_ACTION_LAST &&
         mcc_pause_owns(prefix->definition);
 }
 
@@ -243,7 +249,7 @@ boolean mcc_ui_event_function(struct widget_instance *widget,
     if (!mcc_ui_owns_widget(widget)) return FALSE;
     controller = mcc_ui_controller(widget, event);
     *result = TRUE;
-    if (function >= MCC_PAUSE_ACTION_RESUME && function <= MCC_PAUSE_ACTION_FRIENDLY_FIRE) {
+    if (function >= MCC_PAUSE_ACTION_RESUME && function <= MCC_PAUSE_ACTION_LAST) {
         if (!mcc_ui_trusted_action(widget, function)) {
             *result = FALSE;
             return TRUE;
@@ -285,6 +291,35 @@ boolean mcc_ui_event_function(struct widget_instance *widget,
                 config_boolean("network.coop_own_friendly_fire") ? "false" : "true");
             mcc_pause_friendly_fire(config_boolean("network.coop_own_friendly_fire"));
             return TRUE;
+#ifdef OPENFORGE_BUILD
+        case MCC_PAUSE_ACTION_FORGE_SAVE:
+            {
+                extern void ui_play_audio_feedback_sound(short index);
+                extern void forge_trigger_save_map_action(void);
+                mcc_ui_close_for_controller(controller, deleted);
+                ui_play_audio_feedback_sound(2);
+                forge_trigger_save_map_action();
+                return TRUE;
+            }
+        case MCC_PAUSE_ACTION_FORGE_LIGHTMAP:
+            {
+                extern void ui_play_audio_feedback_sound(short index);
+                extern void openforge_pause_open_lightmaps(void);
+                mcc_ui_close_for_controller(controller, deleted);
+                ui_play_audio_feedback_sound(2);
+                openforge_pause_open_lightmaps();
+                return TRUE;
+            }
+        case MCC_PAUSE_ACTION_FORGE_TEST_RETURN:
+            {
+                extern void ui_play_audio_feedback_sound(short index);
+                extern void openforge_test_mode_toggle(void);
+                mcc_ui_close_for_controller(controller, deleted);
+                ui_play_audio_feedback_sound(2);
+                openforge_test_mode_toggle();
+                return TRUE;
+            }
+#endif
         }
     }
     switch (function) {

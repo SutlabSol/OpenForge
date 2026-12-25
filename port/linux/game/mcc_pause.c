@@ -55,12 +55,16 @@ typedef char mcc_pause_event_size[sizeof(struct mcc_pause_event) == 0x48 ? 1 : -
 typedef char mcc_pause_child_size[sizeof(struct mcc_pause_child) == 0x50 ? 1 : -1];
 typedef char mcc_pause_child_offset[offsetof(struct mcc_pause_widget, children) == 0x3E0 ? 1 : -1];
 
-enum { MCC_PAUSE_MAX_TAGS = 512, MCC_PAUSE_ARENA_BYTES = 2 * 1024 * 1024 };
+enum { MCC_PAUSE_MAX_TAGS = 640, MCC_PAUSE_ARENA_BYTES = 2 * 1024 * 1024 };
 enum { SOLO, COOP_HOST, COOP_CLIENT, MP_LOCAL, MP_HOST, MP_CLIENT, MODE_COUNT };
 enum { LABEL_RESUME, LABEL_REVERT, LABEL_SAVE_QUIT, LABEL_LEAVE, LABEL_SETTINGS,
     LABEL_END, LABEL_OBJECTIVES, LABEL_CONFIRM_REVERT, LABEL_CONFIRM_RESTART,
     LABEL_CONFIRM_SAVE_QUIT, LABEL_ATTENTION, LABEL_RESTART_LEVEL, LABEL_FOOTER,
-    LABEL_SELECT, LABEL_ACCEPT, LABEL_SAVING, LABEL_FRIENDLY_ON, LABEL_FRIENDLY_OFF, LABEL_COUNT };
+    LABEL_SELECT, LABEL_ACCEPT, LABEL_SAVING, LABEL_FRIENDLY_ON, LABEL_FRIENDLY_OFF,
+#ifdef OPENFORGE_BUILD
+    LABEL_FORGE_SAVE, LABEL_FORGE_LIGHTMAP, LABEL_FORGE_TEST_RETURN,
+#endif
+    LABEL_COUNT };
 
 enum { CONFIRM_REVERT, CONFIRM_RESTART, CONFIRM_SAVE_QUIT, CONFIRM_COUNT };
 static char const *const mcc_pause_labels[LABEL_COUNT] = {
@@ -71,7 +75,17 @@ static char const *const mcc_pause_labels[LABEL_COUNT] = {
     "Saving last checkpoint...\r\nplease don't turn off\r\nyour Xbox console.",
     "ATTENTION", "RESTART LEVEL", "=CANCEL", "=SELECT", "=OK", "SAVING...",
     "FRIENDLY FIRE ON", "FRIENDLY FIRE OFF"
+#ifdef OPENFORGE_BUILD
+    , "SAVE MAP..", "LIGHTMAP..", "RETURN TO EDITOR"
+#endif
 };
+
+static boolean mcc_pause_forge_session = FALSE;
+
+void mcc_pause_forge(boolean session)
+{
+    mcc_pause_forge_session = session;
+}
 
 static struct {
     unsigned char *arena;
@@ -345,15 +359,26 @@ static long mcc_pause_screen(short mode, short layout)
 {
     boolean campaign = mode <= COOP_CLIENT, pauses = mode == SOLO;
     boolean host = mode == COOP_HOST || mode == MP_HOST;
-    long root, list, children[6], buttons[6];
+    boolean forge_full = FALSE;
+    int forge_in_test = 0;
+    long root, list, children[6], buttons[8];
     short width = layout == MCC_PAUSE_QUARTER ? 320 : 640, height = layout == MCC_PAUSE_FULL ? 480 : 240;
-    short count = 0, child_count = 0, xs[6] = {0}, ys[6] = {0}, bx[6] = {0}, by[6] = {0};
+    short count = 0, child_count = 0, xs[6] = {0}, ys[6] = {0}, bx[8] = {0}, by[8] = {0};
     short row = campaign ? (layout == MCC_PAUSE_QUARTER ? 24 : 28) : (layout == MCC_PAUSE_FULL ? 35 : 27);
     short campaign_growth = campaign && mcc_pause.assets.settings && layout == MCC_PAUSE_FULL ?
         (mode == SOLO ? 36 : 66) : 0;
     short button_width = campaign && layout == MCC_PAUSE_QUARTER ? 264 : 202;
     short button_height = row < 28 ? row - 1 : 27, x, y, panel_height, i;
     struct mcc_pause_widget *widget;
+#ifdef OPENFORGE_BUILD
+    if (mcc_pause_forge_session && layout == MCC_PAUSE_FULL) {
+        extern int openforge_test_mode_from_editor_active(void);
+        forge_full = TRUE;
+        forge_in_test = openforge_test_mode_from_editor_active();
+        if (campaign)
+            campaign_growth += 30;
+    }
+#endif
     if (campaign_growth) row = 30;
     root = mcc_pause_widget("pause", 0, width, height, layout, NONE);
     widget = mcc_pause_definition(root); if (!widget) return NONE;
@@ -363,16 +388,37 @@ static long mcc_pause_screen(short mode, short layout)
      * flags would also dismiss other split-screen players' menus. */
     mcc_pause_events(root, MCC_PAUSE_ACTION_RESUME, NONE, 128, TRUE);
     buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_RESUME, MCC_PAUSE_ACTION_RESUME, NONE, 128);
-    if (campaign_growth)
+#ifdef OPENFORGE_BUILD
+    if (forge_full && campaign) {
+        if (forge_in_test) {
+            buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_FORGE_TEST_RETURN, MCC_PAUSE_ACTION_FORGE_TEST_RETURN, NONE, 128);
+        } else {
+            buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_FORGE_SAVE, MCC_PAUSE_ACTION_FORGE_SAVE, NONE, 128);
+            buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_FORGE_LIGHTMAP, MCC_PAUSE_ACTION_FORGE_LIGHTMAP, NONE, 128);
+        }
+    }
+#endif
+    if (campaign_growth && mcc_pause.assets.settings && layout == MCC_PAUSE_FULL)
         buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_SETTINGS, MCC_PAUSE_ACTION_SETTINGS, NONE, 128);
-    if (campaign_growth && mode != SOLO)
+    if (campaign_growth && mcc_pause.assets.settings && layout == MCC_PAUSE_FULL && mode != SOLO)
         buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_FRIENDLY_ON, MCC_PAUSE_ACTION_FRIENDLY_FIRE, NONE, 128 | 16);
     if (campaign) {
-        buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_REVERT, 0,
-            mcc_pause_dialog(layout, pauses, CONFIRM_REVERT), 8);
+        if (!(forge_full && !forge_in_test))
+            buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_REVERT, 0,
+                mcc_pause_dialog(layout, pauses, CONFIRM_REVERT), 8);
         buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_RESTART_LEVEL, 0,
             mcc_pause_dialog(layout, pauses, CONFIRM_RESTART), 8);
     }
+#ifdef OPENFORGE_BUILD
+    if (forge_full && !campaign) {
+        if (forge_in_test) {
+            buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_FORGE_TEST_RETURN, MCC_PAUSE_ACTION_FORGE_TEST_RETURN, NONE, 128);
+        } else {
+            buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_FORGE_SAVE, MCC_PAUSE_ACTION_FORGE_SAVE, NONE, 128);
+            buttons[count++] = mcc_pause_button(layout, button_width, button_height, LABEL_FORGE_LIGHTMAP, MCC_PAUSE_ACTION_FORGE_LIGHTMAP, NONE, 128);
+        }
+    }
+#endif
     /* The native profile editor is 640x480. Its lower controls do not fit
      * split-screen viewports; those players use Settings from the main menu. */
     if (!campaign && mcc_pause.assets.settings && layout == MCC_PAUSE_FULL)
@@ -383,21 +429,37 @@ static long mcc_pause_screen(short mode, short layout)
         campaign ? 0 : MCC_PAUSE_ACTION_QUIT,
         campaign ? mcc_pause_dialog(layout, pauses, CONFIRM_SAVE_QUIT) : NONE, campaign ? 8 : 128);
     if (campaign) {
+        short camp_panel_h = layout == MCC_PAUSE_QUARTER ? 228 : 159 + campaign_growth;
+        if (count * row + 56 > camp_panel_h && layout == MCC_PAUSE_FULL) {
+            row = 28;
+            button_height = 26;
+            camp_panel_h = (short)(count * row + 64);
+            campaign_growth = (short)(camp_panel_h - 159);
+        }
         x = layout == MCC_PAUSE_QUARTER ? 28 : 72;
         y = layout == MCC_PAUSE_FULL ? 171 : (layout == MCC_PAUSE_HALF ? 51 : 26);
         children[child_count] = mcc_pause_panel(layout, layout == MCC_PAUSE_QUARTER ? 296 : 218,
-            layout == MCC_PAUSE_QUARTER ? 228 : 159 + campaign_growth,
+            camp_panel_h,
             layout == MCC_PAUSE_QUARTER ? MCC_PAUSE_ART_CAMPAIGN_PANEL : MCC_PAUSE_ART_FOOTER_PANEL);
         xs[child_count] = layout == MCC_PAUSE_QUARTER ? 12 : 64;
         ys[child_count++] = layout == MCC_PAUSE_FULL ? 162 : (layout == MCC_PAUSE_HALF ? 42 : 10);
         if (layout != MCC_PAUSE_QUARTER) {
-            children[child_count] = mcc_pause_panel(layout, 285, 159 + campaign_growth, MCC_PAUSE_ART_OBJECTIVES_PANEL);
+            children[child_count] = mcc_pause_panel(layout, 285, camp_panel_h, MCC_PAUSE_ART_OBJECTIVES_PANEL);
             xs[child_count] = 287; ys[child_count++] = y - 9;
         }
     } else {
-        panel_height = layout == MCC_PAUSE_FULL ? 159 + (count - 2) * 35 : count * row + 48;
-        x = layout == MCC_PAUSE_FULL ? 218 : (width - 202) / 2;
-        y = layout == MCC_PAUSE_FULL ? 207 - (count - 2) * 35 / 2 : (height - panel_height) / 2 + 10;
+        if (layout == MCC_PAUSE_FULL && count > 4) {
+            row = 28;
+            button_height = 25;
+            panel_height = (short)(count * row + 84);
+            if (panel_height > 380) panel_height = 380;
+            x = 218;
+            y = (short)((height - panel_height) / 2 + 43);
+        } else {
+            panel_height = layout == MCC_PAUSE_FULL ? 159 + (count - 2) * 35 : count * row + 48;
+            x = layout == MCC_PAUSE_FULL ? 218 : (width - 202) / 2;
+            y = layout == MCC_PAUSE_FULL ? 207 - (count - 2) * 35 / 2 : (height - panel_height) / 2 + 10;
+        }
         children[child_count] = mcc_pause_panel(layout, 226, panel_height, MCC_PAUSE_ART_FOOTER_PANEL);
         xs[child_count] = x - (layout == MCC_PAUSE_FULL ? 12 : 8);
         ys[child_count++] = y - (layout == MCC_PAUSE_FULL ? 43 : 10);

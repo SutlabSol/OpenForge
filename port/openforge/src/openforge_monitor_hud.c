@@ -113,7 +113,8 @@ void openforge_monitor_hud_generate_rgba(
 	float aspect;
 	float r_inner = 0.600f;
 	float r_outer = 0.650f;
-	float r_wash_end = 0.704f;
+	float r_corner;
+	float alpha_scale = 0.72f;
 	float px_unit;
 	int x, y;
 
@@ -137,6 +138,7 @@ void openforge_monitor_hud_generate_rgba(
 	}
 
 	aspect = (float)width / (float)height;
+	r_corner = hud_sqrtf((aspect * 0.5f) * (aspect * 0.5f) + 0.25f);
 	px_unit = 1.0f / (float)height;
 
 	for (y = 0; y < height; y++)
@@ -162,8 +164,8 @@ void openforge_monitor_hud_generate_rgba(
 			float total_a, r_col, g_col, b_col, line_mix;
 			unsigned char *px = rgba_out + ((size_t)y * (size_t)width + (size_t)x) * 4u;
 
-			/* Keep center and HUD corners completely transparent */
-			if (r < r_inner - 0.025f || r > r_wash_end)
+			/* Keep interior center completely transparent; outer visor veil extends to all edges */
+			if (r < r_inner - 0.025f)
 			{
 				px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 0;
 				continue;
@@ -178,13 +180,14 @@ void openforge_monitor_hud_generate_rgba(
 
 			if (r > r_outer)
 			{
-				float t = hud_clamp01((r - r_outer) / (r_wash_end - r_outer));
-				float fade = 1.0f - hud_smoothstep(0.0f, 1.0f, t);
-				outer_wash_a = 0.22f * fade * fade * arc_env;
+				float t = hud_clamp01((r - r_outer) / (r_corner - r_outer));
+				float f = 1.0f - hud_smoothstep(0.0f, 1.0f, t);
+				float veil = 0.42f + 0.58f * f * hud_sqrtf(f);
+				outer_wash_a = 0.22f * veil * arc_env;
 			}
 
 			line_mix = hud_clamp01(line_core * 0.85f + line_glow * 0.45f);
-			total_a = hud_clamp01(between_a + outer_wash_a + line_core * 0.62f + line_glow * 0.26f);
+			total_a = hud_clamp01((between_a + outer_wash_a + line_core * 0.62f + line_glow * 0.26f) * alpha_scale);
 
 			if (total_a <= 0.001f)
 			{

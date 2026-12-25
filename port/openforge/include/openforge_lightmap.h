@@ -72,6 +72,7 @@ struct openforge_lightmap_rebake_opts
 	int denoise_passes;        /* 0..2 edge-preserving bilateral denoise passes */
 	int use_sky_radiosity;     /* 1 = use extracted sky_rad indoor/outdoor & sky lights */
 	int force_cpu;             /* 1 = bypass GPU compute and use CPU fallback */
+	int midnight_zero_sun;     /* 1 = force fresh midnight zero-sun base (skip sunlit cache & fill uncovered texels) */
 	struct openforge_sky_radiosity sky_rad;
 };
 

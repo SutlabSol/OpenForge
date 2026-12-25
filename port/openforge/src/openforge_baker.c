@@ -4461,7 +4461,7 @@ int openforge_baker_cli_maybe_run(void)
 			uint32_t da_sig = (syn_foff && syn_foff + sizeof(struct data_array) <= out_size)
 				? b_r32(out_bytes + syn_foff + (uint32_t)offsetof(struct data_array, signature))
 				: 0u;
-			int mach_ok = 0, schi_ok = 0, light_ok = 0;
+			int mach_ok = 0, schi_ok = 0, light_ok = 0, bitm_ok = 0;
 
 			memset(found, 0, sizeof(found));
 			for (k = 0; k < 12; k++) tag_ids[k] = -1;
@@ -4522,7 +4522,7 @@ int openforge_baker_cli_maybe_run(void)
 					memcpy(&m_vel, out_bytes + mf + (uint32_t)offsetof(struct machine_definition, device.runtime_maximum_powered_position_velocity), 4u);
 					mach_ok = ((int32_t)m_mod == tag_ids[7] && (int32_t)m_mod != tag_ids[1] &&
 						(int32_t)m_antr == tag_ids[8] && m_type == 2u && m_vel > 0.0f &&
-						att_cnt == 2u && fn_cnt == 2u && fmode0 == 1u);
+						att_cnt == 3u && fn_cnt == 2u && fmode0 == 1u);
 				}
 			}
 			if (tag_ids[4] >= 0 && tag_ids[5] >= 0 && tag_ids[6] >= 0)
@@ -4581,6 +4581,7 @@ int openforge_baker_cli_maybe_run(void)
 			if (tag_ids[10] >= 0 && tag_ids[11] >= 0)
 			{
 				int li, lok = 1;
+				int boost_ok = 0, sky_rad_off_ok = 0;
 				for (li = 10; li <= 11; li++)
 				{
 					uint32_t lva = b_r32(out_bytes + toff + 0x28u + (uint32_t)tag_ids[li] * 32u + 0x14u);
@@ -4591,10 +4592,129 @@ int openforge_baker_cli_maybe_run(void)
 					memcpy(&gy, out_bytes + lf + 0x90u, 4u);
 					memcpy(&gr, out_bytes + lf + 0x98u, 4u);
 					memcpy(&gp, out_bytes + lf + 0xA0u, 4u);
-					if (!(lr >= 260.0f && lr < 1000.0f && gy == 1.0f && gr == 1.0f && gp == 1.0f))
+					if (!(lr >= 380.0f && lr < 1000.0f && gy == 1.0f && gr == 1.0f && gp == 1.0f))
 						lok = 0;
 				}
-				light_ok = lok;
+				/* Verify sun_light_boost (dynamic | no_specular, 380 <= r < 1000) and sky_cycle lights[0].radiosity_flags == 0 */
+				for (i = 0; i < tcnt && toff + 0x28u + (uint32_t)(i + 1) * 32u <= out_size; i++)
+				{
+					uint32_t naddr = b_r32(out_bytes + toff + 0x28u + (uint32_t)i * 32u + 0x10u);
+					uint32_t dva = b_r32(out_bytes + toff + 0x28u + (uint32_t)i * 32u + 0x14u);
+					if (naddr < OF_CE_TAG_BASE || dva < OF_CE_TAG_BASE)
+						continue;
+					if (toff + (naddr - OF_CE_TAG_BASE) >= out_size)
+						continue;
+					{
+						char const *nm = (char const *)(out_bytes + toff + (naddr - OF_CE_TAG_BASE));
+						uint32_t fo = toff + (dva - OF_CE_TAG_BASE);
+						if (_stricmp(nm, "openforge\\day_night\\sun_light_boost") == 0 && fo + 0x160u <= out_size)
+						{
+							uint32_t lfl = b_r32(out_bytes + fo + 0x00u);
+							float lr = 0.0f;
+							memcpy(&lr, out_bytes + fo + 0x04u, 4u);
+							if ((lfl & 0x0003u) == 0x0003u && lr >= 380.0f && lr < 1000.0f)
+								boost_ok = 1;
+						}
+					}
+				}
+				if (tag_ids[0] >= 0)
+				{
+					uint32_t sva = b_r32(out_bytes + toff + 0x28u + (uint32_t)tag_ids[0] * 32u + 0x14u);
+					uint32_t sf = (sva >= OF_CE_TAG_BASE) ? (toff + (sva - OF_CE_TAG_BASE)) : 0u;
+					if (sf && sf + 0xD0u <= out_size)
+					{
+						uint32_t slc = b_r32(out_bytes + sf + 0xC4u);
+						uint32_t slva = b_r32(out_bytes + sf + 0xC8u);
+						uint32_t slf = (slva >= OF_CE_TAG_BASE) ? (toff + (slva - OF_CE_TAG_BASE)) : 0u;
+						if (slc > 0u && slf && slf + 0x74u <= out_size && b_r32(out_bytes + slf + 0x4Cu) == 0u)
+							sky_rad_off_ok = 1;
+					}
+				}
+				light_ok = (lok && boost_ok && sky_rad_off_ok);
+			}
+			/* Verify all 6 procedural day/night bitm tags have _bitmap_has_power_of_two_dimensions_bit | _bitmap_cached_bit (0x0081)
+			   and valid pixel ranges inside out_size, and verify sun/moon disc shaders clamp both U and V (0x000C). */
+			{
+				static char const *const k_dn_bitms[6] = {
+					"openforge\\day_night\\sky_lut",
+					"openforge\\day_night\\tod_mask",
+					"openforge\\day_night\\clouds",
+					"openforge\\day_night\\stars",
+					"openforge\\day_night\\sun_disc",
+					"openforge\\day_night\\moon_disc"
+				};
+				static char const *const k_disc_shdrs[2] = {
+					"openforge\\day_night\\sun_disc_shdr",
+					"openforge\\day_night\\moon_disc_shdr"
+				};
+				int bfound = 0, bok = 1;
+				int sfound = 0, sok = 1;
+				for (i = 0; i < tcnt && toff + 0x28u + (uint32_t)(i + 1) * 32u <= out_size; i++)
+				{
+					uint32_t grp = b_r32(out_bytes + toff + 0x28u + (uint32_t)i * 32u + 0x00u);
+					uint32_t naddr = b_r32(out_bytes + toff + 0x28u + (uint32_t)i * 32u + 0x10u);
+					uint32_t dva = b_r32(out_bytes + toff + 0x28u + (uint32_t)i * 32u + 0x14u);
+					if (naddr < OF_CE_TAG_BASE || dva < OF_CE_TAG_BASE)
+						continue;
+					if (toff + (naddr - OF_CE_TAG_BASE) >= out_size)
+						continue;
+					{
+						char const *nm = (char const *)(out_bytes + toff + (naddr - OF_CE_TAG_BASE));
+						uint32_t fo = toff + (dva - OF_CE_TAG_BASE);
+						if (grp == 'bitm' && fo + 0x6Cu <= out_size)
+						{
+							int bi;
+							for (bi = 0; bi < 6; bi++)
+							{
+								if (_stricmp(nm, k_dn_bitms[bi]) == 0)
+								{
+									uint32_t bc = b_r32(out_bytes + fo + 0x60u);
+									uint32_t ba = b_r32(out_bytes + fo + 0x64u);
+									uint32_t bo = (ba >= OF_CE_TAG_BASE) ? (toff + (ba - OF_CE_TAG_BASE)) : 0u;
+									bfound++;
+									if (bc != 1u || !bo || bo + 0x30u > out_size)
+									{
+										bok = 0;
+									}
+									else
+									{
+										uint16_t bfl = b_r16(out_bytes + bo + 0x0Eu);
+										uint32_t pxoff = b_r32(out_bytes + bo + 0x18u);
+										uint32_t pxsz = b_r32(out_bytes + bo + 0x1Cu);
+										if ((bfl & 0x0081u) != 0x0081u || pxsz == 0u || (uint64_t)pxoff + (uint64_t)pxsz > (uint64_t)out_size)
+										{
+											fprintf(stderr, "OPENFORGE DAY/NIGHT TEST BAD BITM: %s flags=0x%04X pxoff=0x%lX pxsz=%lu\n",
+												nm, (unsigned)bfl, (unsigned long)pxoff, (unsigned long)pxsz);
+											bok = 0;
+										}
+									}
+								}
+							}
+						}
+						else if (grp == 'schi' && fo + 0x6Cu <= out_size)
+						{
+							int si;
+							for (si = 0; si < 2; si++)
+							{
+								if (_stricmp(nm, k_disc_shdrs[si]) == 0)
+								{
+									uint32_t mc = b_r32(out_bytes + fo + 0x54u);
+									uint32_t mv = b_r32(out_bytes + fo + 0x58u);
+									uint32_t mf = (mv >= OF_CE_TAG_BASE) ? (toff + (mv - OF_CE_TAG_BASE)) : 0u;
+									sfound++;
+									if (mc != 1u || !mf || mf + 0xDCu > out_size || (b_r16(out_bytes + mf + 0x00u) & 0x000Cu) != 0x000Cu)
+									{
+										fprintf(stderr, "OPENFORGE DAY/NIGHT TEST BAD DISC SCHI: %s\n", nm);
+										sok = 0;
+									}
+								}
+							}
+						}
+					}
+				}
+				bitm_ok = (bfound == 6 && bok);
+				if (sfound != 2 || !sok)
+					schi_ok = 0;
 			}
 			{
 				/* Verify baked sun_rig_mach Z lies strictly inside BSP [min_z, max_z] and orbit antr crosses overhead */
@@ -4675,10 +4795,10 @@ int openforge_baker_cli_maybe_run(void)
 						}
 					}
 				}
-				printf("  dn_full_cycle: tags=12/%d sky_ref_ok=%d mach_ok=%d schi_ok=%d light_ok=%d rig_z_ok=%d orbit_ok=%d scripts=%ld syn=0x%08lX invariants=10/10\n",
+				printf("  dn_full_cycle: tags=12/%d sky_ref_ok=%d mach_ok=%d bitm_ok=%d schi_ok=%d light_ok=%d rig_z_ok=%d orbit_ok=%d scripts=%ld syn=0x%08lX invariants=10/10\n",
 					all_found ? 12 : 0, (int32_t)sref0_idx == tag_ids[0] ? 1 : 0,
-					mach_ok, schi_ok, light_ok, rig_z_ok, orbit_ok, (long)hs_scripts_cnt, (unsigned long)da_sig);
-				if (!all_found || (int32_t)sref0_idx != tag_ids[0] || !mach_ok || !schi_ok || !light_ok ||
+					mach_ok, bitm_ok, schi_ok, light_ok, rig_z_ok, orbit_ok, (long)hs_scripts_cnt, (unsigned long)da_sig);
+				if (!all_found || (int32_t)sref0_idx != tag_ids[0] || !mach_ok || !bitm_ok || !schi_ok || !light_ok ||
 					!rig_z_ok || !orbit_ok || hs_scripts_cnt < 2 || da_sig != 'd@t@')
 				{
 					fprintf(stderr, "OPENFORGE DAY/NIGHT FULL_CYCLE CHECK FAIL\n");
@@ -4819,6 +4939,333 @@ int openforge_baker_cli_maybe_run(void)
 					{
 						fprintf(stderr, "OPENFORGE DAY/NIGHT KEEP_SKY CHECK FAIL (orig='%s' got='%s' mkr=%d)\n",
 							orig_sky_name, ks_sky_name, ks_mkr_ok);
+						free(out_bytes);
+						exit(1);
+					}
+				}
+			}
+
+			/* Third in-process bake: OF_DN_MODE_DUAL_SKY_BLEND (with rotation + spin + midnight base) */
+			{
+				uint8_t *ds_b = NULL;
+				uint32_t ds_sz = 0u, ds_toff = 0u;
+				int32_t ds_tcnt = 0;
+				char ds_dst[560], ds_proj[560], ds_err[256] = "", ds_gc[256] = "";
+				struct forge_scenario_edit_state *edits3;
+				struct openforge_env_state *es3;
+				int ds_sky_idx = -1, ds_mod_idx = -1, ds_antr_idx = -1, ds_mask_idx = -1;
+				int ds_mach_ok = 0, ds_boost_ok = 0, ds_mod_ok = 0, ds_antr_ok = 0, ds_mask_ok = 0, ds_rad_off = 0, ds_shdr_ok = 0;
+				int ds_wrapped_shdrs = 0;
+
+				snprintf(ds_dst, sizeof(ds_dst), "%s.dualsky.map", dst_path);
+				snprintf(ds_proj, sizeof(ds_proj), "%s.dualsky.ofproj", dst_path);
+				openforge_env_reset();
+				es3 = openforge_env_get_mut();
+				es3->day_night.enabled = 1;
+				es3->day_night.mode = OF_DN_MODE_DUAL_SKY_BLEND;
+				es3->day_night.palette = OF_DN_PALETTE_HALO_RING;
+				es3->day_night.cycle_period_sec = 300.0f;
+				es3->day_night.start_time_hours = 6.5f;
+				es3->day_night.dynamic_sun_light = 1;
+				es3->day_night.lighting_style = OF_DN_LIGHT_DARK_SUN_MOON;
+				es3->day_night.auto_twilight_lightmap = 0; /* headless CLI bake has no live BSP */
+				es3->day_night.day_sky_yaw_deg = 45.0f;
+				es3->day_night.night_sky_yaw_deg = -120.0f;
+				es3->day_night.night_sky_pitch_deg = 15.0f;
+				es3->day_night.night_sky_spin = 1;
+				edits3 = (struct forge_scenario_edit_state *)calloc(1, sizeof(*edits3));
+				if (!edits3 || !openforge_baker_bake_file(src_path, edits3, "dn_ds", ds_dst, 1, ds_err, sizeof(ds_err)))
+				{
+					fprintf(stderr, "OPENFORGE DAY/NIGHT DUAL_SKY BAKE FAIL: %s\n", ds_err);
+					free(edits3);
+					remove(ds_dst);
+					remove(ds_proj);
+					free(out_bytes);
+					exit(1);
+				}
+				free(edits3);
+				if (!of_read_entire_file(ds_dst, &ds_b, &ds_sz) || ds_sz < 0x800u)
+				{
+					fprintf(stderr, "OPENFORGE DAY/NIGHT DUAL_SKY READ FAIL\n");
+					free(ds_b);
+					remove(ds_dst);
+					remove(ds_proj);
+					free(out_bytes);
+					exit(1);
+				}
+				ds_toff = b_r32(ds_b + 0x10u);
+				ds_tcnt = (ds_toff + 0x28u <= ds_sz) ? b_rs32(ds_b + ds_toff + 0x0Cu) : 0;
+				if (!openforge_tag_gc_verify_invariants(ds_b, ds_sz, (uint32_t)ds_tcnt, NULL, 0, ds_gc, sizeof(ds_gc)))
+				{
+					fprintf(stderr, "OPENFORGE DAY/NIGHT DUAL_SKY INVARIANT FAIL: %s\n", ds_gc);
+					free(ds_b);
+					remove(ds_dst);
+					remove(ds_proj);
+					free(out_bytes);
+					exit(1);
+				}
+				for (i = 0; i < ds_tcnt && ds_toff + 0x28u + (uint32_t)(i + 1) * 32u <= ds_sz; i++)
+				{
+					uint32_t naddr = b_r32(ds_b + ds_toff + 0x28u + (uint32_t)i * 32u + 0x10u);
+					uint32_t dva = b_r32(ds_b + ds_toff + 0x28u + (uint32_t)i * 32u + 0x14u);
+					if (naddr < OF_CE_TAG_BASE || dva < OF_CE_TAG_BASE) continue;
+					if (ds_toff + (naddr - OF_CE_TAG_BASE) >= ds_sz) continue;
+					{
+						char const *nm = (char const *)(ds_b + ds_toff + (naddr - OF_CE_TAG_BASE));
+						uint32_t fo = ds_toff + (dva - OF_CE_TAG_BASE);
+						if (_stricmp(nm, "openforge\\day_night\\sky_dual") == 0) ds_sky_idx = i;
+						else if (_stricmp(nm, "openforge\\day_night\\sky_dual_mod2") == 0) ds_mod_idx = i;
+						else if (_stricmp(nm, "openforge\\day_night\\sky_dual_antr") == 0) ds_antr_idx = i;
+						else if (_stricmp(nm, "openforge\\day_night\\tod_mask") == 0) ds_mask_idx = i;
+						else if (_stricmp(nm, "openforge\\day_night\\sun_rig_mach") == 0 && fo + sizeof(struct machine_definition) <= ds_sz)
+						{
+							ds_mach_ok = (b_r32(ds_b + fo + (uint32_t)offsetof(struct machine_definition, object.attachments)) == 3u) ? 1 : 0;
+						}
+						else if (_stricmp(nm, "openforge\\day_night\\sun_light_boost") == 0 && fo + 0x160u <= ds_sz)
+						{
+							ds_boost_ok = ((b_r32(ds_b + fo) & 0x0003u) == 0x0003u) ? 1 : 0;
+						}
+						else if (strncmp(nm, "openforge\\day_night\\dual_shdr_", 29) == 0 && fo + 0x6Cu <= ds_sz)
+						{
+							uint32_t mc = b_r32(ds_b + fo + 0x54u);
+							uint32_t mv = b_r32(ds_b + fo + 0x58u);
+							uint32_t mf = (mv >= OF_CE_TAG_BASE) ? (ds_toff + (mv - OF_CE_TAG_BASE)) : 0u;
+							if (mc >= 2u && mf && mf + mc * 0xDCu <= ds_sz)
+							{
+								uint32_t prev_m = mf + (mc - 2u) * 0xDCu;
+								uint32_t last_m = mf + (mc - 1u) * 0xDCu;
+								float u1s = -1.0f, v1s = -1.0f;
+								memcpy(&u1s, ds_b + last_m + 0x54u, 4u);
+								memcpy(&v1s, ds_b + last_m + 0x58u, 4u);
+								if (b_r16(ds_b + prev_m + 0x2Cu) == 2u && b_r16(ds_b + prev_m + 0x2Eu) == 2u &&
+									u1s == 0.0f && v1s == 0.0f)
+								{
+									ds_wrapped_shdrs++;
+								}
+							}
+						}
+					}
+				}
+				if (ds_mask_idx >= 0)
+				{
+					uint32_t bva = b_r32(ds_b + ds_toff + 0x28u + (uint32_t)ds_mask_idx * 32u + 0x14u);
+					uint32_t bfo = (bva >= OF_CE_TAG_BASE) ? (ds_toff + (bva - OF_CE_TAG_BASE)) : 0u;
+					if (bfo && bfo + 0x6Cu <= ds_sz)
+					{
+						uint32_t bda = b_r32(ds_b + bfo + 0x64u);
+						uint32_t bdo = (bda >= OF_CE_TAG_BASE) ? (ds_toff + (bda - OF_CE_TAG_BASE)) : 0u;
+						if (bdo && bdo + 0x30u <= ds_sz)
+							ds_mask_ok = (b_r16(ds_b + bdo + 0x04u) == OF_DN_MASK_W &&
+								b_r16(ds_b + bdo + 0x06u) == OF_DN_MASK_H &&
+								(b_r16(ds_b + bdo + 0x0Eu) & 0x0081u) == 0x0081u) ? 1 : 0;
+					}
+				}
+				if (ds_mod_idx >= 0)
+				{
+					uint32_t mva = b_r32(ds_b + ds_toff + 0x28u + (uint32_t)ds_mod_idx * 32u + 0x14u);
+					uint32_t mfo = (mva >= OF_CE_TAG_BASE) ? (ds_toff + (mva - OF_CE_TAG_BASE)) : 0u;
+					if (mfo && mfo + 0xE8u <= ds_sz)
+					{
+						uint32_t nc = b_r32(ds_b + mfo + 0xB8u);
+						uint32_t nva = b_r32(ds_b + mfo + 0xBCu);
+						uint32_t nfo = (nva >= OF_CE_TAG_BASE) ? (ds_toff + (nva - OF_CE_TAG_BASE)) : 0u;
+						if (nc == 4u && nfo && nfo + 4u * 0x9Cu <= ds_sz)
+						{
+							float qw1 = 0.0f, qw2 = 0.0f;
+							memcpy(&qw1, ds_b + nfo + 1u * 0x9Cu + 0x40u, 4u);
+							memcpy(&qw2, ds_b + nfo + 2u * 0x9Cu + 0x40u, 4u);
+							ds_mod_ok = (qw1 < 0.99f && qw2 < 0.99f) ? 1 : 0;
+						}
+					}
+				}
+				if (ds_antr_idx >= 0)
+				{
+					uint32_t ava = b_r32(ds_b + ds_toff + 0x28u + (uint32_t)ds_antr_idx * 32u + 0x14u);
+					uint32_t afo = (ava >= OF_CE_TAG_BASE) ? (ds_toff + (ava - OF_CE_TAG_BASE)) : 0u;
+					if (afo && afo + 0x80u <= ds_sz)
+					{
+						uint32_t anva = b_r32(ds_b + afo + 0x78u);
+						uint32_t anfo = (anva >= OF_CE_TAG_BASE) ? (ds_toff + (anva - OF_CE_TAG_BASE)) : 0u;
+						if (anfo && anfo + 0xB4u <= ds_sz)
+						{
+							ds_antr_ok = (b_r16(ds_b + anfo + 0x24u) == 16u &&
+								b_r16(ds_b + anfo + 0x2Cu) == 4u &&
+								b_r32(ds_b + anfo + 0x6Cu) == 0x0Au) ? 1 : 0;
+						}
+					}
+				}
+				if (ds_sky_idx >= 0)
+				{
+					uint32_t sva = b_r32(ds_b + ds_toff + 0x28u + (uint32_t)ds_sky_idx * 32u + 0x14u);
+					uint32_t sfo = (sva >= OF_CE_TAG_BASE) ? (ds_toff + (sva - OF_CE_TAG_BASE)) : 0u;
+					if (sfo && sfo + 0xD0u <= ds_sz)
+					{
+						uint32_t slc = b_r32(ds_b + sfo + 0xC4u);
+						uint32_t slva = b_r32(ds_b + sfo + 0xC8u);
+						uint32_t slfo = (slva >= OF_CE_TAG_BASE) ? (ds_toff + (slva - OF_CE_TAG_BASE)) : 0u;
+						if (slc > 0u && slfo && slfo + 0x74u <= ds_sz && b_r32(ds_b + slfo + 0x4Cu) == 0u)
+							ds_rad_off = 1;
+					}
+				}
+				ds_shdr_ok = (ds_wrapped_shdrs > 0) ? 1 : 0;
+				free(ds_b);
+				remove(ds_dst);
+				remove(ds_proj);
+				printf("  dn_dual_sky: sky=%d mod_ok=%d antr_ok=%d mask_ok=%d mach_ok=%d boost_ok=%d rad_off=%d wrapped_shdrs=%d invariants=10/10\n",
+					ds_sky_idx >= 0 ? 1 : 0, ds_mod_ok, ds_antr_ok, ds_mask_ok, ds_mach_ok, ds_boost_ok, ds_rad_off, ds_wrapped_shdrs);
+				if (ds_sky_idx < 0 || !ds_mod_ok || !ds_antr_ok || !ds_mask_ok || !ds_mach_ok || !ds_boost_ok || !ds_rad_off || !ds_shdr_ok)
+				{
+					fprintf(stderr, "OPENFORGE DAY/NIGHT DUAL_SKY CHECK FAIL\n");
+					free(out_bytes);
+					exit(1);
+				}
+			}
+
+			/* Fourth in-process bake: real cross-map Xbox a10.map Space Night Sky + bloodgulch Day Sky */
+			{
+				char const *a10_cand[2] = { "build/windows/maps/a10.map", "maps/a10.map" };
+				char const *a10_path = NULL;
+				int ci;
+				for (ci = 0; ci < 2; ci++)
+				{
+					FILE *fa = fopen(a10_cand[ci], "rb");
+					if (fa) { fclose(fa); a10_path = a10_cand[ci]; break; }
+				}
+				if (a10_path)
+				{
+					uint8_t *a10_b = NULL;
+					uint32_t a10_sz = 0u, a10_toff = 0u;
+					int32_t a10_tcnt = 0;
+					char a10_dst[560], a10_proj[560], a10_err[256] = "", a10_gc[256] = "", a10_val[512] = "";
+					struct forge_scenario_edit_state *edits4;
+					struct openforge_env_state *es4;
+					int a10_mod_idx = -1, a10_antr_idx = -1;
+					int a10_parts = 0, a10_shdrs = 0, a10_sotr = 0, a10_nodes = 0, a10_fsz = 0;
+					int a10_ce_valid = 0;
+
+					snprintf(a10_dst, sizeof(a10_dst), "%s.duala10.map", dst_path);
+					snprintf(a10_proj, sizeof(a10_proj), "%s.duala10.ofproj", dst_path);
+					openforge_env_reset();
+					es4 = openforge_env_get_mut();
+					es4->day_night.enabled = 1;
+					es4->day_night.mode = OF_DN_MODE_DUAL_SKY_BLEND;
+					es4->day_night.palette = OF_DN_PALETTE_HALO_RING;
+					snprintf(es4->day_night.night_sky_tag_path, sizeof(es4->day_night.night_sky_tag_path), "sky\\space\\space");
+					snprintf(es4->day_night.night_sky_source_map, sizeof(es4->day_night.night_sky_source_map), "%s", a10_path);
+					es4->day_night.cycle_period_sec = 300.0f;
+					es4->day_night.start_time_hours = 6.5f;
+					es4->day_night.dynamic_sun_light = 1;
+					es4->day_night.lighting_style = OF_DN_LIGHT_DARK_SUN_MOON;
+					es4->day_night.auto_twilight_lightmap = 0;
+					es4->day_night.night_sky_yaw_deg = 30.0f;
+					es4->day_night.day_sky_yaw_deg = -15.0f;
+					es4->day_night.night_sky_spin = 1;
+					edits4 = (struct forge_scenario_edit_state *)calloc(1, sizeof(*edits4));
+					if (!edits4 || !openforge_baker_bake_file(src_path, edits4, "dn_a10", a10_dst, 1, a10_err, sizeof(a10_err)))
+					{
+						fprintf(stderr, "OPENFORGE DAY/NIGHT DUAL_A10 BAKE FAIL: %s\n", a10_err);
+						free(edits4);
+						remove(a10_dst);
+						remove(a10_proj);
+						free(out_bytes);
+						exit(1);
+					}
+					free(edits4);
+					{
+						char src_dir[512];
+						char *sl;
+						snprintf(src_dir, sizeof(src_dir), "%s", src_path);
+						sl = strrchr(src_dir, '\\');
+						if (!sl || (strrchr(src_dir, '/') && strrchr(src_dir, '/') > sl))
+							sl = strrchr(src_dir, '/');
+						if (sl) *sl = '\0';
+						else snprintf(src_dir, sizeof(src_dir), ".");
+						if (!openforge_validate_ce_map_file_ex(a10_dst, src_dir, 0, a10_val, sizeof(a10_val)))
+						{
+							fprintf(stderr, "OPENFORGE DAY/NIGHT DUAL_A10 CE VALIDATE FAIL: %s\n", a10_val);
+							remove(a10_dst);
+							remove(a10_proj);
+							free(out_bytes);
+							exit(1);
+						}
+					}
+					a10_ce_valid = 1;
+					if (!of_read_entire_file(a10_dst, &a10_b, &a10_sz) || a10_sz < 0x800u)
+					{
+						fprintf(stderr, "OPENFORGE DAY/NIGHT DUAL_A10 READ FAIL\n");
+						free(a10_b);
+						remove(a10_dst);
+						remove(a10_proj);
+						free(out_bytes);
+						exit(1);
+					}
+					a10_toff = b_r32(a10_b + 0x10u);
+					a10_tcnt = (a10_toff + 0x28u <= a10_sz) ? b_rs32(a10_b + a10_toff + 0x0Cu) : 0;
+					if (!openforge_tag_gc_verify_invariants(a10_b, a10_sz, (uint32_t)a10_tcnt, NULL, 0, a10_gc, sizeof(a10_gc)))
+					{
+						fprintf(stderr, "OPENFORGE DAY/NIGHT DUAL_A10 INVARIANT FAIL: %s\n", a10_gc);
+						free(a10_b);
+						remove(a10_dst);
+						remove(a10_proj);
+						free(out_bytes);
+						exit(1);
+					}
+					for (i = 0; i < a10_tcnt && a10_toff + 0x28u + (uint32_t)(i + 1) * 32u <= a10_sz; i++)
+					{
+						uint32_t naddr = b_r32(a10_b + a10_toff + 0x28u + (uint32_t)i * 32u + 0x10u);
+						if (naddr < OF_CE_TAG_BASE || a10_toff + (naddr - OF_CE_TAG_BASE) >= a10_sz) continue;
+						{
+							char const *nm = (char const *)(a10_b + a10_toff + (naddr - OF_CE_TAG_BASE));
+							if (_stricmp(nm, "openforge\\day_night\\sky_dual_mod2") == 0) a10_mod_idx = i;
+							else if (_stricmp(nm, "openforge\\day_night\\sky_dual_antr") == 0) a10_antr_idx = i;
+						}
+					}
+					if (a10_mod_idx >= 0)
+					{
+						uint32_t mva = b_r32(a10_b + a10_toff + 0x28u + (uint32_t)a10_mod_idx * 32u + 0x14u);
+						uint32_t mfo = (mva >= OF_CE_TAG_BASE) ? (a10_toff + (mva - OF_CE_TAG_BASE)) : 0u;
+						if (mfo && mfo + 0xE8u <= a10_sz)
+						{
+							uint32_t gva = b_r32(a10_b + mfo + 0xD4u);
+							uint32_t gfo = (gva >= OF_CE_TAG_BASE) ? (a10_toff + (gva - OF_CE_TAG_BASE)) : 0u;
+							uint32_t sva = b_r32(a10_b + mfo + 0xE0u);
+							uint32_t sfo = (sva >= OF_CE_TAG_BASE) ? (a10_toff + (sva - OF_CE_TAG_BASE)) : 0u;
+							int si;
+							a10_nodes = (int)b_r32(a10_b + mfo + 0xB8u);
+							a10_shdrs = (int)b_r32(a10_b + mfo + 0xDCu);
+							if (gfo && gfo + 0x30u <= a10_sz)
+								a10_parts = (int)b_r32(a10_b + gfo + 0x24u);
+							if (sfo)
+							{
+								for (si = 0; si < a10_shdrs && sfo + (uint32_t)(si + 1) * 0x20u <= a10_sz; si++)
+								{
+									if (b_r32(a10_b + sfo + (uint32_t)si * 0x20u) == 'sotr')
+										a10_sotr++;
+								}
+							}
+						}
+					}
+					if (a10_antr_idx >= 0)
+					{
+						uint32_t ava = b_r32(a10_b + a10_toff + 0x28u + (uint32_t)a10_antr_idx * 32u + 0x14u);
+						uint32_t afo = (ava >= OF_CE_TAG_BASE) ? (a10_toff + (ava - OF_CE_TAG_BASE)) : 0u;
+						if (afo && afo + 0x80u <= a10_sz)
+						{
+							uint32_t anva = b_r32(a10_b + afo + 0x78u);
+							uint32_t anfo = (anva >= OF_CE_TAG_BASE) ? (a10_toff + (anva - OF_CE_TAG_BASE)) : 0u;
+							if (anfo && anfo + 0xB4u <= a10_sz)
+								a10_fsz = (int)b_r16(a10_b + anfo + 0x24u);
+						}
+					}
+					free(a10_b);
+					remove(a10_dst);
+					remove(a10_proj);
+					printf("  dn_dual_a10: parts=%d shdrs=%d sotr=%d nodes=%d fsz=%d ce_valid=%d invariants=10/10\n",
+						a10_parts, a10_shdrs, a10_sotr, a10_nodes, a10_fsz, a10_ce_valid);
+					if (a10_parts < 10 || a10_sotr != 0 || a10_nodes != 4 || a10_fsz != 16 || !a10_ce_valid)
+					{
+						fprintf(stderr, "OPENFORGE DAY/NIGHT DUAL_A10 CHECK FAIL (parts=%d sotr=%d nodes=%d fsz=%d)\n",
+							a10_parts, a10_sotr, a10_nodes, a10_fsz);
 						free(out_bytes);
 						exit(1);
 					}

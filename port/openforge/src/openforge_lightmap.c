@@ -154,6 +154,7 @@ static struct
 	int page_count;
 	struct of_lm_page_cache pages[OF_LM_MAX_PAGES];
 	int preview_before;
+	int rebake_was_midnight;
 	int has_orig_normals;
 	long orig_normals_bsp;
 	uint8_t orig_default_lighting[256];
@@ -314,6 +315,7 @@ void openforge_lightmap_rebake_defaults(struct openforge_lightmap_rebake_opts *r
 	r->denoise_passes = 1;
 	r->use_sky_radiosity = 0;
 	r->force_cpu = 0;
+	r->midnight_zero_sun = 0;
 	memset(&r->sky_rad, 0, sizeof(r->sky_rad));
 }
 
@@ -407,6 +409,7 @@ void openforge_lightmap_level_reset(void)
 	s_lm_cache.bitm_tag_path[0] = '\0';
 	s_lm_cache.page_count = 0;
 	s_lm_cache.preview_before = 0;
+	s_lm_cache.rebake_was_midnight = 0;
 	memset(&s_async_rebake, 0, sizeof(s_async_rebake));
 	lm_free_orig_normals();
 	openforge_lightmap_gpu_level_reset();
@@ -1406,7 +1409,7 @@ static int openforge_lightmap_apply_page_subset(
 			sbsp->default_lighting.ambient_color.blue = lm_clampf(0.5f * (rebake_opts->sky_top[2] + rebake_opts->sky_ground[2]), 0.02f, 1.0f);
 			if (sbsp->default_lighting.distant_light_count > 0)
 			{
-				float si = lm_clampf(rebake_opts->sun_intensity, 0.02f, 1.0f);
+				float si = (rebake_opts->sun_intensity <= 0.001f) ? 0.0f : lm_clampf(rebake_opts->sun_intensity, 0.02f, 1.0f);
 				sbsp->default_lighting.distant_lights[0].color.red = rebake_opts->sun_color[0] * si;
 				sbsp->default_lighting.distant_lights[0].color.green = rebake_opts->sun_color[1] * si;
 				sbsp->default_lighting.distant_lights[0].color.blue = rebake_opts->sun_color[2] * si;
@@ -3167,6 +3170,9 @@ int openforge_lightmap_rebake_live(
 
 	memset(page_done, 0, sizeof(page_done));
 	s_lm_cache.preview_before = 0;
+	s_lm_cache.rebake_was_midnight = (opts->midnight_zero_sun ||
+		(opts->blend >= 0.999f && opts->sun_intensity <= 0.001f &&
+		 opts->keep_interior_lamps <= 0.001f && !opts->use_sky_radiosity)) ? 1 : 0;
 	clight_cnt = lm_compact_lights(lights, light_count, clights, OPENFORGE_MAX_BAKE_LIGHTS);
 	t0 = openforge_lightmap_gpu_now_ms();
 	use_gpu = (!opts->force_cpu && lm_ensure_gpu_scene(sbsp)) ? 1 : 0;
@@ -3209,6 +3215,9 @@ int openforge_lightmap_rebake_dirty_begin_ex(
 	if (!opts || !sbsp || !lm_ensure_live_cache() || sbsp->lightmaps.count <= 0)
 		return 0;
 	s_lm_cache.preview_before = 0;
+	s_lm_cache.rebake_was_midnight = (opts->midnight_zero_sun ||
+		(opts->blend >= 0.999f && opts->sun_intensity <= 0.001f &&
+		 opts->keep_interior_lamps <= 0.001f && !opts->use_sky_radiosity)) ? 1 : 0;
 	memset(&s_async_rebake, 0, sizeof(s_async_rebake));
 	s_async_rebake.active = 1;
 	s_async_rebake.silent = silent ? 1 : 0;
@@ -3519,8 +3528,10 @@ int openforge_lightmap_bake_into_ce(
 				s_lm_cache.pages[pi].valid &&
 				s_lm_cache.pages[pi].width == w && s_lm_cache.pages[pi].height == h)
 			{
-				uint8_t const *src = (rebake_opts && rebake_opts->active &&
-					s_lm_cache.pages[pi].has_rebake && s_lm_cache.pages[pi].rebake_rgba)
+				int live_rebake_ok = (rebake_opts && rebake_opts->active &&
+					s_lm_cache.pages[pi].has_rebake && s_lm_cache.pages[pi].rebake_rgba &&
+					(!rebake_opts->midnight_zero_sun || s_lm_cache.rebake_was_midnight)) ? 1 : 0;
+				uint8_t const *src = live_rebake_ok
 					? s_lm_cache.pages[pi].rebake_rgba
 					: s_lm_cache.pages[pi].orig_rgba;
 				memcpy(rgba, src, (size_t)w * (size_t)h * 4u);
@@ -3534,7 +3545,8 @@ int openforge_lightmap_bake_into_ce(
 
 			if (rebake_opts && rebake_opts->active &&
 				!(cache_matches_tag && pi < s_lm_cache.page_count &&
-					s_lm_cache.pages[pi].has_rebake && s_lm_cache.pages[pi].rebake_rgba))
+					s_lm_cache.pages[pi].has_rebake && s_lm_cache.pages[pi].rebake_rgba &&
+					(!rebake_opts->midnight_zero_sun || s_lm_cache.rebake_was_midnight)))
 			{
 				/* Offline / CLI analytic rebake against CE BSP geometry */
 				int32_t lms_cnt = lm_rs32(out->data + root_foff + (uint32_t)offsetof(struct structure_bsp, lightmaps) + 0u);
@@ -3734,6 +3746,26 @@ int openforge_lightmap_bake_into_ce(
 								}
 								free(cov_next);
 								free(rgba_prev);
+							}
+						}
+						/* In midnight zero-sun mode, fill any remaining uncovered texels with midnight ambient floor */
+						if (rebake_opts->midnight_zero_sun ||
+							(blend >= 0.999f && rebake_opts->sun_intensity <= 0.001f &&
+							 rebake_opts->keep_interior_lamps <= 0.001f && !rebake_opts->use_sky_radiosity))
+						{
+							uint8_t fr = lm_f2u8(rebake_opts->sky_ground[0]);
+							uint8_t fg = lm_f2u8(rebake_opts->sky_ground[1]);
+							uint8_t fb = lm_f2u8(rebake_opts->sky_ground[2]);
+							size_t ci;
+							for (ci = 0; ci < n_pix; ci++)
+							{
+								if (!cov[ci])
+								{
+									rgba[ci * 4 + 0] = fr;
+									rgba[ci * 4 + 1] = fg;
+									rgba[ci * 4 + 2] = fb;
+									rgba[ci * 4 + 3] = 255;
+								}
 							}
 						}
 					}
@@ -3979,6 +4011,8 @@ int openforge_lightmap_sync_dynamic_normals_live(
 	}
 	if (sbsp->default_lighting.distant_light_count > 0)
 	{
+		int dl_i;
+		int zero_sun = (sun_color && (sun_color[0] + sun_color[1] + sun_color[2]) <= 0.0001f) ? 1 : 0;
 		sbsp->default_lighting.distant_lights[0].direction.i = -dir_toward[0];
 		sbsp->default_lighting.distant_lights[0].direction.j = -dir_toward[1];
 		sbsp->default_lighting.distant_lights[0].direction.k = -dir_toward[2];
@@ -3987,6 +4021,15 @@ int openforge_lightmap_sync_dynamic_normals_live(
 			sbsp->default_lighting.distant_lights[0].color.red = sun_color[0];
 			sbsp->default_lighting.distant_lights[0].color.green = sun_color[1];
 			sbsp->default_lighting.distant_lights[0].color.blue = sun_color[2];
+		}
+		if (zero_sun)
+		{
+			for (dl_i = 1; dl_i < sbsp->default_lighting.distant_light_count && dl_i < 2; dl_i++)
+			{
+				sbsp->default_lighting.distant_lights[dl_i].color.red = 0.0f;
+				sbsp->default_lighting.distant_lights[dl_i].color.green = 0.0f;
+				sbsp->default_lighting.distant_lights[dl_i].color.blue = 0.0f;
+			}
 		}
 	}
 	if (shadow_color)
@@ -4097,6 +4140,8 @@ int openforge_lightmap_sync_dynamic_normals_ce(
 			}
 			if ((int16_t)lm_r16(out->data + dl + (uint32_t)offsetof(struct render_lighting, distant_light_count)) > 0)
 			{
+				int16_t dl_cnt = (int16_t)lm_r16(out->data + dl + (uint32_t)offsetof(struct render_lighting, distant_light_count));
+				int zero_sun = (sun_color && (sun_color[0] + sun_color[1] + sun_color[2]) <= 0.0001f) ? 1 : 0;
 				if (sun_color)
 				{
 					lm_wf32(out->data + dl + 0x10u, sun_color[0]);
@@ -4106,6 +4151,13 @@ int openforge_lightmap_sync_dynamic_normals_ce(
 				lm_wf32(out->data + dl + 0x1Cu, -dir_toward[0]);
 				lm_wf32(out->data + dl + 0x20u, -dir_toward[1]);
 				lm_wf32(out->data + dl + 0x24u, -dir_toward[2]);
+				if (zero_sun && dl_cnt > 1)
+				{
+					uint32_t dl1 = dl + 0x28u;
+					lm_wf32(out->data + dl1 + 0x00u, 0.0f);
+					lm_wf32(out->data + dl1 + 0x04u, 0.0f);
+					lm_wf32(out->data + dl1 + 0x08u, 0.0f);
+				}
 			}
 			if (shadow_color)
 			{

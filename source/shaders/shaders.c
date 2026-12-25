@@ -635,7 +635,7 @@ void shader_texture_animation_evaluate(
 		1.0f : texture_animation->r_period;
 #ifdef OPENFORGE_BUILD
 	/* port: editor-only preview time override for long-period sky-cycle LUT animations */
-	if (s_of_shader_preview_override && u_period >= 55.0f)
+	if (s_of_shader_preview_override && u_period >= 40.0f)
 		u_time_value = s_of_shader_preview_time_sec;
 #endif
 

@@ -57,5 +57,6 @@ short mcc_pause_key_button(long parent, long child);
 short mcc_pause_key_offset(long parent, long child, short accept_width, short back_width);
 void mcc_pause_dispose(void);
 void mcc_pause_friendly_fire(boolean enabled);
+void mcc_pause_forge(boolean session);
 
 #endif

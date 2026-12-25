@@ -623,7 +623,15 @@ def generate_windows_build(n: Writer, sln: Any) -> None:
     if not faber_lite_src.is_file():
         faber_lite_src = Path(os.environ.get("FABERONLINE_LITE_DLL", ""))
     if not faber_lite_src.is_file():
-        faber_lite_src = Path("../FaberSuite/build/windows/FaberOnlineLite.dll")
+        for _cand in (
+            Path("../../FaberOnline/FaberOnline - Testing/build/windows/FaberOnlineLite.dll"),
+            Path("../../FaberOnline/FaberOnline - Main/build/windows/FaberOnlineLite.dll"),
+            Path("../FaberOnline/build/windows/FaberOnlineLite.dll"),
+            Path("../FaberSuite/build/windows/FaberOnlineLite.dll"),
+        ):
+            if _cand.is_file():
+                faber_lite_src = _cand
+                break
     if faber_lite_src.is_file():
         faber_lite_dst = BUILD / "FaberOnlineLite.dll"
         n.build(outputs=faber_lite_dst, rule="windows_copy", inputs=faber_lite_src)

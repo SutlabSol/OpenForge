@@ -125,11 +125,12 @@ int main(int argc, char **argv)
 
 		openforge_monitor_hud_generate_rgba(buf, 512, 288, OF_MON_HUD_THEME_BLUE);
 		CHECK(buf[(144 * 512 + 256) * 4 + 3] == 0, "expected transparent center pixel on blue visor");
-		/* Confirm radar (11%, 80%), shields (86%, 11%), forge box (86%, 20%), and ammo (12%, 11%) stay clear */
-		CHECK(buf[(230 * 512 + 56) * 4 + 3] == 0, "expected radar area transparent on blue visor");
-		CHECK(buf[(31 * 512 + 440) * 4 + 3] == 0, "expected shield area transparent on blue visor");
-		CHECK(buf[(57 * 512 + 440) * 4 + 3] == 0, "expected forge counter area transparent on blue visor");
-		CHECK(buf[(31 * 512 + 61) * 4 + 3] == 0, "expected ammo area transparent on blue visor");
+		/* Option B: soft peripheral visor veil extends to screen edges and stays lightly translucent over HUD corners */
+		CHECK(buf[(144 * 512 + 0) * 4 + 3] > 0 && buf[(144 * 512 + 0) * 4 + 3] < 45, "expected soft outer edge veil on blue visor");
+		CHECK(buf[(230 * 512 + 56) * 4 + 3] > 0 && buf[(230 * 512 + 56) * 4 + 3] < 45, "expected soft veil over radar on blue visor");
+		CHECK(buf[(31 * 512 + 440) * 4 + 3] > 0 && buf[(31 * 512 + 440) * 4 + 3] < 45, "expected soft veil over shields on blue visor");
+		CHECK(buf[(57 * 512 + 440) * 4 + 3] > 0 && buf[(57 * 512 + 440) * 4 + 3] < 45, "expected soft veil over forge counter on blue visor");
+		CHECK(buf[(31 * 512 + 61) * 4 + 3] > 0 && buf[(31 * 512 + 61) * 4 + 3] < 45, "expected soft veil over ammo on blue visor");
 		for (y = 32; y < 256; y += 32)
 		{
 			for (x = 0; x < 256; x += 8)
@@ -149,13 +150,15 @@ int main(int argc, char **argv)
 				CHECK(px[2] > px[0], "expected B > R on blue visor arc");
 			}
 		}
-		CHECK(max_blue_a > 120, "expected crisp blue dual-arc peak alpha (%d)", max_blue_a);
+		CHECK(max_blue_a > 100 && max_blue_a < 210, "expected slightly more transparent blue dual-arc peak alpha (%d)", max_blue_a);
+		CHECK(buf[(144 * 512 + 0) * 4 + 3] < buf[(144 * 512 + 58) * 4 + 3], "expected outer wash veil to decay toward screen edge");
 		CHECK(buf[(144 * 512 + 58) * 4 + 3] < buf[(144 * 512 + 66) * 4 + 3], "expected outer wash fade to decay");
 
 		openforge_monitor_hud_generate_rgba(buf, 512, 288, OF_MON_HUD_THEME_YELLOW);
 		CHECK(buf[(144 * 512 + 256) * 4 + 3] == 0, "expected transparent center pixel on yellow visor");
-		CHECK(buf[(230 * 512 + 56) * 4 + 3] == 0, "expected radar area transparent on yellow visor");
-		CHECK(buf[(31 * 512 + 440) * 4 + 3] == 0, "expected shield area transparent on yellow visor");
+		CHECK(buf[(144 * 512 + 0) * 4 + 3] > 0 && buf[(144 * 512 + 0) * 4 + 3] < 45, "expected soft outer edge veil on yellow visor");
+		CHECK(buf[(230 * 512 + 56) * 4 + 3] > 0 && buf[(230 * 512 + 56) * 4 + 3] < 45, "expected soft veil over radar on yellow visor");
+		CHECK(buf[(31 * 512 + 440) * 4 + 3] > 0 && buf[(31 * 512 + 440) * 4 + 3] < 45, "expected soft veil over shields on yellow visor");
 		for (x = 54; x <= 115; x++)
 		{
 			const unsigned char *px = &buf[(144 * 512 + x) * 4];
@@ -165,7 +168,7 @@ int main(int argc, char **argv)
 				CHECK(px[0] > px[2], "expected R > B on yellow visor arc");
 			}
 		}
-		CHECK(max_yellow_a > 120, "expected crisp yellow dual-arc peak alpha (%d)", max_yellow_a);
+		CHECK(max_yellow_a > 100 && max_yellow_a < 210, "expected slightly more transparent yellow dual-arc peak alpha (%d)", max_yellow_a);
 		return 0;
 	}
 

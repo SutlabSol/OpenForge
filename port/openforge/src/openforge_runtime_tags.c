@@ -16771,6 +16771,14 @@ long openforge_rt_create_a8r8g8b8_bitmap_tag(
 	tex = (D3DBaseTexture *)forge_session_calloc(sizeof(D3DBaseTexture));
 	if (!pix_mem || !tex)
 		return NONE;
+	{
+		extern BOOL platform_is_contiguous(const void *address);
+		if (!platform_is_contiguous(pix_mem))
+		{
+			fprintf(stderr, "openforge_rt_create_a8r8g8b8_bitmap_tag: WARNING non-contiguous memory for '%s' (%u bytes)\n",
+				tag_path, (unsigned)pixel_bytes);
+		}
+	}
 	if (is_pot)
 		rasterizer_xbox_bitmap_swizzle2d_long(pix_mem, argb_pixels, (short)width, (short)height);
 	else

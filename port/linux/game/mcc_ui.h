@@ -16,6 +16,12 @@ enum {
     MCC_PAUSE_ACTION_BLUE_TEAM,
     MCC_PAUSE_ACTION_SETTINGS,
     MCC_PAUSE_ACTION_FRIENDLY_FIRE
+#ifdef OPENFORGE_BUILD
+    ,
+    MCC_PAUSE_ACTION_FORGE_SAVE,
+    MCC_PAUSE_ACTION_FORGE_LIGHTMAP,
+    MCC_PAUSE_ACTION_FORGE_TEST_RETURN
+#endif
 };
 
 boolean mcc_ui_trusted_action(struct widget_instance *widget, word function);

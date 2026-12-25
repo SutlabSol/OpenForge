@@ -21,12 +21,14 @@ extern "C" {
 #define OF_DN_LUT_W 256
 #define OF_DN_LUT_H 64
 #define OF_DN_MASK_W 256
-#define OF_DN_MASK_H 4
+#define OF_DN_MASK_H 8
 #define OF_DN_CLOUD_SZ 128
 #define OF_DN_STAR_SZ 128
 #define OF_DN_DISC_SZ 64
 #define OF_DN_ANIM_FRAMES 64
 #define OF_DN_ANIM_FRAME_SIZE 16 /* 2 rotating nodes (sun_orbit, star_dome) * 8 bytes */
+#define OF_DN_DUAL_ANIM_FRAME_SIZE_LOCKED 8
+#define OF_DN_DUAL_ANIM_FRAME_SIZE_SPIN 16
 #define OF_DN_SKY_RADIUS 90000.0f
 
 #define OF_DN_MIN_PERIOD_SEC 60.0f
@@ -35,7 +37,9 @@ extern "C" {
 enum openforge_dn_mode
 {
 	OF_DN_MODE_FULL_CYCLE = 0,       /* Procedural Dawn/Day/Dusk/Night Sky + Sun/Moon + Stars + Light */
-	OF_DN_MODE_MOVING_SUN_KEEP_SKY   /* Keeps active map skybox, adds orbiting sun/flare + light */
+	OF_DN_MODE_MOVING_SUN_KEEP_SKY,  /* Keeps active map skybox, adds orbiting sun/flare + light */
+	OF_DN_MODE_DUAL_SKY_BLEND,       /* Day Sky <-> Imported Night/Space Sky cross-fade + rotation */
+	OF_DN_MODE_COUNT
 };
 
 enum openforge_dn_palette
@@ -86,6 +90,16 @@ struct openforge_day_night_state
 	int screen_mood_tint;            /* enum openforge_dn_mood_tint (default SUBTLE) */
 	int sky_extras;                  /* enum openforge_dn_sky_extras (default ALL) */
 	int auto_night_lamps;            /* Toggle dusk-to-dawn lamps via HS (default 1) */
+	/* Dual-Sky Cross-Fade donor & live alignment rotation */
+	char night_sky_tag_path[128];
+	char night_sky_source_map[260];
+	float day_sky_yaw_deg;
+	float day_sky_pitch_deg;
+	float day_sky_roll_deg;
+	float night_sky_yaw_deg;
+	float night_sky_pitch_deg;
+	float night_sky_roll_deg;
+	int night_sky_spin;
 	/* Editor-only live preview state (never alters baked gameplay) */
 	float preview_time_hours;        /* Live scrubbed hour (0..24) */
 	int preview_speed_idx;           /* 0=PAUSED, 1=1x, 2=10x, 3=30x, 4=60x (default 2 = 10x) */
@@ -121,7 +135,16 @@ void openforge_dn_build_cloud_pixels(uint32_t *out_argb);
 void openforge_dn_build_star_pixels(uint32_t *out_argb);
 void openforge_dn_build_sun_pixels(uint32_t *out_argb);
 void openforge_dn_build_moon_pixels(int palette, uint32_t *out_argb);
+void openforge_dn_euler_to_halo_quat(
+	float yaw_deg,
+	float pitch_deg,
+	float roll_deg,
+	float out_q[4]);
 void openforge_dn_build_orbit_antr_frames(
+	struct openforge_day_night_state const *dn,
+	int frame_count,
+	uint8_t *out_frame_bytes);
+void openforge_dn_build_dual_antr_frames(
 	struct openforge_day_night_state const *dn,
 	int frame_count,
 	uint8_t *out_frame_bytes);

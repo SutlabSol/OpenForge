@@ -86,6 +86,7 @@ short forge_key_state(int vk);
 int forge_chat_typing(void);
 /* whether one of Forge's menus is open: the chat's hotkeys are then not the chat's */
 int forge_menu_open(void);
+void forge_suppress_esc_briefly(void);
 /* the first controller's state as the game gets it (the Xbox's: its
 buttons, its analog buttons A B X Y BLACK WHITE LT RT, its sticks with up
 positive); 0 with none, or while a chat box is typed in */

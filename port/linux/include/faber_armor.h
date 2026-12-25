@@ -97,6 +97,23 @@ void faber_armor_render_override(
 	byte *out_region_scratch,
 	real_rgb_color *out_color_scratch,
 	void *out_node_scratch);
+long faber_armor_get_custom_fp_hands_model(long object_index);
+boolean faber_armor_apply_unit_colors(
+	long object_index,
+	real_rgb_color const *base_colors,
+	real_rgb_color *out_color_scratch);
+boolean faber_armor_fp_hands_override(
+	long object_index,
+	long base_hands_model,
+	void const *base_hands_nodes,
+	long *in_out_model_index,
+	real *in_out_lod_pixels,
+	char const **in_out_region_perms,
+	real_rgb_color const **in_out_colors,
+	void const **in_out_node_matrices,
+	char *out_region_scratch,
+	real_rgb_color *out_color_scratch,
+	void *out_node_scratch);
 
 /* UI labels for Armor Hall */
 char const *faber_armor_slot_name(short species, short slot_idx);

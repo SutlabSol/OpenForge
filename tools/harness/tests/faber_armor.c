@@ -36,13 +36,61 @@ enum
 typedef struct { real red, green, blue; } real_rgb_color;
 typedef struct { real scale; real_vector3d forward, left, up; real_point3d position; } real_matrix4x3;
 
+static void matrix4x3_identity(real_matrix4x3 *out)
+{
+	memset(out, 0, sizeof(*out));
+	out->scale = 1.0f;
+	out->forward.i = 1.0f;
+	out->left.j = 1.0f;
+	out->up.k = 1.0f;
+}
+
+static void matrix4x3_transform_point(real_matrix4x3 const *m, real_point3d const *p, real_point3d *out)
+{
+	real x = p->x, y = p->y, z = p->z, s = m->scale;
+	out->x = m->position.x + s * (m->forward.i * x + m->left.i * y + m->up.i * z);
+	out->y = m->position.y + s * (m->forward.j * x + m->left.j * y + m->up.j * z);
+	out->z = m->position.z + s * (m->forward.k * x + m->left.k * y + m->up.k * z);
+}
+
+static void matrix4x3_multiply(real_matrix4x3 const *a, real_matrix4x3 const *b, real_matrix4x3 *out)
+{
+	real_matrix4x3 r;
+	r.scale = a->scale * b->scale;
+	r.forward.i = a->forward.i * b->forward.i + a->left.i * b->forward.j + a->up.i * b->forward.k;
+	r.forward.j = a->forward.j * b->forward.i + a->left.j * b->forward.j + a->up.j * b->forward.k;
+	r.forward.k = a->forward.k * b->forward.i + a->left.k * b->forward.j + a->up.k * b->forward.k;
+	r.left.i = a->forward.i * b->left.i + a->left.i * b->left.j + a->up.i * b->left.k;
+	r.left.j = a->forward.j * b->left.i + a->left.j * b->left.j + a->up.j * b->left.k;
+	r.left.k = a->forward.k * b->left.i + a->left.k * b->left.j + a->up.k * b->left.k;
+	r.up.i = a->forward.i * b->up.i + a->left.i * b->up.j + a->up.i * b->up.k;
+	r.up.j = a->forward.j * b->up.i + a->left.j * b->up.j + a->up.j * b->up.k;
+	r.up.k = a->forward.k * b->up.i + a->left.k * b->up.j + a->up.k * b->up.k;
+	matrix4x3_transform_point(a, &b->position, &r.position);
+	*out = r;
+}
+
+static void matrix4x3_inverse(real_matrix4x3 const *m, real_matrix4x3 *out)
+{
+	real_matrix4x3 r;
+	real inv_s = (m->scale > 0.0001f) ? (1.0f / m->scale) : 1.0f;
+	r.scale = inv_s;
+	r.forward.i = m->forward.i; r.forward.j = m->left.i; r.forward.k = m->up.i;
+	r.left.i = m->forward.j;    r.left.j = m->left.j;    r.left.k = m->up.j;
+	r.up.i = m->forward.k;      r.up.j = m->left.k;      r.up.k = m->up.k;
+	r.position.x = -inv_s * (m->forward.i * m->position.x + m->forward.j * m->position.y + m->forward.k * m->position.z);
+	r.position.y = -inv_s * (m->left.i * m->position.x + m->left.j * m->position.y + m->left.k * m->position.z);
+	r.position.z = -inv_s * (m->up.i * m->position.x + m->up.j * m->position.y + m->up.k * m->position.z);
+	*out = r;
+}
+
 struct tag_block { long count; void *address; long definition; };
-struct model_node { char name[32]; };
+struct model_node { char name[32]; short parent_node_index; real_point3d default_translation; real_matrix4x3 runtime_default_inverse_matrix; };
 struct model_region { char name[32]; long unused[8]; struct tag_block permutations; };
 struct model { long flags; struct tag_block nodes; struct tag_block regions; };
-struct object_datum { struct { struct { long size; } node_matrices; } object; };
+struct object_datum { struct { struct { long size; } node_matrices; long owner_player_index; } object; };
 struct unit_datum { struct { long player_index; } unit; };
-struct player_datum { wchar_t name[12]; };
+struct player_datum { wchar_t name[12]; long dead_unit_index; };
 struct biped_definition { struct { struct { long index; } model; } object; };
 struct network_player { wchar_t name[12]; };
 struct network_game { struct network_player players[16]; };
@@ -53,14 +101,25 @@ static long s_test_local_player = 0;
 static long s_test_unit_player_idx = 0;
 static boolean s_test_humanoid = TRUE;
 static struct player_datum s_test_players[4];
-static struct model_node s_test_cyborg_nodes[2] = { { "bip01 pelvis" }, { "bip01 head" } };
+static struct model_node s_test_cyborg_nodes[2] = {
+	{ "bip01 pelvis", NONE, { 0, 0, 0 }, { 1.0f, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 0, 0, 0 } } },
+	{ "bip01 head",   0,    { 0, 0, 0 }, { 1.0f, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 0, 0, 0 } } }
+};
 static struct model_region s_test_regions[2] = { { "arms", {0}, { 4, (void *)1, 0 } }, { "head", {0}, { 4, (void *)1, 0 } } };
 static struct model s_test_cyborg_model = { 0, { 2, s_test_cyborg_nodes, 0 }, { 2, s_test_regions, 0 } };
 static struct model s_test_monitor_model = { 0, { 0, NULL, 0 }, { 1, s_test_regions, 0 } };
-static struct object_datum s_test_obj = { { { (long)sizeof(real_matrix4x3) * 2 } } };
+static struct object_datum s_test_obj = { { { (long)sizeof(real_matrix4x3) * 2 }, NONE } };
 static struct unit_datum s_test_unit = { { 0 } };
 static long global_scenario_index = 1;
 static void *player_data = NULL;
+
+static long data_next_index(void *d, long idx)
+{
+	if (!d)
+		return NONE;
+	idx++;
+	return (idx >= 0 && idx < 4) ? idx : NONE;
+}
 
 static boolean game_engine_has_teams(void) { return s_test_has_teams; }
 static unsigned char faber_hook_firefight_active(void) { return s_test_firefight; }
@@ -290,6 +349,52 @@ int main(int argc, char **argv)
 		memset(small_json, 0, sizeof(small_json));
 		next_pos = faber_armor_append_json(&lo, small_json, 3, sizeof(small_json));
 		CHECK(next_pos == sizeof(small_json) - 1, "clamped json len=%lu", (unsigned long)next_pos);
+		return 0;
+	}
+
+	if (strcmp(argv[1], "death_cam_corpse") == 0)
+	{
+		struct faber_armor_loadout lo;
+		struct faber_armor_loadout peer_lo;
+		int k;
+
+		for (k = 0; k < 4; k++)
+			s_test_players[k].dead_unit_index = NONE;
+		faber_armor_reset_profile_state();
+		faber_armor_load_profile_line("ARMOR:1:2:0:11:16:9:1:1:1:0:0:0:0:0");
+		memset(&peer_lo, 0, sizeof(peer_lo));
+		peer_lo.species = _faber_species_spartan;
+		peer_lo.primary_color = 14;
+		set_wstr(s_test_players[2].name, "CorpsePeer");
+		faber_armor_set_peer_cosmetics("CorpsePeer", &peer_lo);
+
+		s_test_local_player = 0;
+		s_test_unit_player_idx = NONE;
+
+		/* 1. Fallback via owner_player_index */
+		s_test_obj.object.owner_player_index = 0;
+		player_data = NULL;
+		memset(&lo, 0, sizeof(lo));
+		CHECK(resolve_unit_loadout(42, &lo), "owner_player_index fallback");
+		CHECK(lo.species == _faber_species_elite && lo.primary_color == 11, "local owner loadout");
+
+		/* 2. Fallback via local player dead_unit_index */
+		s_test_obj.object.owner_player_index = NONE;
+		s_test_players[0].dead_unit_index = 42;
+		memset(&lo, 0, sizeof(lo));
+		CHECK(resolve_unit_loadout(42, &lo), "local dead_unit_index fallback");
+		CHECK(lo.species == _faber_species_elite && lo.primary_color == 11, "local dead_unit loadout");
+
+		/* 3. Fallback via player_data scan for peer dead_unit_index */
+		s_test_players[0].dead_unit_index = NONE;
+		s_test_players[2].dead_unit_index = 77;
+		player_data = (void *)1;
+		memset(&lo, 0, sizeof(lo));
+		CHECK(resolve_unit_loadout(77, &lo), "peer dead_unit_index fallback");
+		CHECK(lo.species == _faber_species_spartan && lo.primary_color == 14, "peer dead_unit loadout");
+
+		/* 4. Unmatched corpse returns FALSE */
+		CHECK(!resolve_unit_loadout(999, &lo), "unmatched corpse returns FALSE");
 		return 0;
 	}
 

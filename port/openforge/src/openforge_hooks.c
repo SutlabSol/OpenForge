@@ -2167,14 +2167,12 @@ boolean pc_menu_event_function_invoke(
 		(widget && widget->definition_tag_index == s_lightmap_forge_btn_tag && s_lightmap_forge_btn_tag != NONE) ||
 		(w_name && strcmp(w_name, "lightmap_forge_button") == 0))
 	{
-		extern void openforge_env_menu_open_tab(int tab);
+		extern void openforge_pause_open_lightmaps(void);
 		ui_widgets_close_all();
 		if (widget_deleted)
 			*widget_deleted = TRUE;
 		ui_play_audio_feedback_sound(2);
-		if (g_forge.mode != _forge_mode_3d_monitor)
-			g_forge.mode = _forge_mode_3d_monitor;
-		openforge_env_menu_open_tab(3); /* OPENFORGE_ENV_TAB_LIGHTMAPS */
+		openforge_pause_open_lightmaps();
 		return TRUE;
 	}
 
@@ -2195,6 +2193,14 @@ boolean pc_menu_event_function_invoke(
 }
 
 /* ---------- Settings -> Controls Setup ("FORGE" & "FORGE PAD" Tabs) Implementation */
+
+void openforge_pause_open_lightmaps(void)
+{
+	extern void openforge_env_menu_open_tab(int tab);
+	if (g_forge.mode != _forge_mode_3d_monitor)
+		g_forge.mode = _forge_mode_3d_monitor;
+	openforge_env_menu_open_tab(3); /* OPENFORGE_ENV_TAB_LIGHTMAPS */
+}
 
 static struct
 {
@@ -3575,7 +3581,7 @@ void network_chat_update(void)
 
 	openforge_debug_set_context(cur_map, (int)g_forge.mode, (int)g_forge.active_modal, openforge_test_mode_from_editor_active());
 	forge_3d_update(dt);
-	openforge_env_tick_live(dt, (g_forge.mode == _forge_mode_3d_monitor && !openforge_test_mode_from_editor_active()) ? 1 : 0);
+	openforge_env_tick_live(dt, (g_forge_session_enabled && !openforge_test_mode_from_editor_active()) ? 1 : 0);
 	if (g_forge_session_enabled)
 		openforge_autosave_tick(dt);
 	if (openforge_lightmap_rebake_step() == 2)
@@ -3812,6 +3818,13 @@ void network_chat_draw(short local_player_index)
 }
 
 static unsigned long s_forge_esc_cancel_ms = 0;
+
+void forge_suppress_esc_briefly(void)
+{
+	s_forge_esc_cancel_ms = system_milliseconds();
+	if (s_forge_esc_cancel_ms == 0)
+		s_forge_esc_cancel_ms = 1UL;
+}
 
 boolean network_chat_typing(void)
 {
@@ -4485,9 +4498,14 @@ static void forge_pause_inject_button(
 		{
 			int32_t child_tag = *(int32_t const *)(c_arr + (size_t)c * 0x50u + 0x0C);
 			long abs_idx = child_tag & 0xFFFF;
+			char const *cname = (child_tag != NONE && abs_idx >= 0 && abs_idx < existing_count)
+				? instances[abs_idx].name : NULL;
 			if (child_tag == settings_btn_tag ||
-				(child_tag != NONE && abs_idx >= 0 && abs_idx < existing_count &&
-				 instances[abs_idx].name && strcmp(instances[abs_idx].name, "pc\\pause\\settings_button") == 0))
+				(cname &&
+				 (_stricmp(cname, "pc\\pause\\settings_button") == 0 ||
+				  _stricmp(cname, "ui\\shell\\multiplayer_game\\pause_game\\change_settings_button") == 0 ||
+				  _stricmp(cname, "ui\\shell\\multiplayer_game\\pause_game\\settings_button") == 0 ||
+				  _stricmp(cname, "ui\\shell\\solo_game\\pause_game\\settings_button") == 0)))
 			{
 				found_at = c;
 				break;
@@ -4622,8 +4640,72 @@ static void forge_pause_inject_button(
 	}
 }
 
+static long forge_pause_find_settings_button(
+	struct forge_pause_tag_instance const *instances,
+	long existing_count)
+{
+	static char const *const known_names[] = {
+		"pc\\pause\\settings_button",
+		"ui\\shell\\multiplayer_game\\pause_game\\change_settings_button",
+		"ui\\shell\\multiplayer_game\\pause_game\\settings_button",
+		"ui\\shell\\solo_game\\pause_game\\settings_button"
+	};
+	int k;
+	long i;
+
+	for (k = 0; k < (int)(sizeof(known_names) / sizeof(known_names[0])); k++)
+	{
+		long tag = tag_loaded('DeLa', known_names[k]);
+		if (tag != NONE)
+			return tag;
+	}
+	if (!instances || existing_count <= 0)
+		return NONE;
+	for (i = 0; i < existing_count; i++)
+	{
+		uint8_t const *w_def;
+		int32_t c_count, c;
+		uint8_t const *c_arr;
+		if (instances[i].group_tag != 'DeLa' || !instances[i].base_address)
+			continue;
+		if (!instances[i].name || !strstr(instances[i].name, "pause"))
+			continue;
+		w_def = (uint8_t const *)instances[i].base_address;
+		if (*(int16_t const *)(w_def + 0x00) != 3)
+			continue;
+		c_count = *(int32_t const *)(w_def + 0x3E0);
+		c_arr = *(uint8_t const *const *)(w_def + 0x3E4);
+		if (c_count <= 0 || c_count > 16 || !c_arr)
+			continue;
+		for (c = 0; c < c_count; c++)
+		{
+			int32_t child_tag = *(int32_t const *)(c_arr + (size_t)c * 0x50u + 0x0C);
+			long abs_idx = child_tag & 0xFFFF;
+			uint8_t const *cd;
+			int32_t h_count, h;
+			uint8_t const *h_arr;
+			if (child_tag == NONE || abs_idx < 0 || abs_idx >= existing_count)
+				continue;
+			if (instances[abs_idx].group_tag != 'DeLa' || !instances[abs_idx].base_address)
+				continue;
+			cd = (uint8_t const *)instances[abs_idx].base_address;
+			h_count = *(int32_t const *)(cd + 0x54);
+			h_arr = *(uint8_t const *const *)(cd + 0x58);
+			if (h_count <= 0 || h_count > 16 || !h_arr)
+				continue;
+			for (h = 0; h < h_count; h++)
+			{
+				if (*(int16_t const *)(h_arr + (size_t)h * 0x48u + 0x06) == 137)
+					return child_tag;
+			}
+		}
+	}
+	return NONE;
+}
+
 void menu_tags_loaded(char const *map_name)
 {
+	int is_ui_map = (map_name && (_stricmp(map_name, "ui") == 0 || _stricmp(map_name, "levels\\ui\\ui") == 0)) ? 1 : 0;
 	orig_menu_tags_loaded(map_name);
 
 	s_save_forge_btn_tag = NONE;
@@ -4668,19 +4750,20 @@ void menu_tags_loaded(char const *map_name)
 	   which have their SAVE MAP.. in a Forge session) */
 	{
 		extern void mcc_pause_forge(boolean session);
-		mcc_pause_forge(g_forge_session_enabled && map_name && strcmp(map_name, "ui") != 0);
+		mcc_pause_forge((g_forge_session_enabled || openforge_test_mode_from_editor_active()) && map_name && !is_ui_map);
 	}
 
 	/* Patch "SAVE MAP.." (or "RETURN TO EDITOR") and "LIGHTMAP.." buttons into the in-game Escape Pause Menu */
-	if ((g_forge_session_enabled || openforge_test_mode_from_editor_active()) && map_name && strcmp(map_name, "ui") != 0)
+	if ((g_forge_session_enabled || openforge_test_mode_from_editor_active()) && map_name && !is_ui_map)
 	{
-		long settings_btn_tag = tag_loaded('DeLa', "pc\\pause\\settings_button");
+		long settings_btn_tag;
 		long existing_count = 0;
 		struct forge_pause_tag_instance *instances = NULL;
 
 		if (g_forge_session_enabled)
 			forge_runtime_markers_preload();
 		instances = (struct forge_pause_tag_instance *)cache_files_tag_instances(&existing_count);
+		settings_btn_tag = forge_pause_find_settings_button(instances, existing_count);
 
 		if (settings_btn_tag != NONE && instances && existing_count > 0 && existing_count < 65000)
 		{
@@ -5500,6 +5583,14 @@ BOOL platform_next_keystroke(struct forge_sdl_keystroke *keystroke)
 	}
 	while (orig_platform_next_keystroke(keystroke))
 	{
+		if (forge_menu_open() && !orig_network_chat_typing() &&
+			!console_is_active() && !faber_social_is_typing())
+		{
+			/* Let KEYUP pass so input_xbox.c never latches a key down, but drop KEYDOWN
+			 * events so typing in a Forge modal cannot open chat, console, or pause. */
+			if (keystroke && (keystroke->flags & 0x40 /* XINPUT_DEBUG_KEYSTROKE_FLAG_KEYUP */) == 0)
+				continue;
+		}
 		if (keystroke &&
 			(keystroke->virtual_key == VK_ESCAPE || keystroke->ascii == 27))
 		{

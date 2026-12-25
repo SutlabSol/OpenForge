@@ -12,10 +12,10 @@ WIDTH = 1920
 HEIGHT = 1080
 
 # Aspect-corrected circular radii (normalized to screen height; center = 0).
-# Kept well inside all four HUD corners (radar, shield/Forge counter, ammo).
+# Option B: Soft Visor Veil at 72% opacity with peripheral wash extending to all screen edges.
 R_INNER = 0.600
 R_OUTER = 0.650
-R_WASH_END = 0.704
+ALPHA_SCALE = 0.72
 
 
 def _clamp01(a: np.ndarray) -> np.ndarray:
@@ -101,9 +101,10 @@ def render_visor_rgba(theme: str) -> np.ndarray:
     pip_mask = (r >= R_INNER - 0.028) & (r <= R_INNER - 0.004) & (ady <= 0.012) & (ady <= (R_INNER - 0.003 - r) * 0.72)
     equator_pip = np.where(pip_mask, (1.0 - _smoothstep(0.5 * px_unit, 1.8 * px_unit, pip_d)) * 0.65, 0.0)
 
-    # 7. Soft outer optical wash decaying strictly to 0 by R_WASH_END (clear of all 4 HUD corners)
-    wash_t = _clamp01((r - R_OUTER) / (R_WASH_END - R_OUTER))
-    wash_fade = np.power(1.0 - _smoothstep(0.0, 1.0, wash_t), 1.8)
+    # 7. Option B: Soft outer optical visor veil extending all the way to the screen edges/corners
+    r_corner = float(np.hypot(aspect * 0.5, 0.5))
+    wash_t = _clamp01((r - R_OUTER) / (r_corner - R_OUTER))
+    wash_fade = 0.42 + 0.58 * np.power(1.0 - _smoothstep(0.0, 1.0, wash_t), 1.45)
     outer_wash_a = np.where(r > R_OUTER, 0.22 * wash_fade * arc_env, 0.0)
 
     # Composite layers cleanly (no additive blowouts, smooth highlights)
@@ -111,19 +112,22 @@ def render_visor_rgba(theme: str) -> np.ndarray:
     accent_strength = _clamp01(ring_bloom * 0.65 + minor_ticks * 0.80 + outer_bracket * 0.40)
 
     total_a = _clamp01(
-        channel_a
-        + outer_wash_a
-        + ring_core * 0.62
-        + ring_bloom * 0.26
-        + minor_ticks
-        + major_ticks * 0.55
-        + sub_arc * 0.52
-        + outer_bracket * 0.48
-        + equator_pip * 0.58
+        (
+            channel_a
+            + outer_wash_a
+            + ring_core * 0.62
+            + ring_bloom * 0.26
+            + minor_ticks
+            + major_ticks * 0.55
+            + sub_arc * 0.52
+            + outer_bracket * 0.48
+            + equator_pip * 0.58
+        )
+        * ALPHA_SCALE
     )
 
-    # Hard-zero strictly interior center and far corners beyond R_WASH_END
-    clear_mask = (r < (R_INNER - 0.032)) | (r > R_WASH_END)
+    # Hard-zero strictly interior center only so outer visor veil reaches every edge
+    clear_mask = r < (R_INNER - 0.032)
     total_a = np.where(clear_mask, 0.0, total_a)
 
     # Color mix: haze -> accent -> crisp core highlight
@@ -151,14 +155,17 @@ def main() -> None:
         rgba = render_visor_rgba(theme)
         out_path = UI_DIR / fname
         Image.fromarray(rgba, mode="RGBA").save(out_path, optimize=True)
-        # Verify HUD corner clearance (center, radar, shields, ammo)
+        # Verify clear center, extended soft veil at edges, and lightly translucent HUD corners
         a = rgba[:, :, 3]
         assert a[HEIGHT // 2, WIDTH // 2] == 0, f"{fname}: center not clear"
-        assert a[int(HEIGHT * 0.80), int(WIDTH * 0.11)] == 0, f"{fname}: radar overlap!"
-        assert a[int(HEIGHT * 0.11), int(WIDTH * 0.86)] == 0, f"{fname}: shield bar overlap!"
-        assert a[int(HEIGHT * 0.20), int(WIDTH * 0.86)] == 0, f"{fname}: forge counter overlap!"
-        assert a[int(HEIGHT * 0.11), int(WIDTH * 0.12)] == 0, f"{fname}: ammo overlap!"
-        print(f"Generated {out_path} ({WIDTH}x{HEIGHT} RGBA, peak_alpha={int(a.max())})")
+        assert 0 < a[HEIGHT // 2, 0] < 45, f"{fname}: left edge missing soft veil ({a[HEIGHT // 2, 0]})"
+        assert 0 < a[HEIGHT // 2, WIDTH - 1] < 45, f"{fname}: right edge missing soft veil"
+        assert a[HEIGHT // 2, 0] < a[HEIGHT // 2, int(WIDTH * 0.13)], f"{fname}: outer fade does not decay"
+        assert 0 < a[int(HEIGHT * 0.80), int(WIDTH * 0.11)] < 45, f"{fname}: radar veil out of range"
+        assert 0 < a[int(HEIGHT * 0.11), int(WIDTH * 0.86)] < 45, f"{fname}: shield bar veil out of range"
+        assert 0 < a[int(HEIGHT * 0.20), int(WIDTH * 0.86)] < 45, f"{fname}: forge counter veil out of range"
+        assert 0 < a[int(HEIGHT * 0.11), int(WIDTH * 0.12)] < 45, f"{fname}: ammo veil out of range"
+        print(f"Generated {out_path} ({WIDTH}x{HEIGHT} RGBA, peak_alpha={int(a.max())}, edge_alpha={int(a[HEIGHT // 2, 0])})")
 
 
 if __name__ == "__main__":

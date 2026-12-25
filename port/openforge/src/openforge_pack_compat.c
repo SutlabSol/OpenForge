@@ -66,7 +66,6 @@ char const *randomizer_borrowed_weapon_label(long tag_index) { (void)tag_index; 
 extern unsigned char faber_social_is_typing(void);
 unsigned char social_chat_typing(void) { return faber_social_is_typing() ? 1 : 0; }
 boolean firing_range_requested(void) { return FALSE; }
-void mcc_pause_forge(boolean on) { (void)on; }
 long tag_injector_level_profile(void) { return NONE; }
 long tag_injector_level_baked_profile(void) { return NONE; }
 long tag_injector_level_props_profile(void) { return NONE; }

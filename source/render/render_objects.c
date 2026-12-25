@@ -769,7 +769,7 @@ static void render_object_list(
 					data->lighting);
 
 				/* port: optional Spartan/Sangheili armor visual override (port/linux/game/faber_armor.c) */
-				if (!legs && object->object.type == _object_type_biped && draw_model != NONE)
+				if (object->object.type == _object_type_biped && draw_model != NONE)
 				{
 					byte const *reg_ptr = (byte const *)draw_regions;
 					void const *node_ptr = (void const *)draw_nodes;

@@ -6943,6 +6943,7 @@ static void update_save_modal_input(void)
 		if ((esc_down && !prev_key[VK_ESCAPE]) || (gp_b_down && !prev_gp_b))
 		{
 			g_forge.active_modal = _forge_modal_none;
+			forge_suppress_esc_briefly();
 			prev_key[VK_ESCAPE] = esc_down;
 			prev_gp_b = gp_b_down;
 			return;
@@ -11299,6 +11300,7 @@ void forge_3d_update(float dt)
 	int studio_q_edge = 0, studio_e_edge = 0, studio_esc_edge = 0, studio_tab_prev = 0, studio_tab_next = 0;
 	int suppress_input = 0;
 	int nudge_lock_pre = 0;
+	int text_modal_active = 0;
 	float gp_lx = 0.0f, gp_ly = 0.0f, gp_rx = 0.0f, gp_ry = 0.0f, gp_lt = 0.0f, gp_rt = 0.0f;
 
 	if (!s_player_last_unit_init)
@@ -11703,8 +11705,14 @@ void forge_3d_update(float dt)
 		cur_f2 = 0;
 	}
 
+	text_modal_active =
+		(g_forge.active_modal == _forge_modal_save_copy_as) ||
+		(g_forge.active_modal == _forge_modal_map_settings && s_map_settings_menu.page == _map_settings_page_name) ||
+		(g_forge.active_modal == _forge_modal_outliner && openforge_outliner_is_searching()) ||
+		(g_forge.active_modal == _forge_modal_object_properties && openforge_events_props_is_editing_text());
+
 	/* Forge Map Options / Canvas Mode Modal ([F3]) */
-	if (cur_f3 && !prev_f3 && g_forge.mode == _forge_mode_3d_monitor)
+	if (cur_f3 && !prev_f3 && !text_modal_active && g_forge.mode == _forge_mode_3d_monitor)
 	{
 		if (g_forge.active_modal == _forge_modal_map_options)
 		{
@@ -11726,7 +11734,7 @@ void forge_3d_update(float dt)
 	}
 
 	/* Campaign & Mission Studio hotkey [F8]; Ctrl+F8 toggles Mission Debug HUD; Ctrl+Shift+F8 reloads XML UI theme */
-	if (cur_f8 && !prev_f8)
+	if (cur_f8 && !prev_f8 && !text_modal_active)
 	{
 		if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000))
 		{
@@ -11763,41 +11771,44 @@ void forge_3d_update(float dt)
 		int cur_rbr = (GetAsyncKeyState(VK_OEM_6) & 0x8000) != 0;
 		int alt_down = (GetAsyncKeyState(0x12) & 0x8000) != 0; /* VK_MENU */
 
-		if (cur_b && !prev_b && !nudge_lock_pre && g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_none)
+		if (!text_modal_active)
 		{
-			if (alt_down)
-				openforge_mission_timeline_toggle();
-			else
-				openforge_mission_preview_toggle();
-		}
-		if (cur_l && !prev_l && g_forge.mode == _forge_mode_3d_monitor)
-		{
-			if (alt_down)
+			if (cur_b && !prev_b && !nudge_lock_pre && g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_none)
 			{
-				int bmode = openforge_env_toggle_lightmap_before_after();
-				if (bmode >= 0)
-					forge_set_status("[Alt+L] Lightmap Preview: %s", bmode ? "BEFORE (ORIGINAL)" : "AFTER (REBAKED)");
+				if (alt_down)
+					openforge_mission_timeline_toggle();
+				else
+					openforge_mission_preview_toggle();
 			}
-			else if (g_forge.active_modal == _forge_modal_none && !openforge_mission_timeline_active())
+			if (cur_l && !prev_l && g_forge.mode == _forge_mode_3d_monitor)
 			{
-				openforge_mission_cycle_link_filter();
+				if (alt_down)
+				{
+					int bmode = openforge_env_toggle_lightmap_before_after();
+					if (bmode >= 0)
+						forge_set_status("[Alt+L] Lightmap Preview: %s", bmode ? "BEFORE (ORIGINAL)" : "AFTER (REBAKED)");
+				}
+				else if (g_forge.active_modal == _forge_modal_none && !openforge_mission_timeline_active())
+				{
+					openforge_mission_cycle_link_filter();
+				}
 			}
-		}
-		if (cur_t && !prev_t && g_forge.mode == _forge_mode_3d_monitor &&
-			g_forge.active_modal == _forge_modal_mission_studio)
-		{
-			openforge_mission_test_active_trigger();
-		}
-		if (cur_u && !prev_u && g_forge.mode == _forge_mode_3d_monitor &&
-			(g_forge.active_modal == _forge_modal_mission_studio ||
-			 (g_forge.active_modal == _forge_modal_none && alt_down)))
-		{
-			openforge_mission_undo_trigger_test();
-		}
-		if (g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_mission_studio)
-		{
-			if (cur_lbr && !prev_lbr) openforge_mission_subtab_step(-1);
-			if (cur_rbr && !prev_rbr) openforge_mission_subtab_step(1);
+			if (cur_t && !prev_t && g_forge.mode == _forge_mode_3d_monitor &&
+				g_forge.active_modal == _forge_modal_mission_studio)
+			{
+				openforge_mission_test_active_trigger();
+			}
+			if (cur_u && !prev_u && g_forge.mode == _forge_mode_3d_monitor &&
+				(g_forge.active_modal == _forge_modal_mission_studio ||
+				 (g_forge.active_modal == _forge_modal_none && alt_down)))
+			{
+				openforge_mission_undo_trigger_test();
+			}
+			if (g_forge.mode == _forge_mode_3d_monitor && g_forge.active_modal == _forge_modal_mission_studio)
+			{
+				if (cur_lbr && !prev_lbr) openforge_mission_subtab_step(-1);
+				if (cur_rbr && !prev_rbr) openforge_mission_subtab_step(1);
+			}
 		}
 		prev_l = cur_l; prev_t = cur_t; prev_u = cur_u; prev_lbr = cur_lbr; prev_rbr = cur_rbr;
 	}
@@ -11838,7 +11849,7 @@ void forge_3d_update(float dt)
 	}
 	openforge_mission_preview_update(dt);
 	/* World & Environment Studio hotkey [F7] */
-	if (cur_f7 && !prev_f7 && g_forge.mode == _forge_mode_3d_monitor)
+	if (cur_f7 && !prev_f7 && !text_modal_active && g_forge.mode == _forge_mode_3d_monitor)
 	{
 		if (g_forge.active_modal == _forge_modal_env_studio)
 			g_forge.active_modal = _forge_modal_none;
@@ -11854,7 +11865,7 @@ void forge_3d_update(float dt)
 		}
 	}
 	/* Cross-Map Tag Browser [F9] */
-	if (cur_f9 && !prev_f9 && g_forge.mode == _forge_mode_3d_monitor)
+	if (cur_f9 && !prev_f9 && !text_modal_active && g_forge.mode == _forge_mode_3d_monitor)
 	{
 		if (g_forge.active_modal == _forge_modal_tag_browser)
 			openforge_tag_browser_close();
@@ -11868,7 +11879,7 @@ void forge_3d_update(float dt)
 		}
 	}
 	/* Vault, Symmetry, Prefabs, Scatter & Preflight [U], plus [K] symmetry & [M] multi-select */
-	if (cur_u_vault && !prev_u_vault &&
+	if (cur_u_vault && !prev_u_vault && !text_modal_active &&
 		!(GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
 		!(GetAsyncKeyState(0x12) & 0x8000) &&
 		!(GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
@@ -11896,7 +11907,7 @@ void forge_3d_update(float dt)
 		static int prev_p_prof = 0;
 		int cur_p_prof = (GetAsyncKeyState('P') & 0x8000) != 0;
 		int alt_prof = (GetAsyncKeyState(0x12) & 0x8000) != 0;
-		if (cur_p_prof && !prev_p_prof && alt_prof && g_forge.mode == _forge_mode_3d_monitor)
+		if (cur_p_prof && !prev_p_prof && !text_modal_active && alt_prof && g_forge.mode == _forge_mode_3d_monitor)
 		{
 			if (g_forge.active_modal == _forge_modal_script_profiles)
 				openforge_profiles_exit();
@@ -11952,7 +11963,7 @@ void forge_3d_update(float dt)
 		int cur_r_snap = (GetAsyncKeyState('R') & 0x8000) != 0;
 		int knum;
 
-		if (cur_t_mod && !prev_t_mod && !ctrl_d && !alt_d &&
+		if (cur_t_mod && !prev_t_mod && !text_modal_active && !ctrl_d && !alt_d &&
 			(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_transform_group))
 		{
 			if (g_forge.active_modal == _forge_modal_transform_group)
@@ -11963,7 +11974,7 @@ void forge_3d_update(float dt)
 				g_forge.active_modal = _forge_modal_transform_group;
 			}
 		}
-		if (cur_o_mod && !prev_o_mod && !ctrl_d && !alt_d &&
+		if (cur_o_mod && !prev_o_mod && !text_modal_active && !ctrl_d && !alt_d &&
 			(g_forge.active_modal == _forge_modal_none ||
 			 (g_forge.active_modal == _forge_modal_outliner && !openforge_outliner_is_searching())))
 		{
@@ -11972,7 +11983,7 @@ void forge_3d_update(float dt)
 			else
 				openforge_outliner_open();
 		}
-		if (cur_i_coop && !prev_i_coop && !ctrl_d && !alt_d && !shift_d &&
+		if (cur_i_coop && !prev_i_coop && !text_modal_active && !ctrl_d && !alt_d && !shift_d &&
 			!forge_chat_typing() && !console_is_active() &&
 			(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_coop_wiring))
 		{
@@ -11981,7 +11992,7 @@ void forge_3d_update(float dt)
 			else
 				openforge_coop_wiring_open();
 		}
-		if (cur_v_key && !prev_v_key && alt_d &&
+		if (cur_v_key && !prev_v_key && !text_modal_active && alt_d &&
 			(g_forge.active_modal == _forge_modal_none || g_forge.active_modal == _forge_modal_variant_tuner))
 		{
 			if (g_forge.active_modal == _forge_modal_variant_tuner)
@@ -11989,7 +12000,7 @@ void forge_3d_update(float dt)
 			else
 				openforge_variant_tuner_open(0);
 		}
-		if (cur_s_key && !prev_s_key && ctrl_d && g_forge.active_modal == _forge_modal_none)
+		if (cur_s_key && !prev_s_key && !text_modal_active && ctrl_d && g_forge.active_modal == _forge_modal_none)
 		{
 			forge_trigger_save_map_action();
 		}
@@ -12157,7 +12168,7 @@ void forge_3d_update(float dt)
 		int test_leaves = forge_map_settings_menu_test_requested() && g_forge.mode == _forge_mode_3d_monitor;
 
 		/* Mode & Modal Hotkeys (Seamless location continuity between Spartan and Forge Mode; Overhead viewer removed) */
-		if ((cur_f1 && !prev_f1 && allow_f1) || test_leaves)
+		if (((cur_f1 && !prev_f1 && allow_f1) || test_leaves) && !text_modal_active)
 		{
 			int local_p_abs = forge_get_local_player_abs_index();
 			long unit_idx = player_control_get_unit_index(0);
@@ -12271,41 +12282,50 @@ void forge_3d_update(float dt)
 		{
 			uint32_t now_ms = (uint32_t)system_milliseconds();
 
-			if (cur_f2 && !prev_f2)
+			if (text_modal_active)
 			{
-				s_palette_press_ms = now_ms ? now_ms : 1u;
-				s_palette_press_used = 0;
-				if (modal_before_hotkeys == _forge_modal_spawn_palette || modal_before_hotkeys == _forge_modal_map_settings)
-				{
-					g_forge.active_modal = _forge_modal_none;
-					s_palette_press_used = 1;
-				}
-			}
-			if (cur_f2 && s_palette_press_ms && !s_palette_press_used &&
-				now_ms - s_palette_press_ms >= FORGE_MAP_SETTINGS_HOLD_MS)
-			{
+				s_palette_press_ms = 0;
 				s_palette_press_used = 1;
-				if (g_forge.mode == _forge_mode_3d_monitor)
-				{
-					if (g_forge.active_modal == _forge_modal_tag_browser)
-						openforge_tag_browser_close();
-					else if (g_forge.active_modal == _forge_modal_script_profiles)
-						openforge_profiles_exit();
-					forge_map_settings_menu_show();
-				}
+				s_map_settings_hold_fraction = 0.0f;
 			}
-			s_map_settings_hold_fraction = 0.0f;
-			if (cur_f2 && s_palette_press_ms && !s_palette_press_used &&
-				g_forge.mode == _forge_mode_3d_monitor &&
-				now_ms - s_palette_press_ms >= FORGE_MAP_SETTINGS_HOLD_SHOW_MS)
+			else
 			{
-				s_map_settings_hold_fraction = (float)(now_ms - s_palette_press_ms) / (float)FORGE_MAP_SETTINGS_HOLD_MS;
-				if (s_map_settings_hold_fraction > 1.0f)
-					s_map_settings_hold_fraction = 1.0f;
+				if (cur_f2 && !prev_f2)
+				{
+					s_palette_press_ms = now_ms ? now_ms : 1u;
+					s_palette_press_used = 0;
+					if (modal_before_hotkeys == _forge_modal_spawn_palette || modal_before_hotkeys == _forge_modal_map_settings)
+					{
+						g_forge.active_modal = _forge_modal_none;
+						s_palette_press_used = 1;
+					}
+				}
+				if (cur_f2 && s_palette_press_ms && !s_palette_press_used &&
+					now_ms - s_palette_press_ms >= FORGE_MAP_SETTINGS_HOLD_MS)
+				{
+					s_palette_press_used = 1;
+					if (g_forge.mode == _forge_mode_3d_monitor)
+					{
+						if (g_forge.active_modal == _forge_modal_tag_browser)
+							openforge_tag_browser_close();
+						else if (g_forge.active_modal == _forge_modal_script_profiles)
+							openforge_profiles_exit();
+						forge_map_settings_menu_show();
+					}
+				}
+				s_map_settings_hold_fraction = 0.0f;
+				if (cur_f2 && s_palette_press_ms && !s_palette_press_used &&
+					g_forge.mode == _forge_mode_3d_monitor &&
+					now_ms - s_palette_press_ms >= FORGE_MAP_SETTINGS_HOLD_SHOW_MS)
+				{
+					s_map_settings_hold_fraction = (float)(now_ms - s_palette_press_ms) / (float)FORGE_MAP_SETTINGS_HOLD_MS;
+					if (s_map_settings_hold_fraction > 1.0f)
+						s_map_settings_hold_fraction = 1.0f;
+				}
 			}
 		}
 		/* Only allow F2 / Controller B to toggle Forge Menu when the player is in Forge Mode (_forge_mode_3d_monitor)! */
-		if (!cur_f2 && prev_f2 && s_palette_press_ms && !s_palette_press_used)
+		if (!text_modal_active && !cur_f2 && prev_f2 && s_palette_press_ms && !s_palette_press_used)
 		{
 			if (g_forge.mode == _forge_mode_3d_monitor)
 			{
@@ -12332,13 +12352,13 @@ void forge_3d_update(float dt)
 				}
 			}
 		}
-		if (cur_f4 && !prev_f4 && allow_f4 && g_forge.mode == _forge_mode_3d_monitor)
+		if (cur_f4 && !prev_f4 && !text_modal_active && allow_f4 && g_forge.mode == _forge_mode_3d_monitor)
 		{
 			g_forge.third_person_view = !g_forge.third_person_view;
 			forge_set_status("3rd-Person View: %s", g_forge.third_person_view ? "ON" : "OFF");
 		}
 		/* F5 in-game is strictly for Quick Save only (available after initial save via Esc -> SAVE MAP..) */
-		if (cur_f5 && !prev_f5 && allow_f5)
+		if (cur_f5 && !prev_f5 && !text_modal_active && allow_f5)
 		{
 			if (g_forge.has_saved_map_once && g_forge.save_map_name[0])
 			{
@@ -12349,7 +12369,7 @@ void forge_3d_update(float dt)
 				forge_set_status("Save the Map From the Menu First");
 			}
 		}
-		if (cur_x && !prev_x && g_forge.mode == _forge_mode_3d_monitor && g_forge.grabbed_live_index >= 0 &&
+		if (cur_x && !prev_x && !text_modal_active && g_forge.mode == _forge_mode_3d_monitor && g_forge.grabbed_live_index >= 0 &&
 			(GetAsyncKeyState(0x12) & 0x8000) == 0 && (GetAsyncKeyState(VK_SHIFT) & 0x8000) == 0 &&
 			!openforge_events_props_is_editing_text())
 		{

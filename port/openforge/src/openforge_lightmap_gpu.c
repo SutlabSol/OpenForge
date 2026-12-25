@@ -57,9 +57,11 @@ void openforge_lightmap_gpu_shutdown(void) {}
 
 typedef void (APIENTRY *of_pfn_glDispatchCompute)(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z);
 typedef void (APIENTRY *of_pfn_glGetBufferSubData)(GLenum target, GLintptr offset, GLsizeiptr size, void *data);
+typedef void (APIENTRY *of_pfn_glUniform3f)(GLint location, GLfloat v0, GLfloat v1, GLfloat v2);
 
 static of_pfn_glDispatchCompute s_glDispatchCompute = NULL;
 static of_pfn_glGetBufferSubData s_glGetBufferSubData = NULL;
+static of_pfn_glUniform3f s_glUniform3f = NULL;
 static int s_procs_checked = 0;
 static int s_gpu_init_tried = 0;
 static int s_gpu_ready = 0;
@@ -531,13 +533,15 @@ static char const *const s_cs_pack_src[] = {
 "uniform int u_w;\n"
 "uniform int u_h;\n"
 "uniform float u_blend;\n"
+"uniform vec3 u_fallback_rgb;\n"
+"uniform float u_use_fallback;\n"
 "void main() {\n"
 "  int px = int(gl_GlobalInvocationID.x); int py = int(gl_GlobalInvocationID.y);\n"
 "  if (px >= u_w || py >= u_h) return;\n"
 "  int ci = py * u_w + px;\n"
 "  vec4 rad = b_in[ci];\n"
 "  vec3 orig = b_orig[ci].rgb;\n"
-"  vec3 col = (rad.a > 0.5) ? mix(orig, rad.rgb, clamp(u_blend, 0.0, 1.0)) : orig;\n"
+"  vec3 col = (rad.a > 0.5) ? mix(orig, rad.rgb, clamp(u_blend, 0.0, 1.0)) : ((u_use_fallback > 0.5) ? u_fallback_rgb : orig);\n"
 "  uint r = uint(clamp(col.r, 0.0, 1.0) * 255.0 + 0.5);\n"
 "  uint g = uint(clamp(col.g, 0.0, 1.0) * 255.0 + 0.5);\n"
 "  uint b = uint(clamp(col.b, 0.0, 1.0) * 255.0 + 0.5);\n"
@@ -603,8 +607,9 @@ static int lm_gpu_ensure_init(void)
 		s_procs_checked = 1;
 		s_glDispatchCompute = (of_pfn_glDispatchCompute)SDL_GL_GetProcAddress("glDispatchCompute");
 		s_glGetBufferSubData = (of_pfn_glGetBufferSubData)SDL_GL_GetProcAddress("glGetBufferSubData");
+		s_glUniform3f = (of_pfn_glUniform3f)SDL_GL_GetProcAddress("glUniform3f");
 	}
-	if (!s_glDispatchCompute || !s_glGetBufferSubData)
+	if (!s_glDispatchCompute || !s_glGetBufferSubData || !s_glUniform3f)
 	{
 		s_gpu_failed = 1;
 		return 0;
@@ -840,10 +845,18 @@ int openforge_lightmap_gpu_rebake_page(
 		GLint loc_w = glGetUniformLocation(s_prog_pack, "u_w");
 		GLint loc_h = glGetUniformLocation(s_prog_pack, "u_h");
 		GLint loc_b = glGetUniformLocation(s_prog_pack, "u_blend");
+		GLint loc_fb = glGetUniformLocation(s_prog_pack, "u_fallback_rgb");
+		GLint loc_ufb = glGetUniformLocation(s_prog_pack, "u_use_fallback");
+		float use_fb = (params->sun_color_blend[3] >= 0.999f &&
+			params->sun_dir_int[3] <= 0.001f &&
+			params->scalars0[2] <= 0.001f &&
+			params->scalars0[3] <= 0.5f) ? 1.0f : 0.0f;
 		glUseProgram(s_prog_pack);
 		glUniform1i(loc_w, w);
 		glUniform1i(loc_h, h);
 		glUniform1f(loc_b, params->sun_color_blend[3]);
+		s_glUniform3f(loc_fb, params->sky_ground[0], params->sky_ground[1], params->sky_ground[2]);
+		glUniform1f(loc_ufb, use_fb);
 		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, cur_in);
 		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, s_pages[page_idx].orig_ssbo);
 		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, s_out_u32_ssbo);

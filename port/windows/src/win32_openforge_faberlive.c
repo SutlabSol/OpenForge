@@ -160,11 +160,19 @@ static int of_query_lite_armor_line(char *out, size_t cap)
 		return 0;
 
 	buf[0] = '\0';
-	if (fl_loader_get_extra_cosmetic("armor_line", buf, sizeof(buf)) &&
-		strncmp(buf, "ARMOR:", 6) == 0)
+	if (fl_loader_get_extra_cosmetic("armor_line", buf, sizeof(buf)) && buf[0])
 	{
-		snprintf(out, cap, "%s", buf);
-		return 1;
+		size_t blen = strlen(buf);
+		while (blen > 0 && (buf[blen - 1] == '\r' || buf[blen - 1] == '\n' || buf[blen - 1] == ' '))
+			buf[--blen] = '\0';
+		if (blen > 0)
+		{
+			if (strncmp(buf, "ARMOR:", 6) == 0)
+				snprintf(out, cap, "%s", buf);
+			else
+				snprintf(out, cap, "ARMOR:%s", buf);
+			return 1;
+		}
 	}
 
 	memset(rp, 0, sizeof(rp));

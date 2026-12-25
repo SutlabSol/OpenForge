@@ -3383,6 +3383,10 @@ boolean network_chat_lobby_scroll(short x, short y, short steps)
 	return TRUE;
 }
 
+#ifdef OPENFORGE_BUILD
+extern int forge_menu_open(void);
+#endif
+
 /* a direction held before the host's first count or through a menu
 must not become a fresh press when the vote appears */
 static void chat_vote_input(
@@ -3397,6 +3401,10 @@ static void chat_vote_input(
 
 	keys_held = keys;
 	pad_held = pad;
+#ifdef OPENFORGE_BUILD
+	if (forge_menu_open())
+		return;
+#endif
 	if (!chat_network_game() || !game_in_progress() || chat_view_hidden() || chat_input.active || console_is_active())
 		return;
 	if (keys_pressed)
@@ -3408,6 +3416,7 @@ static void chat_vote_input(
 void network_chat_update(
 	void)
 {
+	static boolean s_prev_u = FALSE;
 	unsigned long held;
 	unsigned long pressed;
 	unsigned long pad = chat_keyboard_buttons(halo_chat_pad_buttons());
@@ -3492,9 +3501,19 @@ void network_chat_update(
 		chat_actions_held = 0;
 		return;
 	}
+#ifdef OPENFORGE_BUILD
+	if (forge_menu_open())
+	{
+		if (chat_input.active)
+			chat_input_end();
+		s_prev_u = input_key_is_down(_key_u);
+		chat_actions_held = (halo_keyboard_actions(0) | halo_keyboard_menu_chat_actions()) &
+			(FLAG(HALO_KEYBOARD_CHAT) | FLAG(HALO_KEYBOARD_TEAM_CHAT));
+		return;
+	}
+#endif
 	if (!chat_input.active)
 	{
-		static boolean s_prev_u = FALSE;
 		boolean u_down = input_key_is_down(_key_u);
 		boolean u_pressed = (u_down && !s_prev_u);
 		s_prev_u = u_down;

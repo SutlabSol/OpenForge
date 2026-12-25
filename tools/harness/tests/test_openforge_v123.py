@@ -68,14 +68,17 @@ def test_monitor_hud_png_assets(fname, blue_dom):
         w, h = im.size
         assert (w, h) == (1920, 1080)
         assert im.getpixel((w // 2, h // 2))[3] == 0
-        # Keep HUD corners (radar, shield, forge counter, ammo) clear
-        assert im.getpixel((int(w * 0.11), int(h * 0.80)))[3] == 0
-        assert im.getpixel((int(w * 0.86), int(h * 0.11)))[3] == 0
-        assert im.getpixel((int(w * 0.86), int(h * 0.20)))[3] == 0
-        assert im.getpixel((int(w * 0.12), int(h * 0.11)))[3] == 0
+        # Option B: soft peripheral visor veil extends to screen edges and HUD corners
+        edge_a = im.getpixel((0, h // 2))[3]
+        assert 0 < edge_a < 45
+        assert edge_a < im.getpixel((int(w * 0.13), h // 2))[3]
+        assert 0 < im.getpixel((int(w * 0.11), int(h * 0.80)))[3] < 45
+        assert 0 < im.getpixel((int(w * 0.86), int(h * 0.11)))[3] < 45
+        assert 0 < im.getpixel((int(w * 0.86), int(h * 0.20)))[3] < 45
+        assert 0 < im.getpixel((int(w * 0.12), int(h * 0.11)))[3] < 45
         row = [im.getpixel((x, h // 2)) for x in range(w // 2)]
         peak = max(row, key=lambda px: px[3])
-        assert peak[3] > 160
+        assert 120 < peak[3] < 210
         if blue_dom:
             assert peak[2] > peak[0]
         else:

@@ -56,7 +56,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.37.0"
+    return "1.38.3"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -74,6 +74,12 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.38.3:\n"
+        "- Day/Night Cycle & Lightmaps (v1.38.1-v1.38.3): fixed reversed vertex-uncompress arguments causing sky/bitmap corruption, fixed opaque multi-map sky dome alpha blending (afn=1) and moon UV scaling in Keep-Sky mode, preserved all scnr->sky_references, upgraded fallback bitmap to 8x8 128-byte aligned, and eliminated stale static baked noon shadows in OF_DN_LIGHT_DARK_SUN_MOON across both GPU and offline CE bakes\n"
+        "- Custom Edition & MCC Escape Pause Menu: added SAVE MAP.., LIGHTMAP.., and RETURN TO EDITOR entries on both Custom Edition and MCC campaign/MP pause menus, wired directly to forge_trigger_save_map_action(), openforge_pause_open_lightmaps(), and openforge_test_mode_toggle()\n"
+        "- Monitor HUD Option B - Soft Visor Veil (v1.38.2): updated Blue & Yellow Monitor HUD overlays to ~72% opacity with smooth full-edge outer fade\n"
+        "- Save Modal Chat Input Lock: blocked in-game chat from opening while typing a map name inside the Save Map modal\n"
+        "- FaberOnline v5.7.3 Sangheili Elite Sync: upgraded body bone retargeting to hierarchical rest-pose delta matrices, added first-person Elite legs & arms (Option 2 native characters\\elite\\fp\\fp loader + Option 1 retargeted arms fallback), preserved death-cam Elite corpses, kept Monitor bip01 head & s_local_armor_active guards intact, and bundled FaberOnlineLite.dll v5.7.3 (ABI v1, 693,760 bytes, SHA-256 fb8a0271b3e44bddffd34a376094ae0062b5824d93610a7d22e52ef67764d212)\n\n"
         "New in v1.37.0:\n"
         "- Day/Night Dynamic Outdoor Fog & Atmosphere Sync: added openforge_dn_sample_fog() to smoothly match outdoor distance fog color, density, start, and opaque distances across dawn/noon/dusk/midnight for all 5 sky palettes in both Monitor live preview and baked vanilla CE v609 skies (while honoring explicit [F7] > FOG overrides)\n"
         "- Bake Lights Undo/Redo & 3D Axis-Lock Gizmo: wired [F7] Bake Lights (place, drag, move-to-camera, delete) into Ctrl+Z/Ctrl+Y undo history, added ESC drag cancellation, [Del] while holding a light, RGB 3D gizmo rendering, [1/2/3]/[0] axis-locked dragging, and HUD axis badge\n"
@@ -478,12 +484,17 @@ def _resolve_faber_lite_dll() -> Path:
     env_dll = os.environ.get("FABERONLINE_LITE_DLL", "").strip()
     if env_dll:
         candidates.append(Path(env_dll))
-    candidates.append(ROOT.parent / "FaberSuite/build/windows/FaberOnlineLite.dll")
+    candidates.extend([
+        ROOT.parent.parent / "FaberOnline/FaberOnline - Testing/build/windows/FaberOnlineLite.dll",
+        ROOT.parent.parent / "FaberOnline/FaberOnline - Main/build/windows/FaberOnlineLite.dll",
+        ROOT.parent / "FaberOnline/build/windows/FaberOnlineLite.dll",
+        ROOT.parent / "FaberSuite/build/windows/FaberOnlineLite.dll",
+    ])
     for cand in candidates:
         if cand.is_file():
             return cand
     raise FileNotFoundError(
-        "Missing required FaberOnlineLite.dll (checked build/windows, FABERONLINE_LITE_DLL, ../FaberSuite/build/windows)"
+        "Missing required FaberOnlineLite.dll (checked build/windows, FABERONLINE_LITE_DLL, FaberOnline sibling, ../FaberSuite/build/windows)"
     )
 
 
