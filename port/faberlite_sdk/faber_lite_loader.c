@@ -19,6 +19,12 @@
 #endif
 #include <windows.h>
 
+#if defined(_WIN64)
+#define FL_RUNTIME_DLL_NAME "FaberOnlineLite64.dll"
+#else
+#define FL_RUNTIME_DLL_NAME "FaberOnlineLite.dll"
+#endif
+
 static HMODULE s_dll = NULL;
 static const struct fl_api_v1 *s_api = NULL;
 static fl_get_extra_cosmetic_fn s_get_extra_fn = NULL;
@@ -84,7 +90,7 @@ static void fl_load_runtime_dll(void)
 
 	if (GetEnvironmentVariableA("LOCALAPPDATA", local_app, sizeof(local_app)) > 0)
 	{
-		snprintf(runtime_dll, sizeof(runtime_dll), "%s\\FaberOnline\\runtime\\FaberOnlineLite.dll", local_app);
+		snprintf(runtime_dll, sizeof(runtime_dll), "%s\\FaberOnline\\runtime\\%s", local_app, FL_RUNTIME_DLL_NAME);
 		if (GetFileAttributesA(runtime_dll) != INVALID_FILE_ATTRIBUTES)
 			mod = LoadLibraryExA(runtime_dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 	}
@@ -97,7 +103,7 @@ static void fl_load_runtime_dll(void)
 			if (sl)
 			{
 				*sl = '\0';
-				snprintf(local_dll, sizeof(local_dll), "%s\\FaberOnlineLite.dll", exe_path);
+				snprintf(local_dll, sizeof(local_dll), "%s\\%s", exe_path, FL_RUNTIME_DLL_NAME);
 				if (GetFileAttributesA(local_dll) != INVALID_FILE_ATTRIBUTES)
 					mod = LoadLibraryExA(local_dll, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 			}
@@ -306,7 +312,11 @@ int fl_loader_generate_device_code(char *out_code, size_t cap, char *out_err, si
 		return s_api->generate_device_code(out_code, cap, out_err, err_cap);
 #endif
 	if (out_err && err_cap > 0)
+#ifdef _WIN32
+		snprintf(out_err, err_cap, "%s not loaded.", FL_RUNTIME_DLL_NAME);
+#else
 		snprintf(out_err, err_cap, "FaberOnlineLite.dll not loaded.");
+#endif
 	return 0;
 }
 

@@ -56,7 +56,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.38.4"
+    return "1.38.5"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -74,6 +74,8 @@ def _resolve_core_inputs() -> tuple[Path, Path]:
 
 def _build_changelog_text() -> str:
     return (
+        "New in v1.38.5:\n"
+        "- FaberOnlineLite v5.18.1 Sync: bundled updated FaberOnlineLite.dll v5.18.1 (ABI v1 frozen, 694,272 bytes, SHA-256 e0e09606bd5c9b8a8a7d1428e6084603f20baf52eadd1f87fdfad0f740ddf017) with loader parity and window-state restore support\n\n"
         "New in v1.38.3:\n"
         "- Day/Night Cycle & Lightmaps (v1.38.1-v1.38.3): fixed reversed vertex-uncompress arguments causing sky/bitmap corruption, fixed opaque multi-map sky dome alpha blending (afn=1) and moon UV scaling in Keep-Sky mode, preserved all scnr->sky_references, upgraded fallback bitmap to 8x8 128-byte aligned, and eliminated stale static baked noon shadows in OF_DN_LIGHT_DARK_SUN_MOON across both GPU and offline CE bakes\n"
         "- Custom Edition & MCC Escape Pause Menu: added SAVE MAP.., LIGHTMAP.., and RETURN TO EDITOR entries on both Custom Edition and MCC campaign/MP pause menus, wired directly to forge_trigger_save_map_action(), openforge_pause_open_lightmaps(), and openforge_test_mode_toggle()\n"
