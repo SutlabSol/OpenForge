@@ -38,6 +38,7 @@ __declspec(dllimport) HMODULE WINAPI GetModuleHandleA(LPCSTR lpModuleName);
 __declspec(dllimport) BOOL WINAPI GetModuleHandleExA(DWORD dwFlags, LPCSTR lpModuleName, HMODULE *phModule);
 __declspec(dllimport) DWORD WINAPI GetModuleFileNameA(HMODULE hModule, char *lpFilename, DWORD nSize);
 __declspec(dllimport) HMODULE WINAPI LoadLibraryA(LPCSTR lpLibFileName);
+__declspec(dllimport) HMODULE WINAPI LoadLibraryExA(LPCSTR lpLibFileName, HANDLE hFile, DWORD dwFlags);
 __declspec(dllimport) BOOL WINAPI FreeLibrary(HMODULE hLibModule);
 __declspec(dllimport) void *WINAPI GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 __declspec(dllimport) BOOL WINAPI IsBadReadPtr(void const *lp, size_t ucb);
@@ -441,7 +442,10 @@ int openforge_debug_write_crash_report_ex(
 #ifdef _WIN32
 	if (exception_pointers_or_null)
 	{
-		HMODULE dbghelp = LoadLibraryA("dbghelp.dll");
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800u
+#endif
+		HMODULE dbghelp = LoadLibraryExA("dbghelp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 		if (dbghelp)
 		{
 			typedef BOOL (WINAPI *MiniDumpFn)(HANDLE, DWORD, HANDLE, DWORD, void *, void *, void *);

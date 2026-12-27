@@ -183,7 +183,7 @@ static struct
 	int picking_active;
 	uint32_t pick_group;
 	int pick_mat_slot;
-	int pick_target; /* 0 = primary sky tab, 1 = cycle tab night sky */
+	int pick_target; /* 0 = primary sky tab, 1 = cycle tab night sky, 2 = cycle tab day sky */
 	struct of_tag_choice picks[OPENFORGE_ENV_MAX_TAG_CHOICES];
 	int pick_count;
 	int pick_cursor;
@@ -816,7 +816,7 @@ void openforge_env_apply_day_night_preset(void)
 	if (s_env.day_night.auto_twilight_lightmap)
 		ev_start_neutral_twilight_rebake();
 	s_env_ui.tab = OPENFORGE_ENV_TAB_CYCLE;
-	s_env_ui.row_cursor[OPENFORGE_ENV_TAB_CYCLE] = 13; /* highlight Preview Time Scrub */
+	s_env_ui.row_cursor[OPENFORGE_ENV_TAB_CYCLE] = 14; /* highlight Preview Time Scrub */
 	snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line),
 		"1-Click Day/Night Cycle ACTIVE (Vanilla CE v609 compatible, 60s-30m)");
 }
@@ -1540,29 +1540,38 @@ void openforge_env_apply_live(void)
 	ev_capture_live_baselines(scnr, sbsp);
 
 	/* 1. Sky selection + fog + sun direction + cloud edits */
-	if (s_env.sky_override && s_env.sky_tag_path[0])
 	{
-		long sky_idx = ev_find_loaded_tag('sky ', s_env.sky_tag_path);
-		if (sky_idx == NONE)
+		int dn_dual_active = (s_env.day_night.enabled && s_env.day_night.mode == OF_DN_MODE_DUAL_SKY_BLEND) ? 1 : 0;
+		if (s_env.sky_override && s_env.sky_tag_path[0])
 		{
-			uint32_t actual = 'sky ';
-			sky_idx = forge_resolve_engine_tag('sky ', s_env.sky_tag_path, &actual);
+			if (!dn_dual_active)
+			{
+				long sky_idx = ev_find_loaded_tag('sky ', s_env.sky_tag_path);
+				if (sky_idx == NONE)
+				{
+					uint32_t actual = 'sky ';
+					sky_idx = forge_resolve_engine_tag('sky ', s_env.sky_tag_path, &actual);
+				}
+				if (sky_idx != NONE)
+					forge_map_settings_set_tag(_forge_map_kind_sky, 0, sky_idx);
+			}
 		}
-		if (sky_idx != NONE)
-			forge_map_settings_set_tag(_forge_map_kind_sky, 0, sky_idx);
-	}
-	else if (!s_env.sky_override && s_cap.prev_sky_override)
-	{
-		s_env.sky_tag_path[0] = '\0';
-		s_env.sky_source_map[0] = '\0';
-		forge_map_settings_set_tag(_forge_map_kind_sky, 0, NONE);
-		if (scnr->sky_references.count > 0 && s_cap.orig_sky_idx != NONE)
+		else if (!s_env.sky_override && s_cap.prev_sky_override)
 		{
-			struct tag_reference *sref = TAG_BLOCK_GET_ELEMENT(&scnr->sky_references, 0, struct tag_reference);
-			if (sref)
-				sref->index = s_cap.orig_sky_idx;
+			s_env.sky_tag_path[0] = '\0';
+			s_env.sky_source_map[0] = '\0';
+			if (!dn_dual_active)
+			{
+				forge_map_settings_set_tag(_forge_map_kind_sky, 0, NONE);
+				if (scnr->sky_references.count > 0 && s_cap.orig_sky_idx != NONE)
+				{
+					struct tag_reference *sref = TAG_BLOCK_GET_ELEMENT(&scnr->sky_references, 0, struct tag_reference);
+					if (sref)
+						sref->index = s_cap.orig_sky_idx;
+				}
+				openforge_env_on_sky_switched(s_cap.orig_sky_idx, 1);
+			}
 		}
-		openforge_env_on_sky_switched(s_cap.orig_sky_idx, 1);
 	}
 
 	ev_sun_dir_from_angles(s_env.sun_azimuth_deg, s_env.sun_elevation_deg, sun_dir);
@@ -1813,7 +1822,8 @@ static void ev_open_tag_picker_ex(uint32_t group_tag, int mat_slot, int target)
 	s_env_ui.pick_scroll = 0;
 
 	snprintf(s_env_ui.picks[0].tag_path, sizeof(s_env_ui.picks[0].tag_path),
-		(group_tag == 'sky ' && target == 1) ? "<PROCEDURAL NIGHT SKY>" : "<MAP DEFAULT / NONE>");
+		(group_tag == 'sky ' && target == 1) ? "<PROCEDURAL NIGHT SKY>" :
+		((group_tag == 'sky ' && target == 2) ? "<MAP DEFAULT SKY>" : "<MAP DEFAULT / NONE>"));
 	s_env_ui.picks[0].source_map[0] = '\0';
 	s_env_ui.picks[0].loaded_tag_index = NONE;
 	s_env_ui.pick_count = 1;
@@ -2028,7 +2038,7 @@ static int ev_tab_row_count(int tab)
 	case OPENFORGE_ENV_TAB_SKY: return 11;
 	case OPENFORGE_ENV_TAB_FOG: return 11;
 	case OPENFORGE_ENV_TAB_SUN: return 13;
-	case OPENFORGE_ENV_TAB_CYCLE: return 22;
+	case OPENFORGE_ENV_TAB_CYCLE: return 23;
 	case OPENFORGE_ENV_TAB_LIGHTMAPS: return s_env_ui.lmap_submode ? 9 : 22;
 	case OPENFORGE_ENV_TAB_SOUND: return 7;
 	case OPENFORGE_ENV_TAB_WEATHER: return 10;
@@ -2505,8 +2515,8 @@ static int ev_reset_current_slider_to_stock(int tab, int row)
 		if (row == 5) { s_env.sky_cluster_target = -1; return 1; }
 		break;
 	case OPENFORGE_ENV_TAB_CYCLE:
-		if (row == 7) { s_env.day_night.orbit_azimuth_deg = 15.0f; return 1; }
-		if (row == 8) { s_env.day_night.orbit_tilt_deg = 28.0f; return 1; }
+		if (row == 16) { s_env.day_night.orbit_azimuth_deg = 90.0f; return 1; }
+		if (row == 17) { s_env.day_night.orbit_tilt_deg = 22.0f; return 1; }
 		break;
 	case OPENFORGE_ENV_TAB_FOG:
 		if (row >= 1 && row <= 3) { s_env.outdoor_color[row - 1] = st->outdoor_color[row - 1]; return 1; }
@@ -2608,6 +2618,34 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 					snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line),
 						"Night Sky: %s (Time set 18:00 to align)", is_def ? "PROCEDURAL" : ev_short_path(ch->tag_path));
 					forge_set_status("Night Sky: %s", is_def ? "PROCEDURAL NIGHT" : ev_short_path(ch->tag_path));
+					s_env_ui.picking_active = 0;
+					return;
+				}
+				else if (s_env_ui.pick_target == 2)
+				{
+					int was_disabled = !s_env.day_night.enabled;
+					if (!is_def && s_cap.orig_sky_idx != NONE && ch->loaded_tag_index == s_cap.orig_sky_idx)
+						is_def = 1;
+					s_env.sky_override = !is_def;
+					snprintf(s_env.sky_tag_path, sizeof(s_env.sky_tag_path),
+						"%s", is_def ? "" : ch->tag_path);
+					snprintf(s_env.sky_source_map, sizeof(s_env.sky_source_map),
+						"%s", is_def ? "" : ch->source_map);
+					s_env.day_night.mode = OF_DN_MODE_DUAL_SKY_BLEND;
+					s_env.day_night.enabled = 1;
+					if (s_env.day_night.lighting_style == OF_DN_LIGHT_DARK_SUN_MOON)
+					{
+						s_env.sun_override = 0;
+						s_env.bsp_light_override = 0;
+					}
+					s_env.day_night.preview_time_hours = 12.0f;
+					s_env.day_night.preview_speed_idx = 0;
+					openforge_dn_apply_live(&s_env.day_night, ev_active_day_sky_idx());
+					if (was_disabled && s_env.day_night.auto_twilight_lightmap)
+						ev_start_neutral_twilight_rebake();
+					snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line),
+						"Day Sky: %s (Time set 12:00 to align)", is_def ? "MAP DEFAULT" : ev_short_path(ch->tag_path));
+					forge_set_status("Day Sky: %s", is_def ? "MAP DEFAULT" : ev_short_path(ch->tag_path));
 					s_env_ui.picking_active = 0;
 					return;
 				}
@@ -2717,7 +2755,7 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 				return;
 			}
 			dn->enabled = 0;
-			openforge_dn_restore_live(s_cap.orig_sky_idx);
+			openforge_dn_restore_live(ev_active_day_sky_idx());
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Day/Night Cycle OFF - Restored Map Sky");
 			forge_set_status("Day/Night Cycle Disabled");
 			return;
@@ -2753,40 +2791,45 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 			dn->night_sky_spin = !dn->night_sky_spin;
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Night Sky Spin: %s", dn->night_sky_spin ? "SLOW SPIN" : "LOCKED");
 		}
-		else if (*cur == 7 && (left || right || enter))
+		else if (*cur == 7 && enter)
+		{
+			ev_open_tag_picker_ex('sky ', -1, 2);
+			return;
+		}
+		else if (*cur == 8 && (left || right || enter))
 		{
 			dn->day_sky_yaw_deg = enter ? 0.0f : ev_clampf(dn->day_sky_yaw_deg + dir * 5.0f, -180.0f, 180.0f);
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Day Sky Yaw: %.0f DEG", dn->day_sky_yaw_deg);
 		}
-		else if (*cur == 8 && (left || right || enter))
+		else if (*cur == 9 && (left || right || enter))
 		{
 			dn->day_sky_pitch_deg = enter ? 0.0f : ev_clampf(dn->day_sky_pitch_deg + dir * 5.0f, -90.0f, 90.0f);
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Day Sky Pitch: %.0f DEG", dn->day_sky_pitch_deg);
 		}
-		else if (*cur == 9 && (left || right || enter))
+		else if (*cur == 10 && (left || right || enter))
 		{
 			dn->day_sky_roll_deg = enter ? 0.0f : ev_clampf(dn->day_sky_roll_deg + dir * 5.0f, -180.0f, 180.0f);
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Day Sky Roll: %.0f DEG", dn->day_sky_roll_deg);
 		}
-		else if (*cur == 10 && (enter || left || right))
+		else if (*cur == 11 && (enter || left || right))
 		{
 			int step = left ? -1 : 1;
 			dn->palette = (dn->palette + step + OF_DN_PALETTE_COUNT) % OF_DN_PALETTE_COUNT;
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Atmosphere Preset: %s", openforge_dn_palette_name(dn->palette));
 		}
-		else if (*cur == 11 && (left || right || enter))
+		else if (*cur == 12 && (left || right || enter))
 		{
 			dn->cycle_period_sec = openforge_dn_cycle_preset_next(dn->cycle_period_sec, left ? -1 : 1);
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Baked Cycle Length: %.0fs (%.0fm)", dn->cycle_period_sec, dn->cycle_period_sec / 60.0f);
 		}
-		else if (*cur == 12 && (left || right))
+		else if (*cur == 13 && (left || right))
 		{
 			dn->start_time_hours = (float)fmod((double)(dn->start_time_hours + dir * 0.5f + 24.0f), 24.0);
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Match Start Time: %02d:%02d %s",
 				(int)dn->start_time_hours, (int)((dn->start_time_hours - (float)(int)dn->start_time_hours) * 60.0f + 0.5f),
 				openforge_dn_phase_name(dn->start_time_hours));
 		}
-		else if (*cur == 13 && (left || right))
+		else if (*cur == 14 && (left || right))
 		{
 			dn->preview_time_hours = (float)fmod((double)(dn->preview_time_hours + dir * 0.5f + 24.0f), 24.0);
 			dn->preview_speed_idx = 0; /* pause when manually scrubbing */
@@ -2794,22 +2837,22 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 				(int)dn->preview_time_hours, (int)((dn->preview_time_hours - (float)(int)dn->preview_time_hours) * 60.0f + 0.5f),
 				openforge_dn_phase_name(dn->preview_time_hours));
 		}
-		else if (*cur == 14 && (left || right || enter))
+		else if (*cur == 15 && (left || right || enter))
 		{
 			dn->preview_speed_idx = (dn->preview_speed_idx + (left ? 4 : 1)) % 5;
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Editor Live Preview Speed: %s", openforge_dn_speed_label(dn->preview_speed_idx));
 		}
-		else if (*cur == 15 && (left || right))
+		else if (*cur == 16 && (left || right))
 		{
 			dn->orbit_azimuth_deg = (float)fmod((double)(dn->orbit_azimuth_deg + dir * 15.0f + 360.0f), 360.0);
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Sun Orbit Compass: %.0f DEG (East/West Path)", dn->orbit_azimuth_deg);
 		}
-		else if (*cur == 16 && (left || right))
+		else if (*cur == 17 && (left || right))
 		{
 			dn->orbit_tilt_deg = ev_clampf(dn->orbit_tilt_deg + dir * 5.0f, 5.0f, 65.0f);
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Sun Orbit Tilt: %.0f DEG (Arc Height)", dn->orbit_tilt_deg);
 		}
-		else if (*cur == 17 && (enter || left || right))
+		else if (*cur == 18 && (enter || left || right))
 		{
 			if (enter || dn->lighting_style == OF_DN_LIGHT_SKY_ONLY)
 			{
@@ -2839,7 +2882,7 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 					openforge_dn_lighting_style_name(dn->lighting_style), dn->dynamic_light_intensity);
 			}
 		}
-		else if (*cur == 18 && (enter || left || right))
+		else if (*cur == 19 && (enter || left || right))
 		{
 			if (enter)
 			{
@@ -2864,17 +2907,17 @@ void openforge_env_input(int up, int down, int left, int right, int tab_prev, in
 			}
 			dn->auto_twilight_lightmap = !dn->auto_twilight_lightmap;
 		}
-		else if (*cur == 19 && (enter || left || right))
+		else if (*cur == 20 && (enter || left || right))
 		{
 			dn->screen_mood_tint = (dn->screen_mood_tint + (left ? 2 : 1)) % 3;
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Dusk/Night Mood Tint: %s", openforge_dn_mood_name(dn->screen_mood_tint));
 		}
-		else if (*cur == 20 && (enter || left || right))
+		else if (*cur == 21 && (enter || left || right))
 		{
 			dn->sky_extras = (dn->sky_extras + (left ? 2 : 1)) % 3;
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Sky Layers: %s", openforge_dn_extras_name(dn->sky_extras));
 		}
-		else if (*cur == 21 && (enter || left || right))
+		else if (*cur == 22 && (enter || left || right))
 		{
 			dn->auto_night_lamps = !dn->auto_night_lamps;
 			snprintf(s_env_ui.status_line, sizeof(s_env_ui.status_line), "Auto Night Lamps (HS): %s", dn->auto_night_lamps ? "ON" : "OFF");
@@ -3335,12 +3378,13 @@ static void ev_row_text(int tab, int row, char *lbl, size_t lsz, char *val, size
 		else if (row == 4) { snprintf(lbl, lsz, "NIGHT SKY PITCH [ENT=0]:"); snprintf(val, vsz, "%+.0f DEG", dn->night_sky_pitch_deg); }
 		else if (row == 5) { snprintf(lbl, lsz, "NIGHT SKY ROLL [ENT=0]:"); snprintf(val, vsz, "%+.0f DEG", dn->night_sky_roll_deg); }
 		else if (row == 6) { snprintf(lbl, lsz, "NIGHT SKY SPIN:"); snprintf(val, vsz, "%s", dn->night_sky_spin ? "SLOW SPIN" : "LOCKED"); }
-		else if (row == 7) { snprintf(lbl, lsz, "DAY SKY YAW [ENT=0]:"); snprintf(val, vsz, "%+.0f DEG", dn->day_sky_yaw_deg); }
-		else if (row == 8) { snprintf(lbl, lsz, "DAY SKY PITCH [ENT=0]:"); snprintf(val, vsz, "%+.0f DEG", dn->day_sky_pitch_deg); }
-		else if (row == 9) { snprintf(lbl, lsz, "DAY SKY ROLL [ENT=0]:"); snprintf(val, vsz, "%+.0f DEG", dn->day_sky_roll_deg); }
-		else if (row == 10) { snprintf(lbl, lsz, "ATMOSPHERE PRESET:"); snprintf(val, vsz, "%s", openforge_dn_palette_name(dn->palette)); }
-		else if (row == 11) { snprintf(lbl, lsz, "GAMEPLAY CYCLE LENGTH:"); snprintf(val, vsz, "%.0fS (%.0fM)", dn->cycle_period_sec, dn->cycle_period_sec / 60.0f); }
-		else if (row == 12)
+		else if (row == 7) { snprintf(lbl, lsz, "DAY SKY TAG [ENTER]:"); snprintf(val, vsz, "%s", (s_env.sky_override && s_env.sky_tag_path[0]) ? ev_short_path(s_env.sky_tag_path) : "<MAP DEFAULT SKY>"); }
+		else if (row == 8) { snprintf(lbl, lsz, "DAY SKY YAW [ENT=0]:"); snprintf(val, vsz, "%+.0f DEG", dn->day_sky_yaw_deg); }
+		else if (row == 9) { snprintf(lbl, lsz, "DAY SKY PITCH [ENT=0]:"); snprintf(val, vsz, "%+.0f DEG", dn->day_sky_pitch_deg); }
+		else if (row == 10) { snprintf(lbl, lsz, "DAY SKY ROLL [ENT=0]:"); snprintf(val, vsz, "%+.0f DEG", dn->day_sky_roll_deg); }
+		else if (row == 11) { snprintf(lbl, lsz, "ATMOSPHERE PRESET:"); snprintf(val, vsz, "%s", openforge_dn_palette_name(dn->palette)); }
+		else if (row == 12) { snprintf(lbl, lsz, "GAMEPLAY CYCLE LENGTH:"); snprintf(val, vsz, "%.0fS (%.0fM)", dn->cycle_period_sec, dn->cycle_period_sec / 60.0f); }
+		else if (row == 13)
 		{
 			int hh = (int)dn->start_time_hours;
 			int mm = (int)((dn->start_time_hours - (float)hh) * 60.0f + 0.5f);
@@ -3348,7 +3392,7 @@ static void ev_row_text(int tab, int row, char *lbl, size_t lsz, char *val, size
 			snprintf(lbl, lsz, "MATCH START TIME:");
 			snprintf(val, vsz, "%02d:%02d %s", hh, mm, openforge_dn_phase_name(dn->start_time_hours));
 		}
-		else if (row == 13)
+		else if (row == 14)
 		{
 			int hh = (int)dn->preview_time_hours;
 			int mm = (int)((dn->preview_time_hours - (float)hh) * 60.0f + 0.5f);
@@ -3356,10 +3400,10 @@ static void ev_row_text(int tab, int row, char *lbl, size_t lsz, char *val, size
 			snprintf(lbl, lsz, "PREVIEW TIME SCRUB:");
 			snprintf(val, vsz, "%02d:%02d %s", hh, mm, openforge_dn_phase_name(dn->preview_time_hours));
 		}
-		else if (row == 14) { snprintf(lbl, lsz, "EDITOR PREVIEW SPEED:"); snprintf(val, vsz, "%s", openforge_dn_speed_label(dn->preview_speed_idx)); }
-		else if (row == 15) { snprintf(lbl, lsz, "SUN ORBIT COMPASS:"); snprintf(val, vsz, "%.0f DEG", dn->orbit_azimuth_deg); }
-		else if (row == 16) { snprintf(lbl, lsz, "SUN ORBIT TILT:"); snprintf(val, vsz, "%.0f DEG", dn->orbit_tilt_deg); }
-		else if (row == 17)
+		else if (row == 15) { snprintf(lbl, lsz, "EDITOR PREVIEW SPEED:"); snprintf(val, vsz, "%s", openforge_dn_speed_label(dn->preview_speed_idx)); }
+		else if (row == 16) { snprintf(lbl, lsz, "SUN ORBIT COMPASS:"); snprintf(val, vsz, "%.0f DEG", dn->orbit_azimuth_deg); }
+		else if (row == 17) { snprintf(lbl, lsz, "SUN ORBIT TILT:"); snprintf(val, vsz, "%.0f DEG", dn->orbit_tilt_deg); }
+		else if (row == 18)
 		{
 			snprintf(lbl, lsz, "LIGHTING STYLE [ENT]:");
 			if (dn->lighting_style == OF_DN_LIGHT_SKY_ONLY)
@@ -3367,9 +3411,9 @@ static void ev_row_text(int tab, int row, char *lbl, size_t lsz, char *val, size
 			else
 				snprintf(val, vsz, "%s (%.1fX)", openforge_dn_lighting_style_name(dn->lighting_style), dn->dynamic_light_intensity);
 		}
-		else if (row == 18) { snprintf(lbl, lsz, "MIDNIGHT BASE LIGHTMAP:"); snprintf(val, vsz, "%s", dn->auto_twilight_lightmap ? "ON [ENT=BAKE]" : "OFF"); }
-		else if (row == 19) { snprintf(lbl, lsz, "DUSK/NIGHT MOOD TINT:"); snprintf(val, vsz, "%s", openforge_dn_mood_name(dn->screen_mood_tint)); }
-		else if (row == 20) { snprintf(lbl, lsz, "STARS, MOON & CLOUDS:"); snprintf(val, vsz, "%s", openforge_dn_extras_name(dn->sky_extras)); }
+		else if (row == 19) { snprintf(lbl, lsz, "MIDNIGHT BASE LIGHTMAP:"); snprintf(val, vsz, "%s", dn->auto_twilight_lightmap ? "ON [ENT=BAKE]" : "OFF"); }
+		else if (row == 20) { snprintf(lbl, lsz, "DUSK/NIGHT MOOD TINT:"); snprintf(val, vsz, "%s", openforge_dn_mood_name(dn->screen_mood_tint)); }
+		else if (row == 21) { snprintf(lbl, lsz, "STARS, MOON & CLOUDS:"); snprintf(val, vsz, "%s", openforge_dn_extras_name(dn->sky_extras)); }
 		else { snprintf(lbl, lsz, "AUTO NIGHT LAMPS (HS):"); snprintf(val, vsz, "%s", dn->auto_night_lamps ? "ON" : "OFF"); }
 		break;
 	}

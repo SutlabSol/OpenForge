@@ -478,3 +478,11 @@ def test_day_night_sky_inverse_matrices_slide_scale_and_marker_order():
     # 6. Live runtime schi clears lens_flare.index (0x44) to NONE
     assert "dn_w32(buf + 0x44u, 0xFFFFFFFFu);" in dn_c
 
+    # 7. Vanilla OpenCE / Halo CE v609 Dual-Sky part & shader limits (max 32) and CYCLE Day Sky picker
+    env_c = _read("port/openforge/src/openforge_env_studio.c")
+    assert "#define DN_DUAL_MAX_PARTS   32" in dn_c
+    assert "#define DN_DUAL_MAX_SHADERS 32" in dn_c
+    assert 'DAY SKY TAG [ENTER]:' in env_c
+    assert "ev_open_tag_picker_ex('sky ', -1, 2);" in env_c
+    assert "case OPENFORGE_ENV_TAB_CYCLE: return 23;" in env_c
+

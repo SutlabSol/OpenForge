@@ -2122,8 +2122,8 @@ static void dn_build_live_keep_sky_assets(struct openforge_day_night_state const
 
 /* ---------- Dual-Sky Cross-Fade helpers (live & CE v609) */
 
-#define DN_DUAL_MAX_PARTS   48
-#define DN_DUAL_MAX_SHADERS 48
+#define DN_DUAL_MAX_PARTS   32
+#define DN_DUAL_MAX_SHADERS 32
 #define DN_DUAL_NIGHT_RAD   92000.0f
 #define DN_DUAL_DAY_RAD     87000.0f
 #define DN_DUAL_DISC_RAD    83000.0f
@@ -2476,6 +2476,7 @@ static int dn_extract_live_model_parts(
 	int target_node,
 	float target_radius,
 	int shdr_offset,
+	int max_local_shdrs,
 	struct dn_mesh_part *out_parts,
 	int max_parts,
 	float *io_max_u,
@@ -2488,7 +2489,7 @@ static int dn_extract_live_model_parts(
 	int node_cnt, out_cnt = 0, r, sgi, pi, vi;
 	float u_scl, v_scl, max_r = 0.0f;
 
-	if (!src_mdl || !out_parts || max_parts <= 0 || src_mdl->geometries.count <= 0)
+	if (!src_mdl || !out_parts || max_parts <= 0 || max_local_shdrs <= 0 || src_mdl->geometries.count <= 0)
 		return 0;
 	node_cnt = (src_mdl->nodes.count > MAXIMUM_NODES_PER_ANIMATION)
 		? MAXIMUM_NODES_PER_ANIMATION
@@ -2541,11 +2542,14 @@ static int dn_extract_live_model_parts(
 		{
 			uint8_t const *pt = (uint8_t const *)geo->parts.address + (size_t)pi * 0x68u;
 			int16_t orig_si = (int16_t)(pt[0x04u] | (pt[0x05u] << 8));
+			int local_si = (orig_si >= 0 ? orig_si : 0);
 			struct triangle_buffer const *tb = (struct triangle_buffer const *)(pt + 0x44u);
 			struct vertex_buffer const *vb = (struct vertex_buffer const *)(pt + 0x54u);
 			int vcnt, icnt;
 			uint8_t *verts;
 			uint16_t *inds;
+			if (local_si >= max_local_shdrs)
+				continue;
 			if (!vb->base_address || !tb->base_address || vb->count <= 0 || tb->count <= 0)
 				continue;
 			vcnt = (int)vb->count;
@@ -2735,8 +2739,10 @@ static void dn_build_live_dual_sky_assets(struct openforge_day_night_state const
 	if (night_mdl && night_mdl->shaders.count > 0 && night_mdl->shaders.address)
 	{
 		int n_off = shdr_count;
-		int max_n_parts = DN_DUAL_MAX_PARTS - 16;
-		for (i = 0; i < night_mdl->shaders.count && shdr_count < DN_DUAL_MAX_SHADERS - 4; i++)
+		int max_n_shdrs = (DN_DUAL_MAX_SHADERS - 2) / 2;
+		int max_n_parts = (DN_DUAL_MAX_PARTS - 2) / 2;
+		int n_added = 0;
+		for (i = 0; i < night_mdl->shaders.count && n_added < max_n_shdrs && shdr_count < DN_DUAL_MAX_SHADERS - 2; i++)
 		{
 			uint8_t const *sr = (uint8_t const *)night_mdl->shaders.address + (size_t)i * 0x20u;
 			uint32_t grp = dn_r32(sr + 0x00u), wgrp = grp;
@@ -2744,9 +2750,10 @@ static void dn_build_live_dual_sky_assets(struct openforge_day_night_state const
 			shdr_ids[shdr_count] = dn_wrap_live_sky_shader(sidx, grp, 0, slide_period, start_phase_sec, &wgrp);
 			shdr_grps[shdr_count] = wgrp;
 			shdr_count++;
+			n_added++;
 		}
 		part_count += dn_extract_live_model_parts(
-			night_mdl, 1, DN_DUAL_NIGHT_RAD, n_off,
+			night_mdl, 1, DN_DUAL_NIGHT_RAD, n_off, n_added,
 			&parts[part_count], max_n_parts, &max_u, &max_v);
 	}
 	else
@@ -2782,6 +2789,7 @@ static void dn_build_live_dual_sky_assets(struct openforge_day_night_state const
 	{
 		int d_off = shdr_count;
 		int max_d_parts = DN_DUAL_MAX_PARTS - 2 - part_count;
+		int d_added = 0;
 		for (i = 0; i < day_mdl->shaders.count && shdr_count < DN_DUAL_MAX_SHADERS - 2; i++)
 		{
 			uint8_t const *sr = (uint8_t const *)day_mdl->shaders.address + (size_t)i * 0x20u;
@@ -2790,11 +2798,12 @@ static void dn_build_live_dual_sky_assets(struct openforge_day_night_state const
 			shdr_ids[shdr_count] = dn_wrap_live_sky_shader(sidx, grp, 1, slide_period, start_phase_sec, &wgrp);
 			shdr_grps[shdr_count] = wgrp;
 			shdr_count++;
+			d_added++;
 		}
-		if (max_d_parts > 0)
+		if (max_d_parts > 0 && d_added > 0)
 		{
 			part_count += dn_extract_live_model_parts(
-				day_mdl, 2, DN_DUAL_DAY_RAD, d_off,
+				day_mdl, 2, DN_DUAL_DAY_RAD, d_off, d_added,
 				&parts[part_count], max_d_parts, &max_u, &max_v);
 		}
 	}
@@ -5228,6 +5237,7 @@ static int dn_extract_ce_model_parts(
 	int target_node,
 	float target_radius,
 	int shdr_offset,
+	int max_local_shdrs,
 	struct dn_mesh_part *out_parts,
 	int max_parts,
 	float *io_max_u,
@@ -5241,7 +5251,7 @@ static int dn_extract_ce_model_parts(
 	uint32_t nodes_va, reg_va, geom_va, parts_va, model_off, model_vtx_sz;
 	float u_scl, v_scl, max_r = 0.0f;
 
-	if (!out || !out_parts || max_parts <= 0 || mod_foff + 0xE8u > out->size)
+	if (!out || !out_parts || max_parts <= 0 || max_local_shdrs <= 0 || mod_foff + 0xE8u > out->size)
 		return 0;
 	node_cnt = (int32_t)dn_r32(out->data + mod_foff + 0xB8u);
 	nodes_va = dn_r32(out->data + mod_foff + 0xBCu);
@@ -5319,6 +5329,7 @@ static int dn_extract_ce_model_parts(
 			uint16_t *inds;
 			if (pf + 0x84u > out->size) break;
 			orig_si = (int16_t)(out->data[pf + 0x04u] | (out->data[pf + 0x05u] << 8));
+			if ((orig_si >= 0 ? orig_si : 0) >= max_local_shdrs) continue;
 			tri_cnt = (int32_t)dn_r32(out->data + pf + 0x48u);
 			irel = dn_r32(out->data + pf + 0x4Cu);
 			vtype = (int16_t)(out->data[pf + 0x54u] | (out->data[pf + 0x55u] << 8));
@@ -5526,9 +5537,12 @@ static int dn_bake_ce_dual_sky(
 			int32_t nsh_cnt = (int32_t)dn_r32(out->data + mfoff + 0xDCu);
 			uint32_t nsh_va = dn_r32(out->data + mfoff + 0xE0u);
 			int n_off = shdr_count;
+			int max_n_shdrs = (DN_DUAL_MAX_SHADERS - 2) / 2;
+			int max_n_parts = (DN_DUAL_MAX_PARTS - 2) / 2;
+			int n_added = 0;
 			if (nsh_cnt > 0 && nsh_va >= tag_base)
 			{
-				for (i = 0; i < nsh_cnt && shdr_count < DN_DUAL_MAX_SHADERS - 4; i++)
+				for (i = 0; i < nsh_cnt && n_added < max_n_shdrs && shdr_count < DN_DUAL_MAX_SHADERS - 2; i++)
 				{
 					uint32_t sr = toff + (nsh_va - tag_base) + (uint32_t)i * 0x20u;
 					uint32_t grp = dn_r32(out->data + sr + 0x00u), wgrp = grp;
@@ -5537,12 +5551,13 @@ static int dn_bake_ce_dual_sky(
 					shdr_ids[shdr_count] = dn_wrap_ce_sky_shader(out, toff, scnr_off, sidx, grp, 0, mask_idx, slide_period, start_phase_sec, wrap_serial++, &wgrp);
 					shdr_grps[shdr_count] = wgrp;
 					shdr_count++;
+					n_added++;
 				}
 			}
 			mva = dn_r32(out->data + toff + 0x28u + (uint32_t)night_mod_idx * 32u + 0x14u);
 			part_count += dn_extract_ce_model_parts(
-				out, toff, toff + (mva - tag_base), 1, DN_DUAL_NIGHT_RAD, n_off,
-				&parts[part_count], DN_DUAL_MAX_PARTS - 16, &max_u, &max_v);
+				out, toff, toff + (mva - tag_base), 1, DN_DUAL_NIGHT_RAD, n_off, n_added,
+				&parts[part_count], max_n_parts, &max_u, &max_v);
 		}
 	}
 	else if (lut_idx >= 0 && star_idx >= 0)
@@ -5570,6 +5585,7 @@ static int dn_bake_ce_dual_sky(
 			int32_t dsh_cnt = (int32_t)dn_r32(out->data + mfoff + 0xDCu);
 			uint32_t dsh_va = dn_r32(out->data + mfoff + 0xE0u);
 			int d_off = shdr_count;
+			int d_added = 0;
 			if (dsh_cnt > 0 && dsh_va >= tag_base)
 			{
 				for (i = 0; i < dsh_cnt && shdr_count < DN_DUAL_MAX_SHADERS - 2; i++)
@@ -5581,13 +5597,14 @@ static int dn_bake_ce_dual_sky(
 					shdr_ids[shdr_count] = dn_wrap_ce_sky_shader(out, toff, scnr_off, sidx, grp, 1, mask_idx, slide_period, start_phase_sec, wrap_serial++, &wgrp);
 					shdr_grps[shdr_count] = wgrp;
 					shdr_count++;
+					d_added++;
 				}
 			}
 			mva = dn_r32(out->data + toff + 0x28u + (uint32_t)day_mod_idx * 32u + 0x14u);
-			if (DN_DUAL_MAX_PARTS - 2 - part_count > 0)
+			if (DN_DUAL_MAX_PARTS - 2 - part_count > 0 && d_added > 0)
 			{
 				part_count += dn_extract_ce_model_parts(
-					out, toff, toff + (mva - tag_base), 2, DN_DUAL_DAY_RAD, d_off,
+					out, toff, toff + (mva - tag_base), 2, DN_DUAL_DAY_RAD, d_off, d_added,
 					&parts[part_count], DN_DUAL_MAX_PARTS - 2 - part_count, &max_u, &max_v);
 			}
 		}

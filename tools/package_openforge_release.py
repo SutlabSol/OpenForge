@@ -56,7 +56,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.38.6"
+    return "1.38.10"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:
@@ -608,6 +608,19 @@ def verify_release_prereqs(check_exe: bool = True) -> None:
     print("[PASS] Pre-release verification passed.")
 
 
+def write_sha256sums(zip_paths: list[Path], out_path: Path) -> Path:
+    import hashlib
+    lines: list[str] = []
+    for zp in zip_paths:
+        if not zp.is_file():
+            raise FileNotFoundError(f"Cannot hash missing archive: {zp}")
+        digest = hashlib.sha256(zp.read_bytes()).hexdigest().lower()
+        lines.append(f"{digest}  {zp.name}")
+    out_path.write_text("\n".join(lines) + "\n", encoding="ascii")
+    print(f"Wrote SHA256SUMS: {out_path}")
+    return out_path
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Package OpenForge Windows release ZIP archives")
     ap.add_argument("--out", type=Path, default=None)
@@ -627,22 +640,28 @@ def main() -> None:
     if args.both:
         if args.out is not None:
             ap.error("--out cannot be used with --both")
-        build_release_zip(BUILD_WIN / f"OpenForge-v{ver}-windows-x86.zip")
+        addon_zip = BUILD_WIN / f"OpenForge-v{ver}-windows-x86.zip"
+        build_release_zip(addon_zip)
         standalone_ver = BUILD_WIN / f"OpenForge-v{ver}-windows-x86-standalone.zip"
         standalone_alias = BUILD_WIN / "OpenForge-windows-standalone.zip"
         build_standalone_zip(standalone_ver)
         shutil.copyfile(standalone_ver, standalone_alias)
         print(f"Created stable FaberOnline Downloads alias: {standalone_alias}")
+        write_sha256sums([standalone_ver, addon_zip, standalone_alias], BUILD_WIN / "SHA256SUMS")
     elif args.standalone:
         out_zip = args.out or (BUILD_WIN / f"OpenForge-v{ver}-windows-x86-standalone.zip")
         build_standalone_zip(out_zip)
+        hashed = [out_zip]
         if args.out is None:
             standalone_alias = BUILD_WIN / "OpenForge-windows-standalone.zip"
             shutil.copyfile(out_zip, standalone_alias)
             print(f"Created stable FaberOnline Downloads alias: {standalone_alias}")
+            hashed.append(standalone_alias)
+        write_sha256sums(hashed, out_zip.parent / "SHA256SUMS")
     else:
         out_zip = args.out or (BUILD_WIN / f"OpenForge-v{ver}-windows-x86.zip")
         build_release_zip(out_zip)
+        write_sha256sums([out_zip], out_zip.parent / "SHA256SUMS")
 
 
 if __name__ == "__main__":

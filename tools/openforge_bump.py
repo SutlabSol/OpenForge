@@ -14,6 +14,7 @@ VERSION_H = ROOT / "port/openforge/include/openforge_version.h"
 MENUS_PY = ROOT / "tools/openforge_menus.py"
 PKG_PY = ROOT / "tools/package_openforge_release.py"
 MENUS_XML = ROOT / "port/assets/menus/ce/main_menu.openforge.port.xml"
+README_MD = ROOT / "README.md"
 
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
@@ -63,6 +64,15 @@ def check_sync(quiet: bool = False) -> tuple[bool, list[str], str]:
     else:
         errors.append(f"Missing generated menu XML: {MENUS_XML.relative_to(ROOT)}")
 
+    if README_MD.is_file():
+        rd_text = README_MD.read_text(encoding="utf-8", errors="replace")
+        for needle in (
+            f"OpenForge-v{expected}-windows-x86.zip",
+            f"OpenForge-v{expected}-windows-x86-standalone.zip",
+        ):
+            if needle not in rd_text:
+                errors.append(f"README.md: missing '{needle}'")
+
     if not quiet:
         if errors:
             for e in errors:
@@ -108,6 +118,12 @@ def write_version(maj: int, mnr: int, pat: int, run_menus: bool = True) -> str:
         proc = subprocess.run([sys.executable, str(MENUS_PY)], cwd=ROOT)
         if proc.returncode != 0:
             raise RuntimeError(f"{MENUS_PY} exited with code {proc.returncode}")
+
+    if README_MD.is_file():
+        rd_text = README_MD.read_text(encoding="utf-8")
+        rd_new = re.sub(r"OpenForge-v\d+\.\d+\.\d+-windows-x86", f"OpenForge-v{new_ver}-windows-x86", rd_text)
+        if rd_new != rd_text:
+            README_MD.write_text(rd_new, encoding="utf-8")
 
     return new_ver
 
