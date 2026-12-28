@@ -2025,9 +2025,10 @@ void main_roll_credits(
 	/* port: standalone MCC scenarios finish through their own menu transition. */
 	if (mcc_main_map_completed())
 		return;
+	/* port: even without a Bink decoder the movie would protect texture
+	cache pages while the menu's reads may still be writing to them */
 	error(_error_silent, "congratulations, you won the game!");
-	main_menu_load();
-	game_end_credits_start();
+	main_goto_main_menu();
 	return;
 }
 
