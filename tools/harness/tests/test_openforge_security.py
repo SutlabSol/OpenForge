@@ -116,3 +116,105 @@ def test_openforge_security_negative_control(control):
     before, after, case = NEGATIVE_CONTROLS[control]
     status, output = run(build("openforge_security", generated((before, after))), case)
     assert status == CHECK_FAILED, f"fault ({control}) passed '{case}': {output}"
+
+
+def test_openforge_io_guard_c89():
+    import os
+    import subprocess
+    import tempfile
+
+    root = Path(__file__).resolve().parents[3]
+    clang = r"C:\Program Files\LLVM\bin\clang.exe"
+    if not Path(clang).is_file():
+        clang = "clang"
+    zlib_dir = root / "port" / "third_party" / "zlib"
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        harness = tmp_path / "of_guard_test.c"
+        exe = tmp_path / ("of_guard_test.exe" if os.name == "nt" else "of_guard_test")
+        safe_root = tmp_path / "root"
+        safe_root.mkdir()
+        inside = safe_root / "maps" / "ok.map"
+        inside.parent.mkdir()
+        inside.write_bytes(b"ok")
+        outside = tmp_path / "bad.map"
+        outside.write_bytes(b"bad")
+        root_esc = str(safe_root).replace("\\", "\\\\")
+        inside_esc = str(inside).replace("\\", "\\\\")
+        outside_esc = str(outside).replace("\\", "\\\\")
+        harness.write_text(
+            f"""
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "of_io_guard.h"
+#include "zlib_prefixed.h"
+
+static int test_deflate(unsigned char *dst, size_t *dst_len, const unsigned char *src, size_t src_len, int level)
+{{
+    z_stream s;
+    int rc;
+    memset(&s, 0, sizeof(s));
+    s.next_in = (Bytef *)src;
+    s.avail_in = (uInt)src_len;
+    s.next_out = (Bytef *)dst;
+    s.avail_out = (uInt)*dst_len;
+    if (z_deflateInit(&s, level) != Z_OK) return 0;
+    rc = z_deflate(&s, Z_FINISH);
+    *dst_len = (size_t)s.total_out;
+    z_deflateEnd(&s);
+    return rc == Z_STREAM_END;
+}}
+
+int main(void)
+{{
+    unsigned char zeros[256 * 1024];
+    unsigned char zbuf[65536];
+    unsigned char outbuf[300 * 1024];
+    size_t zlen = sizeof(zbuf);
+    size_t got = 0;
+    int i;
+
+    assert(of_path_is_safe_rel("maps/bloodgulch.map") == 1);
+    assert(of_path_is_safe_rel("../evil.map") == 0);
+    assert(of_path_is_safe_rel("a\\\\..\\\\evil.map") == 0);
+    assert(of_path_is_safe_rel("/etc/passwd") == 0);
+    assert(of_path_is_safe_rel("C:\\\\foo") == 0);
+    assert(of_path_is_safe_rel("foo:bar") == 0);
+    assert(of_path_within_root("{root_esc}", "{inside_esc}") == 1);
+    assert(of_path_within_root("{root_esc}", "{outside_esc}") == 0);
+
+    memset(zeros, 0, sizeof(zeros));
+    assert(test_deflate(zbuf, &zlen, zeros, sizeof(zeros), Z_BEST_COMPRESSION) == 1);
+    assert(of_zlib_decompress_bounded(zbuf, zlen, outbuf, sizeof(outbuf), &got, sizeof(outbuf), 64u) == 0);
+
+    for (i = 0; i < 4096; i++) zeros[i] = (unsigned char)((i * 37 + 11) & 0xFF);
+    zlen = sizeof(zbuf);
+    assert(test_deflate(zbuf, &zlen, zeros, 4096, Z_DEFAULT_COMPRESSION) == 1);
+    assert(of_zlib_decompress_bounded(zbuf, zlen, outbuf, 4096, &got, 4096, 64u) == 1);
+    assert(got == 4096 && memcmp(outbuf, zeros, 4096) == 0);
+
+    printf("OF_IO_GUARD_OK\\n");
+    return 0;
+}}
+""",
+            encoding="utf-8",
+        )
+        zlib_srcs = [
+            str(zlib_dir / name)
+            for name in ("adler32.c", "crc32.c", "deflate.c", "inffast.c", "inflate.c", "inftrees.c", "trees.c", "uncompr.c", "zutil.c")
+        ]
+        env = os.environ.copy()
+        if os.name == "nt":
+            env["PATH"] = r"C:\Program Files\LLVM\bin;" + env.get("PATH", "")
+        cmd = [
+            clang, "-std=gnu89", "-Wall", "-Wextra", "-DZ_PREFIX", "-DOF_IO_GUARD_NO_ZSTD",
+            f"-I{root / 'port' / 'openforge' / 'include'}", f"-I{zlib_dir}",
+            str(harness), str(root / "port" / "openforge" / "src" / "of_io_guard.c"),
+            *zlib_srcs, "-o", str(exe),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        assert res.returncode == 0, f"compile failed:\n{res.stdout}\n{res.stderr}"
+        run_res = subprocess.run([str(exe)], capture_output=True, text=True, env=env)
+        assert run_res.returncode == 0, f"run failed:\n{run_res.stdout}\n{run_res.stderr}"
+        assert "OF_IO_GUARD_OK" in run_res.stdout

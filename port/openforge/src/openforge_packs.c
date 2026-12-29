@@ -19,6 +19,7 @@
 #include "../../linux/src/sha256.h"
 #include "../../linux/game/tag_schema.h"
 #include "zlib_prefixed.h"
+#include "of_io_guard.h"
 
 #include <ctype.h>
 #include <direct.h>
@@ -1452,7 +1453,7 @@ static int pk_verify_chunk_payload(
 	}
 	else if (codec == OF_PACK_CODEC_ZSTD)
 	{
-		if (!openforge_zstd_decompress(comp, comp_sz, raw, raw_sz, &got) || got != raw_sz)
+		if (!of_zstd_decompress_bounded(comp, comp_sz, raw, raw_sz, &got, OF_IO_MAX_ENTRY_BYTES, OF_IO_MAX_RATIO_DEFAULT) || got != raw_sz)
 		{
 			free(raw);
 			if (err_buf) snprintf(err_buf, err_sz, "Zstd chunk decompression failed");
@@ -1461,22 +1462,7 @@ static int pk_verify_chunk_payload(
 	}
 	else if (codec == OF_PACK_CODEC_ZLIB)
 	{
-		z_stream z;
-		int zrc;
-		memset(&z, 0, sizeof(z));
-		z.next_in = (Bytef *)comp;
-		z.avail_in = (uInt)comp_sz;
-		z.next_out = (Bytef *)raw;
-		z.avail_out = (uInt)raw_sz;
-		if (inflateInit(&z) != Z_OK)
-		{
-			free(raw);
-			return 0;
-		}
-		zrc = inflate(&z, Z_FINISH);
-		got = (size_t)z.total_out;
-		inflateEnd(&z);
-		if (zrc != Z_STREAM_END || got != raw_sz)
+		if (!of_zlib_decompress_bounded(comp, comp_sz, raw, raw_sz, &got, OF_IO_MAX_ENTRY_BYTES, OF_IO_MAX_RATIO_DEFAULT) || got != raw_sz)
 		{
 			free(raw);
 			if (err_buf) snprintf(err_buf, err_sz, "zlib chunk decompression failed");

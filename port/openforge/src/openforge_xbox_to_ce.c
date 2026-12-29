@@ -22,6 +22,7 @@ map transcoder and strict OpenCE validator.
 #include "tag_schema.h"
 #include "zlib_prefixed.h"
 #include "openforge_xbox_to_ce.h"
+#include "of_io_guard.h"
 
 extern long hud_hires_find_xbox_asset(
 	const char *tag,
@@ -2736,16 +2737,21 @@ int openforge_transcode_xbox_v5_to_ce_v609(
 		}
 		memcpy(decomp_alloc, xbox_raw, OF_HEADER_SIZE);
 		dst_len = (uLongf)(decomp_len - OF_HEADER_SIZE);
-		if (uncompress(decomp_alloc + OF_HEADER_SIZE, &dst_len,
-				xbox_raw + OF_HEADER_SIZE, (uLong)(xbox_raw_size - OF_HEADER_SIZE)) != Z_OK ||
-			(uint64_t)OF_HEADER_SIZE + (uint64_t)dst_len < tag_end64)
 		{
-			free(decomp_alloc);
-			snprintf(err_buf, err_buf_sz, "zlib decompression of Xbox map failed");
-			return 0;
+			size_t got_len = 0;
+			if (!of_zlib_decompress_bounded(
+					xbox_raw + OF_HEADER_SIZE, (size_t)(xbox_raw_size - OF_HEADER_SIZE),
+					decomp_alloc + OF_HEADER_SIZE, (size_t)dst_len, &got_len,
+					(size_t)dst_len, OF_IO_MAX_RATIO_DEFAULT) ||
+				(uint64_t)OF_HEADER_SIZE + (uint64_t)got_len < tag_end64)
+			{
+				free(decomp_alloc);
+				snprintf(err_buf, err_buf_sz, "zlib decompression of Xbox map failed");
+				return 0;
+			}
+			ctx.xb = decomp_alloc;
+			ctx.xb_size = OF_HEADER_SIZE + (uint32_t)got_len;
 		}
-		ctx.xb = decomp_alloc;
-		ctx.xb_size = OF_HEADER_SIZE + (uint32_t)dst_len;
 	}
 	else
 	{

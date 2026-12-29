@@ -56,7 +56,7 @@ def read_version() -> str:
     for line in VERSION_H.read_text(encoding="utf-8").splitlines():
         if "#define OPENFORGE_VERSION_STRING" in line:
             return line.split('"')[1]
-    return "1.38.12"
+    return "1.39.0"
 
 
 def _resolve_core_inputs() -> tuple[Path, Path]:

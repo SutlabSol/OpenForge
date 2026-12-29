@@ -64,9 +64,13 @@ unsigned long ocem_zstd_decompress_buffer(
 	const void *src,
 	unsigned long src_size)
 {
+	unsigned long long fcs;
 	size_t result;
 
 	if (!dst || !src || !dst_cap || !src_size)
+		return 0xFFFFFFFFUL;
+	fcs = ZSTD_getFrameContentSize(src, (size_t)src_size);
+	if (fcs != ZSTD_CONTENTSIZE_UNKNOWN && fcs != ZSTD_CONTENTSIZE_ERROR && fcs > (unsigned long long)dst_cap)
 		return 0xFFFFFFFFUL;
 	result = ZSTD_decompress(dst, (size_t)dst_cap, src, (size_t)src_size);
 	if (ZSTD_isError(result) || result > 0xFFFFFFFEUL)

@@ -27,6 +27,7 @@ scenario exporter (.map, 140x114 .bmp, .txt).
 #include "openforge_mcc_bitm.h"
 #include "openforge_tag_gc.h"
 #include "openforge_blam_loader.h"
+#include "of_io_guard.h"
 
 extern long port_tag_profiles_scan(void);
 extern long port_tag_profiles_count(void);
@@ -671,16 +672,19 @@ static int forge_source_map_open(char const *path, struct forge_source_map *map)
 				return 0;
 			}
 			memcpy(map->data, hdr_peek, 0x800u);
-			if (uncompress(map->data + 0x800u, &dst_len, comp_buf, (uLong)comp_len) != Z_OK ||
-				0x800u + (uint32_t)dst_len < map->tag_data_offset + map->tag_data_size)
 			{
+				size_t got_len = 0;
+				if (!of_zlib_decompress_bounded(comp_buf, comp_len, map->data + 0x800u, (size_t)dst_len, &got_len, (size_t)dst_len, OF_IO_MAX_RATIO_DEFAULT) ||
+					0x800u + (uint32_t)got_len < map->tag_data_offset + map->tag_data_size)
+				{
+					free(comp_buf);
+					free(map->data);
+					map->data = NULL;
+					return 0;
+				}
 				free(comp_buf);
-				free(map->data);
-				map->data = NULL;
-				return 0;
+				map->file_size = 0x800u + (uint32_t)got_len;
 			}
-			free(comp_buf);
-			map->file_size = 0x800u + (uint32_t)dst_len;
 		}
 	}
 	else
@@ -3956,10 +3960,11 @@ static int cb_find_xbox_donor_map_for_tag(
 								uint8_t *cbuf = (uint8_t *)malloc(comp_sz);
 								uint8_t *ubuf = (uint8_t *)malloc(uncomp_sz);
 								uLongf dst_len = (uLongf)uncomp_sz;
+								size_t got_len = 0;
 								if (cbuf && ubuf &&
 									fread(cbuf, 1, comp_sz, fp) == comp_sz &&
-									uncompress(ubuf, &dst_len, cbuf, (uLong)comp_sz) == Z_OK &&
-									dst_len == (uLongf)uncomp_sz)
+									of_zlib_decompress_bounded(cbuf, comp_sz, ubuf, (size_t)dst_len, &got_len, (size_t)uncomp_sz, OF_IO_MAX_RATIO_DEFAULT) &&
+									got_len == (size_t)uncomp_sz)
 								{
 									char tmp_donor[512];
 									FILE *df;
