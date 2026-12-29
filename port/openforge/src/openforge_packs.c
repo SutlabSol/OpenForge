@@ -1429,9 +1429,15 @@ static int pk_verify_chunk_payload(
 
 	if (raw_sz == 0)
 		return 1;
-	if (raw_sz > 32u * 1024u * 1024u)
+	if (raw_sz > OF_IO_MAX_ENTRY_BYTES)
 	{
-		if (err_buf) snprintf(err_buf, err_sz, "chunk raw_size %lu exceeds 32 MB limit", (unsigned long)raw_sz);
+		if (err_buf) snprintf(err_buf, err_sz, "chunk raw_size %lu exceeds 64 MB limit", (unsigned long)raw_sz);
+		return 0;
+	}
+	if (codec != OF_PACK_CODEC_RAW &&
+		!of_check_decompress_ratio(comp_sz, raw_sz, OF_IO_MAX_ENTRY_BYTES, OF_IO_MAX_RATIO_DEFAULT))
+	{
+		if (err_buf) snprintf(err_buf, err_sz, "chunk decompression ratio rejected");
 		return 0;
 	}
 	raw = (uint8_t *)malloc(raw_sz);

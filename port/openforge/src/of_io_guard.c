@@ -76,6 +76,34 @@ static int of_char_eq_ci(char a, char b)
 	return a == b;
 }
 
+static int of_is_dos_device(const char *seg, size_t seg_len)
+{
+	size_t base_len = 0;
+	char upper[8];
+	size_t i;
+
+	while (base_len < seg_len && seg[base_len] != '.')
+		base_len++;
+	if (base_len < 3u || base_len > 4u)
+		return 0;
+	for (i = 0; i < base_len; i++)
+	{
+		unsigned char c = (unsigned char)seg[i];
+		if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 'a' + 'A');
+		upper[i] = (char)c;
+	}
+	upper[base_len] = 0;
+	if (base_len == 3u)
+	{
+		return strcmp(upper, "CON") == 0 || strcmp(upper, "PRN") == 0 ||
+			strcmp(upper, "AUX") == 0 || strcmp(upper, "NUL") == 0;
+	}
+	if ((strncmp(upper, "COM", 3u) == 0 || strncmp(upper, "LPT", 3u) == 0) &&
+		upper[3] >= '1' && upper[3] <= '9')
+		return 1;
+	return 0;
+}
+
 int of_path_is_safe_rel(const char *rel)
 {
 	size_t len;
@@ -96,7 +124,7 @@ int of_path_is_safe_rel(const char *rel)
 	for (i = 0; i <= len; i++)
 	{
 		unsigned char ch = (unsigned char)rel[i];
-		if (ch != 0 && (ch < 0x20u || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|'))
+		if (ch != 0 && (ch < 0x20u || ch == 0x7Fu || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|'))
 			return 0;
 		if (ch == 0 || of_is_sep((char)ch))
 		{
@@ -106,6 +134,8 @@ int of_path_is_safe_rel(const char *rel)
 			if (seg_len == 1u && rel[seg_start] == '.')
 				return 0;
 			if (seg_len == 2u && rel[seg_start] == '.' && rel[seg_start + 1u] == '.')
+				return 0;
+			if (of_is_dos_device(rel + seg_start, seg_len))
 				return 0;
 #ifdef _WIN32
 			if (rel[i - 1u] == '.' || rel[i - 1u] == ' ')
@@ -160,18 +190,21 @@ int of_path_within_root(const char *root, const char *candidate)
 	root_len = strlen(full_root);
 	while (root_len > 0 && of_is_sep(full_root[root_len - 1u]))
 		root_len--;
-	for (i = root_len; i <= strlen(full_cand); i++)
 	{
-		if (full_cand[i] == 0 || of_is_sep(full_cand[i]))
+		size_t cand_len = strlen(full_cand);
+		for (i = root_len; i <= cand_len; i++)
 		{
-			char saved = full_cand[i];
-			if (i == root_len && saved != 0)
-				continue;
-			full_cand[i] = 0;
-			attrs = GetFileAttributesA(full_cand);
-			full_cand[i] = saved;
-			if (attrs != OF_INVALID_FILE_ATTRIBUTES && (attrs & OF_FILE_ATTRIBUTE_REPARSE_POINT))
-				return 0;
+			if (full_cand[i] == 0 || of_is_sep(full_cand[i]))
+			{
+				char saved = full_cand[i];
+				if (i == root_len && saved != 0)
+					continue;
+				full_cand[i] = 0;
+				attrs = GetFileAttributesA(full_cand);
+				full_cand[i] = saved;
+				if (attrs != OF_INVALID_FILE_ATTRIBUTES && (attrs & OF_FILE_ATTRIBUTE_REPARSE_POINT))
+					return 0;
+			}
 		}
 	}
 	return 1;

@@ -181,6 +181,11 @@ int main(void)
     assert(of_path_is_safe_rel("/etc/passwd") == 0);
     assert(of_path_is_safe_rel("C:\\\\foo") == 0);
     assert(of_path_is_safe_rel("foo:bar") == 0);
+    assert(of_path_is_safe_rel("maps/CON.txt") == 0);
+    assert(of_path_is_safe_rel("NUL") == 0);
+    assert(of_path_is_safe_rel("com1.map") == 0);
+    assert(of_path_is_safe_rel("LPT9") == 0);
+    assert(of_path_is_safe_rel("bad\\x7fname") == 0);
     assert(of_path_within_root("{root_esc}", "{inside_esc}") == 1);
     assert(of_path_within_root("{root_esc}", "{outside_esc}") == 0);
 
